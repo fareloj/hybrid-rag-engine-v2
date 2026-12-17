@@ -48,12 +48,12 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
     chat_url = (
         _env("LLM_CHAT_URL")
         or _env("ENDPOINT_TEXT_OPENCODE")
-        or "https://opencode.ai/inference/openai/v1/chat/completions"
+        or "https://opencode.ai/inference/go/openai/v1/chat/completions"
     )
     embedding_url = (
         _env("EMBEDDING_URL")
         or _env("ENDPOINT_OPENCODE")
-        or "https://opencode.ai/inference/openai/v1/embeddings"
+        or "https://opencode.ai/inference/go/openai/v1/embeddings"
     )
     text_model = _env("LLM_MODEL") or _env("TEXT_MODEL") or "deepseek-v4.1-flash"
     embedding_model = _env("EMBEDDING_MODEL") or _env("EMBEDDING") or "gemini-embedding-2"

@@ -63,6 +63,7 @@ async def test_generate_sends_grounded_prompt_with_citations():
 
     def _handler(request: httpx.Request) -> httpx.Response:
         captured["json"] = request.read().decode("utf-8")
+        captured["session"] = request.headers.get("x-opencode-session")
         return httpx.Response(
             200,
             json={
@@ -85,6 +86,7 @@ async def test_generate_sends_grounded_prompt_with_citations():
     assert res.model == "deepseek-v4.1-flash"
     assert "[1]" in captured["json"]
     assert "arch.md" in captured["json"]
+    assert captured["session"] and captured["session"].startswith("ragv2-")
 
 
 @respx.mock

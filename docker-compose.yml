@@ -5,6 +5,9 @@ services:
     container_name: ragv2-ai-python
     env_file:
       - .env
+    environment:
+      EMBEDDING_URL: "${EMBEDDING_URL:-}"
+      LLM_CHAT_URL: "${LLM_CHAT_URL:-}"
     ports:
       - "${AI_PYTHON_PORT:-8001}:8001"
     healthcheck:

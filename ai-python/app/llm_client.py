@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,8 +51,13 @@ class GenerateResult:
 
 
 class LlmClient:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, session_id: str | None = None) -> None:
         self._settings = settings
+        self._session_id = (
+            session_id
+            or os.getenv("OPENCODE_SESSION_ID", "").strip()
+            or f"ragv2-{uuid.uuid4().hex[:12]}"
+        )
 
     async def embed(self, texts: list[str]) -> EmbedResult:
         if not self._settings.embedding_api_key:
@@ -142,6 +149,7 @@ class LlmClient:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "User-Agent": "hybrid-rag-ai-python/0.1",
+            "x-opencode-session": self._session_id,
         }
         try:
             response = await client.post(url, headers=headers, json=payload)
