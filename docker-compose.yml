@@ -1,0 +1,61 @@
+services:
+  ai-python:
+    build:
+      context: ./ai-python
+    container_name: ragv2-ai-python
+    env_file:
+      - .env
+    ports:
+      - "${AI_PYTHON_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  engine-rust:
+    build:
+      context: ./engine-rust
+    container_name: ragv2-engine-rust
+    environment:
+      PORT: "8002"
+      INDEX_STORAGE_PATH: "/data/index.json"
+    ports:
+      - "${ENGINE_RUST_PORT:-8002}:8002"
+    volumes:
+      - rust_index_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  gateway-java:
+    build:
+      context: ./gateway-java
+    container_name: ragv2-gateway-java
+    environment:
+      PORT: "8080"
+      AI_PYTHON_URL: "http://ai-python:8001"
+      ENGINE_RUST_URL: "http://engine-rust:8002"
+      GATEWAY_DB_URL: "jdbc:h2:file:/data/gateway;AUTO_SERVER=TRUE"
+      CHUNK_SIZE: "${CHUNK_SIZE:-800}"
+      CHUNK_OVERLAP: "${CHUNK_OVERLAP:-120}"
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      ai-python:
+        condition: service_healthy
+      engine-rust:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  rust_index_data:
+  gateway_data:

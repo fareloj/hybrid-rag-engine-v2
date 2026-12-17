@@ -1,0 +1,185 @@
+package com.ragv2.gateway;
+
+import com.ragv2.gateway.client.AiPythonClient;
+import com.ragv2.gateway.client.EngineRustClient;
+import com.ragv2.gateway.config.AppProperties;
+import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.model.UpstreamServiceException;
+import com.ragv2.gateway.repository.DocumentRepository;
+import com.ragv2.gateway.service.RagOrchestrator;
+import okhttp3.mockwebserver.MockResponse;
+import okhttp3.mockwebserver.MockWebServer;
+import okhttp3.mockwebserver.RecordedRequest;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.web.client.RestClient;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+@SpringBootTest
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:h2:mem:orch_test;DB_CLOSE_DELAY=-1"
+})
+class RagOrchestratorTest {
+
+    @Autowired
+    private DocumentRepository repository;
+
+    private MockWebServer aiPythonServer;
+    private MockWebServer engineRustServer;
+    private RagOrchestrator orchestrator;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        aiPythonServer = new MockWebServer();
+        engineRustServer = new MockWebServer();
+        aiPythonServer.start();
+        engineRustServer.start();
+
+        AppProperties props = new AppProperties(
+                aiPythonServer.url("/").toString(),
+                engineRustServer.url("/").toString(),
+                800,
+                120,
+                20L * 1024 * 1024
+        );
+        AiPythonClient aiClient = new AiPythonClient(RestClient.builder().baseUrl(props.aiPythonUrl()).build());
+        EngineRustClient rustClient = new EngineRustClient(RestClient.builder().baseUrl(props.engineRustUrl()).build());
+        orchestrator = new RagOrchestrator(props, repository, aiClient, rustClient);
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        aiPythonServer.shutdown();
+        engineRustServer.shutdown();
+    }
+
+    @Test
+    void ingestsDocumentAcrossPythonAndRustAndMarksReady() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"guide.md","text":"Rust vector engine.","char_count":19,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Rust vector engine.","char_start":0,"char_end":19}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.8,0.6]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+
+        Dtos.IngestResponse response = orchestrator.ingest(
+                "guide.md",
+                "text/markdown",
+                "Rust vector engine.".getBytes(StandardCharsets.UTF_8)
+        );
+
+        assertThat(response.document().status()).isEqualTo("READY");
+        assertThat(response.document().chunkCount()).isEqualTo(1);
+        assertThat(response.timingsMs().total()).isGreaterThanOrEqualTo(0);
+    }
+
+    @Test
+    void marksDocumentFailedWhenEmbeddingReturns402() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"fail.md","text":"Some content.","char_count":13,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Some content.","char_start":0,"char_end":13}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setResponseCode(402)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"detail":"Your balance is empty"}
+                        """));
+
+        assertThatThrownBy(() -> orchestrator.ingest(
+                "fail.md",
+                "text/markdown",
+                "Some content.".getBytes(StandardCharsets.UTF_8)
+        ))
+                .isInstanceOf(UpstreamServiceException.class)
+                .satisfies(ex -> {
+                    UpstreamServiceException u = (UpstreamServiceException) ex;
+                    assertThat(u.getStatusCode()).isEqualTo(402);
+                    assertThat(u.getDetail()).contains("balance is empty");
+                });
+
+        List<Dtos.DocumentRecord> docs = repository.findAll();
+        assertThat(docs).anySatisfy(d -> {
+            assertThat(d.filename()).isEqualTo("fail.md");
+            assertThat(d.status()).isEqualTo("FAILED");
+            assertThat(d.errorMessage()).contains("balance is empty");
+        });
+    }
+
+    @Test
+    void bm25QuerySkipsEmbedAndEmptySearchSkipsGenerate() throws Exception {
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[]}
+                        """));
+
+        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Algo inexistente?", 5, "bm25", null));
+
+        assertThat(aiPythonServer.getRequestCount()).isZero();
+        assertThat(engineRustServer.getRequestCount()).isEqualTo(1);
+        assertThat(res.sources()).isEmpty();
+        assertThat(res.timingsMs().embed()).isZero();
+        assertThat(res.timingsMs().generate()).isZero();
+        assertThat(res.answer()).contains("Nenhum trecho relevante");
+
+        RecordedRequest searchReq = engineRustServer.takeRequest();
+        assertThat(searchReq.getPath()).isEqualTo("/search");
+    }
+
+    @Test
+    void hybridQueryEmbedsSearchesAndGeneratesWithCitations() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[1.0,0.0]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[{"chunk_id":"d1#chunk-0","doc_id":"d1","filename":"arch.md","index":0,"text":"Rust handles hybrid search.","score":0.032,"vector_score":0.99,"bm25_score":1.8}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"answer":"Rust faz a busca híbrida [1].","model":"deepseek-v4.1-flash","usage":{"total_tokens":42}}
+                        """));
+
+        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Quem faz a busca?", 3, "hybrid", null));
+
+        assertThat(res.answer()).isEqualTo("Rust faz a busca híbrida [1].");
+        assertThat(res.model()).isEqualTo("deepseek-v4.1-flash");
+        assertThat(res.sources()).hasSize(1);
+        assertThat(res.sources().get(0).citationId()).isEqualTo(1);
+        assertThat(res.sources().get(0).filename()).isEqualTo("arch.md");
+    }
+}

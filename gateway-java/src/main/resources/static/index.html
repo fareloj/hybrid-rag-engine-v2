@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAGv2 — Hybrid Java + Python + Rust</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">RAGv2</span>
+      <span class="brand-sub">Java Gateway · Python AI · Rust Engine</span>
+    </div>
+    <div class="health-bar" id="healthBar">
+      <span class="pill pill-muted">Java …</span>
+      <span class="pill pill-muted">Python …</span>
+      <span class="pill pill-muted">Rust …</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="panel">
+        <h2>Documentos</h2>
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" accept=".pdf,.md,.txt" hidden />
+          <span class="dropzone-title">Arraste ou clique para enviar</span>
+          <span class="dropzone-sub">.pdf, .md, .txt (até 20 MB)</span>
+        </label>
+        <div id="uploadStatus" class="status-line"></div>
+      </section>
+
+      <section class="panel docs-panel">
+        <div class="panel-header">
+          <h3>Base indexada</h3>
+          <button id="refreshBtn" class="btn-ghost" title="Atualizar">↻</button>
+        </div>
+        <div id="docList" class="doc-list">
+          <p class="empty">Nenhum documento ainda.</p>
+        </div>
+      </section>
+    </aside>
+
+    <section class="workspace">
+      <div class="controls">
+        <label class="control">
+          Modo de busca
+          <select id="modeSelect">
+            <option value="hybrid" selected>Hybrid (Cosine + BM25 + RRF)</option>
+            <option value="vector">Vector (Cosine)</option>
+            <option value="bm25">BM25 (Lexical, sem embed)</option>
+          </select>
+        </label>
+        <label class="control">
+          Top-K
+          <input id="topKInput" type="number" min="1" max="20" value="5" />
+        </label>
+      </div>
+
+      <div id="chatFeed" class="chat-feed">
+        <div class="welcome">
+          <h3>Faça uma pergunta sobre seus documentos</h3>
+          <p>Cada resposta exibe as fontes citadas e a latência individual do Python (embeddings/LLM) e do Rust (busca híbrida).</p>
+        </div>
+      </div>
+
+      <form id="queryForm" class="query-form">
+        <input
+          id="questionInput"
+          type="text"
+          placeholder="Pergunte algo sobre os documentos indexados..."
+          autocomplete="off"
+          required
+        />
+        <button id="askBtn" type="submit" class="btn-primary">Perguntar</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
