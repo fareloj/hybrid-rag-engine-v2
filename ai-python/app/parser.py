@@ -7,6 +7,17 @@ from pathlib import Path
 from pypdf import PdfReader
 
 SUPPORTED_EXTENSIONS = {".pdf", ".md", ".txt"}
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def get_image_mime_type(filename: str) -> str | None:
+    ext = Path(filename or "").suffix.lower()
+    return IMAGE_MIME_TYPES.get(ext)
 
 
 class UnsupportedFileTypeError(Exception):

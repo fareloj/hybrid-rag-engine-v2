@@ -18,7 +18,7 @@ import java.util.UUID;
 
 @Service
 public class RagOrchestrator {
-    private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt");
+    private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
     private static final Set<String> VALID_MODES = Set.of("hybrid", "vector", "bm25");
 
     private final AppProperties properties;
@@ -62,7 +62,7 @@ public class RagOrchestrator {
         String filename = sanitizeFilename(rawFilename);
         String ext = extractExtension(filename);
         if (!SUPPORTED_EXTS.contains(ext)) {
-            throw new IllegalArgumentException("Unsupported file type '" + ext + "'. Supported: .pdf, .md, .txt");
+            throw new IllegalArgumentException("Unsupported file type '" + ext + "'. Supported: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp");
         }
 
         String docId = UUID.randomUUID().toString();

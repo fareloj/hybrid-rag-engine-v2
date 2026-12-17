@@ -251,4 +251,38 @@ class RagOrchestratorTest {
         assertThat(rollbackReq.getMethod()).isEqualTo("DELETE");
         assertThat(rollbackReq.getPath()).startsWith("/documents/");
     }
+
+    @Test
+    void ingestsImageFileThroughMultimodalPipeline() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"foto.jpg","text":"Foto de um cachorro branco fazendo sinal de silêncio.","char_count":53,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Foto de um cachorro branco fazendo sinal de silêncio.","char_start":0,"char_end":53}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.6,0.8]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+
+        Dtos.IngestResponse response = orchestrator.ingest(
+                "foto.jpg",
+                "image/jpeg",
+                new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}
+        );
+
+        assertThat(response.document().status()).isEqualTo("READY");
+        assertThat(response.document().filename()).isEqualTo("foto.jpg");
+        assertThat(response.document().chunkCount()).isEqualTo(1);
+    }
 }

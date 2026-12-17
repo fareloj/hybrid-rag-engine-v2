@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import os
 import uuid
 from dataclasses import dataclass
@@ -137,6 +138,52 @@ class LlmClient:
             model=str(data.get("model") or self._settings.text_model),
             usage=data.get("usage"),
         )
+
+    async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
+        if not self._settings.llm_api_key:
+            raise MissingApiKeyError(
+                "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
+            )
+
+        b64 = base64.b64encode(content).decode("ascii")
+        data_uri = f"data:{mime_type};base64,{b64}"
+        prompt = (
+            f"Analyze the image '{filename}' thoroughly for a Retrieval-Augmented Generation knowledge base. "
+            "Provide a rich, factual description in Portuguese covering: "
+            "1) Main subjects, people, animals, characters, or landmarks; "
+            "2) Expressions, actions, composition, colors, and setting; "
+            "3) Exact verbatim transcription of ALL visible text, labels, watermarks, or captions (if any). "
+            "Be concise, objective, and do not invent details not present in the image."
+        )
+        payload = {
+            "model": self._settings.text_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }
+            ],
+            "temperature": 0.1,
+        }
+
+        async with httpx.AsyncClient(timeout=self._settings.timeout_seconds) as client:
+            data = await self._post_json(
+                client,
+                self._settings.chat_url,
+                self._settings.llm_api_key,
+                payload,
+            )
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise UpstreamApiError(502, "Vision API returned no choices.")
+        text = str((choices[0].get("message") or {}).get("content") or "").strip()
+        if not text:
+            raise UpstreamApiError(502, "Vision API returned an empty image description.")
+        return text
 
     async def _post_json(
         self,

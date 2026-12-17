@@ -110,3 +110,28 @@ async def test_missing_api_key_raises_503_error():
     client = LlmClient(_settings(api_key=""))
     with pytest.raises(MissingApiKeyError):
         await client.embed(["hello"])
+
+
+@respx.mock
+async def test_describe_image_sends_multimodal_data_uri():
+    captured = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = request.read().decode("utf-8")
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-v4.1-flash",
+                "choices": [
+                    {"message": {"content": "Foto de um cachorro branco com o texto 'não grita'."}}
+                ],
+            },
+        )
+
+    respx.post("https://api.example.test/v1/chat/completions").mock(side_effect=_handler)
+    client = LlmClient(_settings())
+    description = await client.describe_image("dog.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")
+
+    assert "cachorro branco" in description
+    assert "data:image/jpeg;base64," in captured["body"]
+    assert '"type": "image_url"' in captured["body"] or '"type":"image_url"' in captured["body"]

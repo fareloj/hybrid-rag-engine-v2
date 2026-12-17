@@ -12,7 +12,12 @@ from app.llm_client import (
     MissingApiKeyError,
     UpstreamApiError,
 )
-from app.parser import ParseError, UnsupportedFileTypeError, parse_document
+from app.parser import (
+    ParseError,
+    UnsupportedFileTypeError,
+    get_image_mime_type,
+    parse_document,
+)
 
 
 class EmbedRequest(BaseModel):
@@ -61,8 +66,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/parse")
     async def parse_endpoint(file: UploadFile = File(...)) -> dict[str, Any]:
         raw = await file.read()
+        filename = file.filename or "unnamed"
+        image_mime = get_image_mime_type(filename)
+
+        if image_mime is not None:
+            if not raw:
+                raise HTTPException(status_code=422, detail="Image file is empty.")
+            try:
+                description = await client.describe_image(filename, raw, image_mime)
+            except MissingApiKeyError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except UpstreamApiError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+            return {
+                "filename": filename,
+                "text": description,
+                "char_count": len(description),
+                "page_count": None,
+            }
+
         try:
-            parsed = parse_document(file.filename or "unnamed", raw)
+            parsed = parse_document(filename, raw)
         except UnsupportedFileTypeError as exc:
             raise HTTPException(status_code=415, detail=str(exc)) from exc
         except ParseError as exc:

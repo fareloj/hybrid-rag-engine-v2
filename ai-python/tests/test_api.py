@@ -96,3 +96,26 @@ def test_embed_returns_503_when_key_missing_and_402_on_empty_balance():
     r2 = client.post("/embed", json={"texts": ["oi"]})
     assert r2.status_code == 402
     assert "balance is empty" in r2.json()["detail"]
+
+
+@respx.mock
+def test_parse_endpoint_accepts_images_via_vision_model():
+    respx.post("https://api.example.test/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "model": "deepseek-v4.1-flash",
+                "choices": [{"message": {"content": "Imagem de uma montanha ao pôr do sol."}}],
+            },
+        )
+    )
+    client = _make_client()
+    resp = client.post(
+        "/parse",
+        files={"file": ("sunset.jpg", b"\xff\xd8\xff\xe0dummy", "image/jpeg")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["filename"] == "sunset.jpg"
+    assert "montanha" in body["text"]
+    assert body["char_count"] == len(body["text"])
