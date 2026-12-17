@@ -69,6 +69,7 @@ public class RagOrchestrator {
         repository.insertProcessing(docId, filename, contentType != null ? contentType : "application/octet-stream", bytes.length);
 
         long totalStart = System.nanoTime();
+        boolean indexAttempted = false;
         try {
             long t0 = System.nanoTime();
             Dtos.ParseResponse parsed = aiPythonClient.parse(filename, bytes);
@@ -104,6 +105,7 @@ public class RagOrchestrator {
             }
 
             long t3 = System.nanoTime();
+            indexAttempted = true;
             Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
                     docId,
                     filename,
@@ -119,6 +121,12 @@ public class RagOrchestrator {
                     new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
             );
         } catch (RuntimeException ex) {
+            if (indexAttempted) {
+                try {
+                    engineRustClient.deleteDocument(docId);
+                } catch (RuntimeException ignored) {
+                }
+            }
             String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
             repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
             throw ex;

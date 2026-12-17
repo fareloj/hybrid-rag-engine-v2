@@ -126,25 +126,45 @@ impl HybridIndex {
         }
 
         let count = prepared.len();
-        self.chunks.retain(|c| c.doc_id != doc_id);
-        self.chunks.extend(prepared);
-        self.embedding_dim = Some(dim);
+        let mut next_chunks: Vec<StoredChunk> = self
+            .chunks
+            .iter()
+            .filter(|c| c.doc_id != doc_id)
+            .cloned()
+            .collect();
+        next_chunks.extend(prepared);
+        let next_dim = Some(dim);
+
+        self.persist_snapshot(next_dim, &next_chunks)?;
+
+        self.chunks = next_chunks;
+        self.embedding_dim = next_dim;
         self.rebuild_bm25_stats();
-        self.persist_to_disk()?;
         Ok(count)
     }
 
     pub fn delete_document(&mut self, doc_id: &str) -> Result<usize, IndexError> {
-        let before = self.chunks.len();
-        self.chunks.retain(|c| c.doc_id != doc_id);
-        let removed = before - self.chunks.len();
-        if self.chunks.is_empty() {
-            self.embedding_dim = None;
+        let next_chunks: Vec<StoredChunk> = self
+            .chunks
+            .iter()
+            .filter(|c| c.doc_id != doc_id)
+            .cloned()
+            .collect();
+        let removed = self.chunks.len() - next_chunks.len();
+        if removed == 0 {
+            return Ok(0);
         }
-        if removed > 0 {
-            self.rebuild_bm25_stats();
-            self.persist_to_disk()?;
-        }
+        let next_dim = if next_chunks.is_empty() {
+            None
+        } else {
+            self.embedding_dim
+        };
+
+        self.persist_snapshot(next_dim, &next_chunks)?;
+
+        self.chunks = next_chunks;
+        self.embedding_dim = next_dim;
+        self.rebuild_bm25_stats();
         Ok(removed)
     }
 
@@ -375,7 +395,11 @@ impl HybridIndex {
         Ok(())
     }
 
-    fn persist_to_disk(&self) -> Result<(), IndexError> {
+    fn persist_snapshot(
+        &self,
+        embedding_dim: Option<usize>,
+        chunks: &[StoredChunk],
+    ) -> Result<(), IndexError> {
         let Some(path) = &self.storage_path else {
             return Ok(());
         };
@@ -387,16 +411,20 @@ impl HybridIndex {
             }
         }
         let snapshot = PersistedSnapshot {
-            embedding_dim: self.embedding_dim,
-            chunks: self.chunks.clone(),
+            embedding_dim,
+            chunks: chunks.to_vec(),
         };
         let encoded = serde_json::to_string(&snapshot)
             .map_err(|e| IndexError::Persistence(format!("Failed serializing index: {e}")))?;
         let tmp_path = temp_path_for(path);
         fs::write(&tmp_path, encoded)
             .map_err(|e| IndexError::Persistence(format!("Failed writing temp snapshot: {e}")))?;
-        fs::rename(&tmp_path, path)
-            .map_err(|e| IndexError::Persistence(format!("Failed replacing snapshot: {e}")))?;
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(IndexError::Persistence(format!(
+                "Failed replacing snapshot: {e}"
+            )));
+        }
         Ok(())
     }
 }
@@ -571,5 +599,32 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].filename, "persisted.md");
+    }
+
+    #[test]
+    fn failed_persistence_leaves_in_memory_index_unchanged() {
+        let dir = tempdir().unwrap();
+        // Point storage_path at a non-empty directory so renaming the temp file over it fails.
+        let blocking_dir = dir.path().join("cannot_overwrite_dir");
+        fs::create_dir_all(&blocking_dir).unwrap();
+        fs::write(blocking_dir.join("keep"), "x").unwrap();
+
+        let mut idx = HybridIndex {
+            chunks: Vec::new(),
+            embedding_dim: None,
+            doc_freqs: HashMap::new(),
+            avg_doc_len: 0.0,
+            storage_path: Some(blocking_dir),
+        };
+
+        let res = idx.upsert_document(
+            "d1".into(),
+            "fail.md".into(),
+            2,
+            vec![sample_chunk("c1", 0, "Should not remain in memory", vec![1.0, 0.0])],
+        );
+        assert!(matches!(res, Err(IndexError::Persistence(_))));
+        assert_eq!(idx.chunk_count(), 0);
+        assert_eq!(idx.embedding_dim(), None);
     }
 }

@@ -182,4 +182,73 @@ class RagOrchestratorTest {
         assertThat(res.sources().get(0).citationId()).isEqualTo(1);
         assertThat(res.sources().get(0).filename()).isEqualTo("arch.md");
     }
+
+    @Test
+    void rollsBackRustIndexWhenMarkReadyFailsAfterIndexing() throws Exception {
+        DocumentRepository failingRepo = new DocumentRepository(null) {
+            @Override
+            public void insertProcessing(String docId, String filename, String contentType, long sizeBytes) {
+                repository.insertProcessing(docId, filename, contentType, sizeBytes);
+            }
+
+            @Override
+            public void markReady(String docId, int chunkCount) {
+                throw new RuntimeException("DB disk full");
+            }
+
+            @Override
+            public void markFailed(String docId, String errorMessage) {
+                repository.markFailed(docId, errorMessage);
+            }
+        };
+
+        AppProperties props = new AppProperties(
+                aiPythonServer.url("/").toString(),
+                engineRustServer.url("/").toString(),
+                800,
+                120,
+                20L * 1024 * 1024
+        );
+        RagOrchestrator spyOrchestrator = new RagOrchestrator(
+                props,
+                failingRepo,
+                new AiPythonClient(RestClient.builder().baseUrl(props.aiPythonUrl()).build()),
+                new EngineRustClient(RestClient.builder().baseUrl(props.engineRustUrl()).build())
+        );
+
+        aiPythonServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"rollback.md","text":"Rollback test.","char_count":14,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Rollback test.","char_start":0,"char_end":14}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[1.0,0.0]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse().setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","removed_chunks":1}
+                        """));
+
+        assertThatThrownBy(() -> spyOrchestrator.ingest(
+                "rollback.md",
+                "text/markdown",
+                "Rollback test.".getBytes(StandardCharsets.UTF_8)
+        )).hasMessageContaining("DB disk full");
+
+        // Rust must receive: /chunk, /index, and compensating DELETE /documents/{docId}
+        assertThat(engineRustServer.getRequestCount()).isEqualTo(3);
+        engineRustServer.takeRequest(); // /chunk
+        engineRustServer.takeRequest(); // /index
+        RecordedRequest rollbackReq = engineRustServer.takeRequest();
+        assertThat(rollbackReq.getMethod()).isEqualTo("DELETE");
+        assertThat(rollbackReq.getPath()).startsWith("/documents/");
+    }
 }
