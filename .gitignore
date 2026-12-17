@@ -1,0 +1,33 @@
+# Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Python
+ai-python/.venv/
+ai-python/__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Rust
+engine-rust/target/
+
+# Java / Maven
+gateway-java/target/
+*.class
+
+# Local runtime data
+data/
+*.db
+*.mv.db
+*.trace.db
+
+# Superpowers scratch
+.superpowers/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
