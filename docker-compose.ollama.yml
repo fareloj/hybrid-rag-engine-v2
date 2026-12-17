@@ -1,0 +1,11 @@
+services:
+  ai-python:
+    environment:
+      LLM_API_KEY: "ollama"
+      EMBEDDING_API_KEY: "ollama"
+      LLM_CHAT_URL: "http://host.docker.internal:11434/v1/chat/completions"
+      EMBEDDING_URL: "http://host.docker.internal:11434/v1/embeddings"
+      LLM_MODEL: "qwen2.5:1.5b"
+      EMBEDDING_MODEL: "all-minilm"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

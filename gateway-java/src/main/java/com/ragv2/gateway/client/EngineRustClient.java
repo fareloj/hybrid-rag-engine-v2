@@ -8,11 +8,14 @@ import com.ragv2.gateway.model.UpstreamServiceException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.Map;
 
 @Component
@@ -24,11 +27,24 @@ public class EngineRustClient {
 
     @Autowired
     public EngineRustClient(AppProperties properties) {
-        this(RestClient.builder().baseUrl(properties.engineRustUrl()).build());
+        this(buildHttp11RestClient(properties.engineRustUrl()));
     }
 
     public EngineRustClient(RestClient restClient) {
         this.restClient = restClient;
+    }
+
+    private static RestClient buildHttp11RestClient(String baseUrl) {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofSeconds(60));
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
     }
 
     public Map<String, Object> health() {
@@ -106,7 +122,8 @@ public class EngineRustClient {
         try {
             JsonNode node = MAPPER.readTree(raw);
             if (node.has("detail")) {
-                detail = node.get("detail").asText();
+                JsonNode detailNode = node.get("detail");
+                detail = detailNode.isTextual() ? detailNode.asText() : detailNode.toString();
             }
         } catch (Exception ignored) {
         }

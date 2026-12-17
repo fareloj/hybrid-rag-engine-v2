@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -16,6 +17,8 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -28,11 +31,24 @@ public class AiPythonClient {
 
     @Autowired
     public AiPythonClient(AppProperties properties) {
-        this(RestClient.builder().baseUrl(properties.aiPythonUrl()).build());
+        this(buildHttp11RestClient(properties.aiPythonUrl()));
     }
 
     public AiPythonClient(RestClient restClient) {
         this.restClient = restClient;
+    }
+
+    private static RestClient buildHttp11RestClient(String baseUrl) {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofSeconds(120));
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
     }
 
     public Map<String, Object> health() {
@@ -106,7 +122,8 @@ public class AiPythonClient {
         try {
             JsonNode node = MAPPER.readTree(raw);
             if (node.has("detail")) {
-                detail = node.get("detail").asText();
+                JsonNode detailNode = node.get("detail");
+                detail = detailNode.isTextual() ? detailNode.asText() : detailNode.toString();
             }
         } catch (Exception ignored) {
         }
