@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from app.config import Settings, load_settings
+from app.llm_client import (
+    ChunkInput,
+    LlmClient,
+    MissingApiKeyError,
+    UpstreamApiError,
+)
+from app.parser import ParseError, UnsupportedFileTypeError, parse_document
+
+
+class EmbedRequest(BaseModel):
+    texts: list[str] = Field(..., min_length=1)
+
+
+class EmbedResponse(BaseModel):
+    vectors: list[list[float]]
+    model: str
+    dim: int
+
+
+class GenerateChunkDto(BaseModel):
+    citation_id: int
+    filename: str
+    text: str
+
+
+class GenerateRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    chunks: list[GenerateChunkDto] = Field(..., min_length=1)
+
+
+class GenerateResponse(BaseModel):
+    answer: str
+    model: str
+    usage: dict[str, Any] | None = None
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or load_settings()
+    client = LlmClient(cfg)
+    app = FastAPI(title="Hybrid RAG — Python AI Service", version="0.1.0")
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "api_key_configured": cfg.api_key_configured,
+            "embedding_model": cfg.embedding_model,
+            "text_model": cfg.text_model,
+            "embedding_url": cfg.embedding_url,
+            "chat_url": cfg.chat_url,
+        }
+
+    @app.post("/parse")
+    async def parse_endpoint(file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        try:
+            parsed = parse_document(file.filename or "unnamed", raw)
+        except UnsupportedFileTypeError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
+        except ParseError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "filename": parsed.filename,
+            "text": parsed.text,
+            "char_count": parsed.char_count,
+            "page_count": parsed.page_count,
+        }
+
+    @app.post("/embed", response_model=EmbedResponse)
+    async def embed_endpoint(req: EmbedRequest) -> EmbedResponse:
+        try:
+            res = await client.embed(req.texts)
+        except MissingApiKeyError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except UpstreamApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return EmbedResponse(vectors=res.vectors, model=res.model, dim=res.dim)
+
+    @app.post("/generate", response_model=GenerateResponse)
+    async def generate_endpoint(req: GenerateRequest) -> GenerateResponse:
+        chunks = [
+            ChunkInput(citation_id=c.citation_id, filename=c.filename, text=c.text)
+            for c in req.chunks
+        ]
+        try:
+            res = await client.generate(req.question, chunks)
+        except MissingApiKeyError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except UpstreamApiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return GenerateResponse(answer=res.answer, model=res.model, usage=res.usage)
+
+    return app
+
+
+app = create_app()
