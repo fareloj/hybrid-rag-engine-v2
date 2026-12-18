@@ -3,8 +3,8 @@ Load test for RAGv2 (Java Gateway + Python Parser + Rust Hybrid Engine)
 WITHOUT calling any LLM or external embedding API.
 
 Run via:
-    cd C:\RAGv2\ai-python
-    uv run python ..\scripts\load_test.py
+    cd ai-python
+    uv run python ../scripts/load_test.py
 """
 
 from __future__ import annotations
