@@ -562,6 +562,9 @@ fn cosine_similarity(a: &[f32], a_norm: f64, b: &[f32], b_norm: f64) -> f64 {
 }
 
 pub fn tokenize(text: &str) -> Vec<String> {
+    if text.is_ascii() {
+        return tokenize_ascii(text);
+    }
     let mut tokens = Vec::new();
     let mut current = String::new();
     for ch in text.nfc() {
@@ -579,12 +582,83 @@ pub fn tokenize(text: &str) -> Vec<String> {
     tokens
 }
 
+fn tokenize_ascii(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && !bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        tokens.push(text[start..i].to_ascii_lowercase());
+    }
+    tokens
+}
+
+#[inline]
+fn record_token(tf: &mut HashMap<String, usize>, scratch: &mut String) {
+    if let Some(count) = tf.get_mut(scratch.as_str()) {
+        *count += 1;
+    } else {
+        tf.insert(scratch.clone(), 1);
+    }
+    scratch.clear();
+}
+
 fn compute_term_freqs(text: &str) -> (HashMap<String, usize>, usize) {
-    let tokens = tokenize(text);
-    let len = tokens.len();
+    if text.is_ascii() {
+        return compute_term_freqs_ascii(text);
+    }
     let mut tf = HashMap::new();
-    for tok in tokens {
-        *tf.entry(tok).or_insert(0) += 1;
+    let mut len = 0usize;
+    let mut scratch = String::new();
+    for ch in text.nfc() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                scratch.push(lc);
+            }
+        } else if !scratch.is_empty() {
+            len += 1;
+            record_token(&mut tf, &mut scratch);
+        }
+    }
+    if !scratch.is_empty() {
+        len += 1;
+        record_token(&mut tf, &mut scratch);
+    }
+    (tf, len)
+}
+
+fn compute_term_freqs_ascii(text: &str) -> (HashMap<String, usize>, usize) {
+    let bytes = text.as_bytes();
+    let mut tf = HashMap::new();
+    let mut len = 0usize;
+    let mut scratch = String::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && !bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        scratch.clear();
+        for &b in &bytes[start..i] {
+            scratch.push(b.to_ascii_lowercase() as char);
+        }
+        len += 1;
+        record_token(&mut tf, &mut scratch);
     }
     (tf, len)
 }
