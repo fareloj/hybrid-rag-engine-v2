@@ -65,7 +65,7 @@ public class RagOrchestrator {
         Map<String, Object> engineRust = engineRustFuture.join();
         boolean healthy = isHealthy(aiPython) && isHealthy(engineRust);
         out.put("status", healthy ? "ok" : "degraded");
-        out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.findAll().size()));
+        out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.count()));
         out.put("ai_python", aiPython);
         out.put("engine_rust", engineRust);
         return out;

@@ -68,6 +68,16 @@ public class DocumentRepository {
                 .list();
     }
 
+    public int count() {
+        if (jdbc == null) {
+            return findAll().size();
+        }
+        Long total = jdbc.sql("SELECT COUNT(*) FROM documents")
+                .query(Long.class)
+                .single();
+        return total == null ? 0 : total.intValue();
+    }
+
     public int deleteById(String docId) {
         return jdbc.sql("DELETE FROM documents WHERE doc_id = :docId")
                 .param("docId", docId)
