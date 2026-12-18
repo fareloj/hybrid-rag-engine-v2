@@ -14,6 +14,7 @@ pub fn chunk_text(
     if trimmed.is_empty() {
         return Vec::new();
     }
+    let leading_trimmed_chars = text.chars().take_while(|c| c.is_whitespace()).count();
 
     let size = chunk_size.max(50);
     let overlap = chunk_overlap.min(size / 2);
@@ -57,8 +58,8 @@ pub fn chunk_text(
                 .rev()
                 .take_while(|c| c.is_whitespace())
                 .count();
-            let char_start = start + leading_ws;
-            let char_end = end.saturating_sub(trailing_ws);
+            let char_start = leading_trimmed_chars + start + leading_ws;
+            let char_end = leading_trimmed_chars + end.saturating_sub(trailing_ws);
 
             chunks.push(ChunkDto {
                 chunk_id: format!("{doc_id}#chunk-{index}"),
