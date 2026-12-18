@@ -31,8 +31,10 @@ public class ApiController {
     }
 
     @GetMapping("/health")
-    public Map<String, Object> health() {
-        return orchestrator.health();
+    public ResponseEntity<Map<String, Object>> health() {
+        Map<String, Object> body = orchestrator.health();
+        HttpStatus status = "ok".equals(body.get("status")) ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(status).body(body);
     }
 
     @GetMapping("/documents")

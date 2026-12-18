@@ -53,11 +53,18 @@ public class RagOrchestrator {
 
     public Map<String, Object> health() {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("status", "ok");
+        Map<String, Object> aiPython = aiPythonClient.health();
+        Map<String, Object> engineRust = engineRustClient.health();
+        boolean healthy = isHealthy(aiPython) && isHealthy(engineRust);
+        out.put("status", healthy ? "ok" : "degraded");
         out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.findAll().size()));
-        out.put("ai_python", aiPythonClient.health());
-        out.put("engine_rust", engineRustClient.health());
+        out.put("ai_python", aiPython);
+        out.put("engine_rust", engineRust);
         return out;
+    }
+
+    private static boolean isHealthy(Map<String, Object> serviceHealth) {
+        return serviceHealth != null && "ok".equals(serviceHealth.get("status"));
     }
 
     public List<Dtos.DocumentRecord> listDocuments() {
