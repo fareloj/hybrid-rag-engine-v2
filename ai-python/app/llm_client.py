@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import os
 import uuid
 from dataclasses import dataclass
@@ -71,6 +72,7 @@ class LlmClient:
         all_vectors: list[list[float]] = []
         resolved_model = self._settings.embedding_model
         batch_size = max(1, self._settings.embed_batch_size)
+        expected_dim: int | None = None
 
         async with httpx.AsyncClient(timeout=self._settings.timeout_seconds) as client:
             for start in range(0, len(texts), batch_size):
@@ -85,17 +87,44 @@ class LlmClient:
                     self._settings.embedding_api_key,
                     payload,
                 )
-                resolved_model = str(data.get("model") or resolved_model)
-                items = sorted(data.get("data", []), key=lambda item: item.get("index", 0))
+                model = data.get("model")
+                if model is not None and not isinstance(model, str):
+                    raise UpstreamApiError(502, "Embedding API returned an invalid model field.")
+                resolved_model = str(model or resolved_model)
+                raw_items = data.get("data")
+                if not isinstance(raw_items, list):
+                    raise UpstreamApiError(502, "Embedding API returned an invalid data field.")
+                try:
+                    items = sorted(raw_items, key=lambda item: item.get("index", 0))
+                except (AttributeError, TypeError) as exc:
+                    raise UpstreamApiError(502, "Embedding API returned malformed embedding entries.") from exc
                 if len(items) != len(batch):
                     raise UpstreamApiError(
                         502,
                         f"Embedding API returned {len(items)} vectors for {len(batch)} inputs.",
                     )
                 for item in items:
-                    all_vectors.append([float(v) for v in item["embedding"]])
+                    embedding = item.get("embedding")
+                    if not isinstance(embedding, list) or not embedding:
+                        raise UpstreamApiError(502, "Embedding API returned an empty or invalid embedding vector.")
+                    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in embedding):
+                        raise UpstreamApiError(502, "Embedding API returned a non-numeric embedding value.")
+                    try:
+                        vector = [float(v) for v in embedding]
+                    except (OverflowError, ValueError) as exc:
+                        raise UpstreamApiError(502, "Embedding API returned an invalid embedding value.") from exc
+                    if not all(math.isfinite(v) for v in vector):
+                        raise UpstreamApiError(502, "Embedding API returned a non-finite embedding value.")
+                    if expected_dim is None:
+                        expected_dim = len(vector)
+                    elif len(vector) != expected_dim:
+                        raise UpstreamApiError(
+                            502,
+                            f"Embedding API returned inconsistent vector dimensions: expected {expected_dim}, got {len(vector)}.",
+                        )
+                    all_vectors.append(vector)
 
-        dim = len(all_vectors[0]) if all_vectors else 0
+        dim = expected_dim if expected_dim is not None else 0
         return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
 
     async def generate(self, question: str, chunks: list[ChunkInput]) -> GenerateResult:
@@ -129,14 +158,25 @@ class LlmClient:
                 payload,
             )
 
-        choices = data.get("choices") or []
-        if not choices:
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
             raise UpstreamApiError(502, "Chat completion API returned no choices.")
-        content = (choices[0].get("message") or {}).get("content") or ""
+        first = choices[0]
+        if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+            raise UpstreamApiError(502, "Chat completion API returned a malformed choice.")
+        content = first["message"].get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise UpstreamApiError(502, "Chat completion API returned an empty answer.")
+        usage = data.get("usage")
+        if usage is not None and not isinstance(usage, dict):
+            raise UpstreamApiError(502, "Chat completion API returned a malformed usage field.")
+        model = data.get("model")
+        if model is not None and not isinstance(model, str):
+            raise UpstreamApiError(502, "Chat completion API returned an invalid model field.")
         return GenerateResult(
-            answer=str(content).strip(),
-            model=str(data.get("model") or self._settings.text_model),
-            usage=data.get("usage"),
+            answer=content.strip(),
+            model=str(model or self._settings.text_model),
+            usage=usage,
         )
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
@@ -177,13 +217,16 @@ class LlmClient:
                 payload,
             )
 
-        choices = data.get("choices") or []
-        if not choices:
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
             raise UpstreamApiError(502, "Vision API returned no choices.")
-        text = str((choices[0].get("message") or {}).get("content") or "").strip()
-        if not text:
+        first = choices[0]
+        if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+            raise UpstreamApiError(502, "Vision API returned a malformed choice.")
+        content = first["message"].get("content")
+        if not isinstance(content, str) or not content.strip():
             raise UpstreamApiError(502, "Vision API returned an empty image description.")
-        return text
+        return content.strip()
 
     async def _post_json(
         self,
@@ -208,9 +251,12 @@ class LlmClient:
             raise UpstreamApiError(response.status_code, self._settings.sanitize(detail))
 
         try:
-            return response.json()
+            data = response.json()
         except ValueError as exc:
             raise UpstreamApiError(502, "Upstream API returned invalid JSON.") from exc
+        if not isinstance(data, dict):
+            raise UpstreamApiError(502, "Upstream API returned a non-object JSON response.")
+        return data
 
     @staticmethod
     def _extract_error_detail(response: httpx.Response) -> str:
