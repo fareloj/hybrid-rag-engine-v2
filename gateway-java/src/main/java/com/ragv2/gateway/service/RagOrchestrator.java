@@ -73,13 +73,20 @@ public class RagOrchestrator {
         }
 
         String filename = sanitizeFilename(rawFilename);
+        if (filename.length() > 255) {
+            throw new IllegalArgumentException("Filename exceeds maximum allowed length of 255 characters.");
+        }
+        String effectiveContentType = contentType != null ? contentType : "application/octet-stream";
+        if (effectiveContentType.length() > 128) {
+            throw new IllegalArgumentException("Content type exceeds maximum allowed length of 128 characters.");
+        }
         String ext = extractExtension(filename);
         if (!SUPPORTED_EXTS.contains(ext)) {
             throw new IllegalArgumentException("Unsupported file type '" + ext + "'. Supported: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp");
         }
 
         String docId = UUID.randomUUID().toString();
-        repository.insertProcessing(docId, filename, contentType != null ? contentType : "application/octet-stream", bytes.length);
+        repository.insertProcessing(docId, filename, effectiveContentType, bytes.length);
 
         long totalStart = System.nanoTime();
         boolean indexAttempted = false;
