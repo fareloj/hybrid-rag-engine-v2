@@ -43,7 +43,7 @@ pub fn chunk_text(
         if hard_end < total_chars {
             let window = slice_chars(start, hard_end);
             if let Some(best_char_rel) = find_preferred_break(window) {
-                if best_char_rel > size / 3 {
+                if best_char_rel > size / 3 && best_char_rel > overlap {
                     end = start + best_char_rel;
                 }
             }
