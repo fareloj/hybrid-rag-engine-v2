@@ -373,9 +373,6 @@ impl HybridIndex {
         }
         let raw = fs::read_to_string(path)
             .map_err(|e| IndexError::Persistence(format!("Failed reading index snapshot: {e}")))?;
-        if raw.trim().is_empty() {
-            return Ok(());
-        }
         let snapshot: PersistedSnapshot = serde_json::from_str(&raw)
             .map_err(|e| IndexError::Persistence(format!("Corrupt index snapshot: {e}")))?;
 
