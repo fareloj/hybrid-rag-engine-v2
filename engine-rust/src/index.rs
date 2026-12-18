@@ -209,100 +209,108 @@ impl HybridIndex {
 
         let filter: Option<HashSet<&str>> =
             doc_ids.map(|ids| ids.iter().map(|s| s.as_str()).collect());
-        let candidates: Vec<usize> = self
-            .chunks
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| match &filter {
-                Some(set) => set.contains(c.doc_id.as_str()),
-                None => true,
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let candidates: Vec<usize> = match &filter {
+            Some(set) => self
+                .chunks
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| set.contains(c.doc_id.as_str()))
+                .map(|(i, _)| i)
+                .collect(),
+            None => (0..self.chunks.len()).collect(),
+        };
 
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
 
-        let mut vector_scores: HashMap<usize, f64> = HashMap::new();
+        let n = candidates.len();
+        let mut vector_scores = Vec::new();
         if let Some((qv, qnorm)) = query_vec_norm {
+            vector_scores.reserve_exact(n);
             for &idx in &candidates {
                 let c = &self.chunks[idx];
-                let score = cosine_similarity(qv, qnorm, &c.vector, c.norm);
-                vector_scores.insert(idx, score);
+                vector_scores.push(cosine_similarity(qv, qnorm, &c.vector, c.norm));
             }
         }
 
-        let mut bm25_scores: HashMap<usize, f64> = HashMap::new();
+        let mut bm25_scores = Vec::new();
         if matches!(mode, SearchMode::Bm25 | SearchMode::Hybrid) {
             let q_tokens = tokenize(query_text);
+            // Deduplicate query terms once per search instead of once per candidate
+            // chunk, and precompute each term's IDF (independent of the chunk).
+            let mut seen = HashSet::with_capacity(q_tokens.len());
+            let mut unique_terms: Vec<&str> = Vec::with_capacity(q_tokens.len());
+            for token in &q_tokens {
+                if seen.insert(token.as_str()) {
+                    unique_terms.push(token.as_str());
+                }
+            }
             let total_docs = self.chunks.len() as f64;
+            let query_terms: Vec<(&str, f64)> = unique_terms
+                .into_iter()
+                .map(|term| {
+                    let df = *self.doc_freqs.get(term).unwrap_or(&0) as f64;
+                    let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
+                    (term, idf)
+                })
+                .collect();
+            bm25_scores.reserve_exact(n);
             for &idx in &candidates {
                 let c = &self.chunks[idx];
-                let score = self.score_bm25(c, &q_tokens, total_docs);
-                bm25_scores.insert(idx, score);
+                bm25_scores.push(self.score_bm25(c, &query_terms));
             }
         }
 
         let mut ranked: Vec<(usize, f64, f64, f64)> = match mode {
-            SearchMode::Vector => candidates
-                .iter()
-                .map(|&i| {
-                    let vs = *vector_scores.get(&i).unwrap_or(&0.0);
-                    (i, vs, vs, 0.0)
+            SearchMode::Vector => (0..n)
+                .map(|pos| {
+                    let vs = vector_scores[pos];
+                    (pos, vs, vs, 0.0)
                 })
                 .collect(),
-            SearchMode::Bm25 => candidates
-                .iter()
-                .filter_map(|&i| {
-                    let bs = *bm25_scores.get(&i).unwrap_or(&0.0);
+            SearchMode::Bm25 => (0..n)
+                .filter_map(|pos| {
+                    let bs = bm25_scores[pos];
                     if bs > 0.0 {
-                        Some((i, bs, 0.0, bs))
+                        Some((pos, bs, 0.0, bs))
                     } else {
                         None
                     }
                 })
                 .collect(),
             SearchMode::Hybrid => {
-                let mut vec_order = candidates.clone();
-                vec_order.sort_by(|a, b| {
-                    let sa = vector_scores.get(a).copied().unwrap_or(0.0);
-                    let sb = vector_scores.get(b).copied().unwrap_or(0.0);
-                    sb.total_cmp(&sa)
-                });
-                let mut vec_rank: HashMap<usize, usize> = HashMap::new();
-                for (pos, idx) in vec_order.iter().enumerate() {
-                    vec_rank.insert(*idx, pos + 1);
+                let mut vec_order: Vec<usize> = (0..n).collect();
+                vec_order.sort_by(|&a, &b| vector_scores[b].total_cmp(&vector_scores[a]));
+                let mut vec_rank = vec![0usize; n];
+                for (pos, &cand_pos) in vec_order.iter().enumerate() {
+                    vec_rank[cand_pos] = pos + 1;
                 }
 
-                let mut bm25_order: Vec<usize> = candidates
-                    .iter()
-                    .copied()
-                    .filter(|i| bm25_scores.get(i).copied().unwrap_or(0.0) > 0.0)
+                let mut bm25_order: Vec<usize> = (0..n)
+                    .filter(|&pos| bm25_scores[pos] > 0.0)
                     .collect();
-                bm25_order.sort_by(|a, b| {
-                    let sa = bm25_scores.get(a).copied().unwrap_or(0.0);
-                    let sb = bm25_scores.get(b).copied().unwrap_or(0.0);
-                    sb.total_cmp(&sa)
-                });
-                let mut bm25_rank: HashMap<usize, usize> = HashMap::new();
-                for (pos, idx) in bm25_order.iter().enumerate() {
-                    bm25_rank.insert(*idx, pos + 1);
+                bm25_order.sort_by(|&a, &b| bm25_scores[b].total_cmp(&bm25_scores[a]));
+                let mut bm25_rank = vec![0usize; n];
+                for (pos, &cand_pos) in bm25_order.iter().enumerate() {
+                    bm25_rank[cand_pos] = pos + 1;
                 }
 
-                candidates
-                    .iter()
-                    .map(|&i| {
-                        let vs = *vector_scores.get(&i).unwrap_or(&0.0);
-                        let bs = *bm25_scores.get(&i).unwrap_or(&0.0);
+                (0..n)
+                    .map(|pos| {
                         let mut rrf = 0.0;
-                        if let Some(&r) = vec_rank.get(&i) {
-                            rrf += 1.0 / (RRF_K + r as f64);
+                        if vec_rank[pos] != 0 {
+                            rrf += 1.0 / (RRF_K + vec_rank[pos] as f64);
                         }
-                        if let Some(&r) = bm25_rank.get(&i) {
-                            rrf += 1.0 / (RRF_K + r as f64);
+                        if bm25_rank[pos] != 0 {
+                            rrf += 1.0 / (RRF_K + bm25_rank[pos] as f64);
                         }
-                        (i, rrf, vs, bs)
+                        (
+                            pos,
+                            rrf,
+                            vector_scores[pos],
+                            bm25_scores[pos],
+                        )
                     })
                     .collect()
             }
@@ -313,8 +321,8 @@ impl HybridIndex {
 
         Ok(ranked
             .into_iter()
-            .map(|(i, score, vector_score, bm25_score)| {
-                let c = &self.chunks[i];
+            .map(|(cand_pos, score, vector_score, bm25_score)| {
+                let c = &self.chunks[candidates[cand_pos]];
                 SearchHit {
                     chunk_id: c.chunk_id.clone(),
                     doc_id: c.doc_id.clone(),
@@ -329,20 +337,17 @@ impl HybridIndex {
             .collect())
     }
 
-    fn score_bm25(&self, chunk: &StoredChunk, query_tokens: &[String], total_docs: f64) -> f64 {
-        if query_tokens.is_empty() || chunk.token_len == 0 || self.avg_doc_len <= 0.0 {
+    fn score_bm25(&self, chunk: &StoredChunk, query_terms: &[(&str, f64)]) -> f64 {
+        if query_terms.is_empty() || chunk.token_len == 0 || self.avg_doc_len <= 0.0 {
             return 0.0;
         }
         let dl = chunk.token_len as f64;
         let mut score = 0.0;
-        let unique_terms: HashSet<&str> = query_tokens.iter().map(|s| s.as_str()).collect();
-        for term in unique_terms {
-            let tf = *chunk.term_freqs.get(term).unwrap_or(&0) as f64;
-            if tf == 0.0 {
-                continue;
-            }
-            let df = *self.doc_freqs.get(term).unwrap_or(&0) as f64;
-            let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
+        for &(term, idf) in query_terms {
+            let tf = match chunk.term_freqs.get(term) {
+                Some(&count) if count > 0 => count as f64,
+                _ => continue,
+            };
             let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / self.avg_doc_len));
             score += idf * ((tf * (BM25_K1 + 1.0)) / denom);
         }
