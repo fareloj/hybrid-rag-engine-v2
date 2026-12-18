@@ -31,3 +31,8 @@ data/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local-only / disposable
+redteam/
+sample_docs/
+engine-rust/Cargo.lock
