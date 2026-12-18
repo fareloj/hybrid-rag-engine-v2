@@ -17,6 +17,7 @@ from app.parser import (
     UnsupportedFileTypeError,
     get_image_mime_type,
     parse_document,
+    sanitize_filename,
 )
 
 
@@ -78,17 +79,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         image_mime = get_image_mime_type(filename)
 
         if image_mime is not None:
+            clean_name = sanitize_filename(filename)
             if not raw:
                 raise HTTPException(status_code=422, detail="Image file is empty.")
             try:
-                description = await client.describe_image(filename, raw, image_mime)
+                description = await client.describe_image(clean_name, raw, image_mime)
             except MissingApiKeyError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
             except UpstreamApiError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
             return {
-                "filename": filename,
+                "filename": clean_name,
                 "text": description,
                 "char_count": len(description),
                 "page_count": None,

@@ -20,6 +20,12 @@ def get_image_mime_type(filename: str) -> str | None:
     return IMAGE_MIME_TYPES.get(ext)
 
 
+def sanitize_filename(filename: str | None, default: str = "unnamed") -> str:
+    raw = (filename or "").replace("\\", "/")
+    name = raw.rsplit("/", 1)[-1]
+    return name or default
+
+
 class UnsupportedFileTypeError(Exception):
     pass
 
@@ -37,7 +43,7 @@ class ParsedDocument:
 
 
 def parse_document(filename: str, content: bytes) -> ParsedDocument:
-    clean_name = Path(filename or "unnamed").name
+    clean_name = sanitize_filename(filename)
     ext = Path(clean_name).suffix.lower()
 
     if ext not in SUPPORTED_EXTENSIONS:
