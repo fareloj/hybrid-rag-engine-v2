@@ -30,13 +30,14 @@ O serviço `ai-python` lê nativamente o `.env` na raiz do projeto (nunca comita
 
 - Variáveis OpenCode: `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`
 - Overrides genéricos (OpenAI, Gemini OpenAI-compat, OpenRouter, Groq, Ollama): `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`
+- Ajuste opcional: `EMBED_BATCH_SIZE` (padrão `32`)
 
 Veja [.env.example](.env.example) para exemplos prontos.
 
 ## Como rodar com Docker Compose (recomendado)
 
 1. Inicie o **Docker Desktop**.
-2. Na raiz `C:\RAGv2`, execute:
+2. Na raiz do projeto, execute:
 
 ```powershell
 docker compose up --build
@@ -83,3 +84,7 @@ curl -X POST http://localhost:8080/api/query `
   -H "Content-Type: application/json" `
   -d '{"question":"Qual o papel do Rust nessa arquitetura?","top_k":5,"mode":"hybrid"}'
 ```
+
+## Licença
+
+Distribuído sob a licença MIT. Veja [LICENSE](LICENSE).
