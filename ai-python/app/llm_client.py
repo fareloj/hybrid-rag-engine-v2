@@ -133,13 +133,14 @@ class LlmClient:
                     embedding = item.get("embedding")
                     if not isinstance(embedding, list) or not embedding:
                         raise UpstreamApiError(502, "Embedding API returned an empty or invalid embedding vector.")
-                    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in embedding):
+                    types = set(map(type, embedding))
+                    if not all(t is not bool and issubclass(t, (int, float)) for t in types):
                         raise UpstreamApiError(502, "Embedding API returned a non-numeric embedding value.")
                     try:
-                        vector = [float(v) for v in embedding]
+                        vector = list(map(float, embedding))
                     except (OverflowError, ValueError) as exc:
                         raise UpstreamApiError(502, "Embedding API returned an invalid embedding value.") from exc
-                    if not all(math.isfinite(v) for v in vector):
+                    if not all(map(math.isfinite, vector)):
                         raise UpstreamApiError(502, "Embedding API returned a non-finite embedding value.")
                     if expected_dim is None:
                         expected_dim = len(vector)
