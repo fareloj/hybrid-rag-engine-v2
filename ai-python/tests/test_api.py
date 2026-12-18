@@ -119,3 +119,14 @@ def test_parse_endpoint_accepts_images_via_vision_model():
     assert body["filename"] == "sunset.jpg"
     assert "montanha" in body["text"]
     assert body["char_count"] == len(body["text"])
+
+
+def test_parse_endpoint_rejects_oversized_upload():
+    client = _make_client()
+    oversized = b"a" * (20 * 1024 * 1024 + 1)
+    resp = client.post(
+        "/parse",
+        files={"file": ("big.txt", oversized, "text/plain")},
+    )
+    assert resp.status_code == 413
+    assert "maximum allowed size" in resp.json()["detail"]

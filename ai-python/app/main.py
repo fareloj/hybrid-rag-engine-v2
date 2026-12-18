@@ -47,6 +47,9 @@ class GenerateResponse(BaseModel):
     usage: dict[str, Any] | None = None
 
 
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     client = LlmClient(cfg)
@@ -65,7 +68,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/parse")
     async def parse_endpoint(file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum allowed size of {MAX_UPLOAD_BYTES} bytes.",
+            )
         filename = file.filename or "unnamed"
         image_mime = get_image_mime_type(filename)
 
