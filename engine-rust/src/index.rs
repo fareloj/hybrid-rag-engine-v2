@@ -40,6 +40,12 @@ struct PersistedSnapshot {
     chunks: Vec<StoredChunk>,
 }
 
+#[derive(Serialize)]
+struct PersistedSnapshotRef<'a> {
+    embedding_dim: Option<usize>,
+    chunks: Vec<&'a StoredChunk>,
+}
+
 pub struct HybridIndex {
     chunks: Vec<StoredChunk>,
     embedding_dim: Option<usize>,
@@ -127,45 +133,82 @@ impl HybridIndex {
         }
 
         let count = prepared.len();
-        let mut next_chunks: Vec<StoredChunk> = self
-            .chunks
-            .iter()
-            .filter(|c| c.doc_id != doc_id)
-            .cloned()
-            .collect();
-        next_chunks.extend(prepared);
         let next_dim = Some(dim);
 
-        self.persist_snapshot(next_dim, &next_chunks)?;
+        // Persist before mutating in-memory state so a persistence failure leaves
+        // the index unchanged, without deep-cloning retained chunks or the
+        // snapshot just to serialize it.
+        self.persist_snapshot(
+            next_dim,
+            self.chunks
+                .iter()
+                .filter(|c| c.doc_id != doc_id)
+                .chain(prepared.iter()),
+        )?;
 
-        self.chunks = next_chunks;
+        for chunk in self.chunks.iter().filter(|c| c.doc_id == doc_id) {
+            for term in chunk.term_freqs.keys() {
+                let remove = if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
+                    *count -= 1;
+                    *count == 0
+                } else {
+                    false
+                };
+                if remove {
+                    self.doc_freqs.remove(term.as_str());
+                }
+            }
+        }
+        for chunk in &prepared {
+            for term in chunk.term_freqs.keys() {
+                if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
+                    *count += 1;
+                } else {
+                    self.doc_freqs.insert(term.clone(), 1);
+                }
+            }
+        }
+
+        self.chunks.retain(|c| c.doc_id != doc_id);
+        self.chunks.extend(prepared);
         self.embedding_dim = next_dim;
-        self.rebuild_bm25_stats();
+        self.recompute_avg_doc_len();
         Ok(count)
     }
 
     pub fn delete_document(&mut self, doc_id: &str) -> Result<usize, IndexError> {
-        let next_chunks: Vec<StoredChunk> = self
-            .chunks
-            .iter()
-            .filter(|c| c.doc_id != doc_id)
-            .cloned()
-            .collect();
-        let removed = self.chunks.len() - next_chunks.len();
+        let removed = self.chunks.iter().filter(|c| c.doc_id == doc_id).count();
         if removed == 0 {
             return Ok(0);
         }
-        let next_dim = if next_chunks.is_empty() {
+        let next_dim = if removed == self.chunks.len() {
             None
         } else {
             self.embedding_dim
         };
 
-        self.persist_snapshot(next_dim, &next_chunks)?;
+        self.persist_snapshot(
+            next_dim,
+            self.chunks.iter().filter(|c| c.doc_id != doc_id),
+        )?;
 
-        self.chunks = next_chunks;
+        for chunk in self.chunks.iter().filter(|c| c.doc_id == doc_id) {
+            for term in chunk.term_freqs.keys() {
+                let remove = if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
+                    *count -= 1;
+                    *count == 0
+                } else {
+                    false
+                };
+                if remove {
+                    self.doc_freqs.remove(term.as_str());
+                }
+            }
+        }
+
+        self.chunks.retain(|c| c.doc_id != doc_id);
         self.embedding_dim = next_dim;
-        self.rebuild_bm25_stats();
+        self.recompute_avg_doc_len();
         Ok(removed)
     }
 
@@ -370,6 +413,64 @@ impl HybridIndex {
         };
     }
 
+    fn recompute_avg_doc_len(&mut self) {
+        let total_len: usize = self.chunks.iter().map(|c| c.token_len).sum();
+        self.avg_doc_len = if self.chunks.is_empty() {
+            0.0
+        } else {
+            total_len as f64 / self.chunks.len() as f64
+        };
+    }
+
+    fn persist_snapshot<'a, I>(
+        &self,
+        embedding_dim: Option<usize>,
+        chunks: I,
+    ) -> Result<(), IndexError>
+    where
+        I: IntoIterator<Item = &'a StoredChunk>,
+    {
+        let Some(path) = &self.storage_path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    IndexError::Persistence(format!("Failed creating storage dir: {e}"))
+                })?;
+            }
+        }
+        let snapshot = PersistedSnapshotRef {
+            embedding_dim,
+            chunks: chunks.into_iter().collect(),
+        };
+        let tmp_path = temp_path_for(path);
+        let file = fs::File::create(&tmp_path).map_err(|e| {
+            IndexError::Persistence(format!("Failed writing temp snapshot: {e}"))
+        })?;
+        let mut writer = std::io::BufWriter::new(file);
+        if let Err(e) = serde_json::to_writer(&mut writer, &snapshot) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(IndexError::Persistence(format!(
+                "Failed serializing index: {e}"
+            )));
+        }
+        if let Err(e) = std::io::Write::flush(&mut writer) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(IndexError::Persistence(format!(
+                "Failed writing temp snapshot: {e}"
+            )));
+        }
+        drop(writer);
+        if let Err(e) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(IndexError::Persistence(format!(
+                "Failed replacing snapshot: {e}"
+            )));
+        }
+        Ok(())
+    }
+
     fn load_from_disk(&mut self) -> Result<(), IndexError> {
         let Some(path) = &self.storage_path else {
             return Ok(());
@@ -418,39 +519,6 @@ impl HybridIndex {
             })
             .collect();
         self.rebuild_bm25_stats();
-        Ok(())
-    }
-
-    fn persist_snapshot(
-        &self,
-        embedding_dim: Option<usize>,
-        chunks: &[StoredChunk],
-    ) -> Result<(), IndexError> {
-        let Some(path) = &self.storage_path else {
-            return Ok(());
-        };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    IndexError::Persistence(format!("Failed creating storage dir: {e}"))
-                })?;
-            }
-        }
-        let snapshot = PersistedSnapshot {
-            embedding_dim,
-            chunks: chunks.to_vec(),
-        };
-        let encoded = serde_json::to_string(&snapshot)
-            .map_err(|e| IndexError::Persistence(format!("Failed serializing index: {e}")))?;
-        let tmp_path = temp_path_for(path);
-        fs::write(&tmp_path, encoded)
-            .map_err(|e| IndexError::Persistence(format!("Failed writing temp snapshot: {e}")))?;
-        if let Err(e) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(IndexError::Persistence(format!(
-                "Failed replacing snapshot: {e}"
-            )));
-        }
         Ok(())
     }
 }
