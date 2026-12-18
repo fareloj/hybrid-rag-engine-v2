@@ -375,6 +375,29 @@ impl HybridIndex {
             .map_err(|e| IndexError::Persistence(format!("Failed reading index snapshot: {e}")))?;
         let snapshot: PersistedSnapshot = serde_json::from_str(&raw)
             .map_err(|e| IndexError::Persistence(format!("Corrupt index snapshot: {e}")))?;
+        if snapshot.chunks.is_empty() != snapshot.embedding_dim.is_none() {
+            return Err(IndexError::Persistence(
+                "Corrupt index snapshot: embedding_dim does not match chunks".into(),
+            ));
+        }
+        if let Some(dim) = snapshot.embedding_dim {
+            for chunk in &snapshot.chunks {
+                if chunk.vector.len() != dim {
+                    return Err(IndexError::Persistence(format!(
+                        "Corrupt index snapshot: chunk '{}' vector length {} does not match embedding_dim {}",
+                        chunk.chunk_id,
+                        chunk.vector.len(),
+                        dim
+                    )));
+                }
+                if chunk.vector.iter().any(|v| !v.is_finite()) {
+                    return Err(IndexError::Persistence(format!(
+                        "Corrupt index snapshot: chunk '{}' vector contains NaN or infinite values",
+                        chunk.chunk_id
+                    )));
+                }
+            }
+        }
 
         self.embedding_dim = snapshot.embedding_dim;
         self.chunks = snapshot
