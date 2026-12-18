@@ -15,11 +15,15 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Service
 public class RagOrchestrator {
     private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
     private static final Set<String> VALID_MODES = Set.of("hybrid", "vector", "bm25");
+    private static final ExecutorService HEALTH_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final AppProperties properties;
     private final DocumentRepository repository;
@@ -53,8 +57,12 @@ public class RagOrchestrator {
 
     public Map<String, Object> health() {
         Map<String, Object> out = new LinkedHashMap<>();
-        Map<String, Object> aiPython = aiPythonClient.health();
-        Map<String, Object> engineRust = engineRustClient.health();
+        CompletableFuture<Map<String, Object>> aiPythonFuture =
+                CompletableFuture.supplyAsync(aiPythonClient::health, HEALTH_EXECUTOR);
+        CompletableFuture<Map<String, Object>> engineRustFuture =
+                CompletableFuture.supplyAsync(engineRustClient::health, HEALTH_EXECUTOR);
+        Map<String, Object> aiPython = aiPythonFuture.join();
+        Map<String, Object> engineRust = engineRustFuture.join();
         boolean healthy = isHealthy(aiPython) && isHealthy(engineRust);
         out.put("status", healthy ? "ok" : "degraded");
         out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.findAll().size()));
