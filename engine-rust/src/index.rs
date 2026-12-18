@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::models::{IndexChunkInput, SearchHit, SearchMode};
 
@@ -490,7 +491,7 @@ fn cosine_similarity(a: &[f32], a_norm: f64, b: &[f32], b_norm: f64) -> f64 {
 pub fn tokenize(text: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    for ch in text.chars() {
+    for ch in text.nfc() {
         if ch.is_alphanumeric() {
             for lc in ch.to_lowercase() {
                 current.push(lc);
