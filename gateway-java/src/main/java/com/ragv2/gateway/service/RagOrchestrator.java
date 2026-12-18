@@ -25,6 +25,19 @@ public class RagOrchestrator {
     private final DocumentRepository repository;
     private final AiPythonClient aiPythonClient;
     private final EngineRustClient engineRustClient;
+    private final Object[] docLocks = createDocLocks();
+
+    private static Object[] createDocLocks() {
+        Object[] locks = new Object[64];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
+
+    private Object lockFor(String docId) {
+        return docLocks[Math.floorMod(docId.hashCode(), docLocks.length)];
+    }
 
     public RagOrchestrator(
             AppProperties properties,
@@ -105,37 +118,43 @@ public class RagOrchestrator {
             }
 
             long t3 = System.nanoTime();
-            indexAttempted = true;
-            Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
-                    docId,
-                    filename,
-                    embedded.dim(),
-                    indexChunks
-            ));
-            long indexMs = elapsedMs(t3);
+            synchronized (lockFor(docId)) {
+                indexAttempted = true;
+                Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
+                        docId,
+                        filename,
+                        embedded.dim(),
+                        indexChunks
+                ));
+                long indexMs = elapsedMs(t3);
 
-            repository.markReady(docId, indexed.indexedChunks());
-            Dtos.DocumentRecord record = repository.findById(docId).orElseThrow();
-            return new Dtos.IngestResponse(
-                    record,
-                    new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
-            );
-        } catch (RuntimeException ex) {
-            if (indexAttempted) {
-                try {
-                    engineRustClient.deleteDocument(docId);
-                } catch (RuntimeException ignored) {
-                }
+                repository.markReady(docId, indexed.indexedChunks());
+                Dtos.DocumentRecord record = repository.findById(docId).orElseThrow();
+                return new Dtos.IngestResponse(
+                        record,
+                        new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
+                );
             }
-            String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
-            repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
+        } catch (RuntimeException ex) {
+            synchronized (lockFor(docId)) {
+                if (indexAttempted) {
+                    try {
+                        engineRustClient.deleteDocument(docId);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
+                repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
+            }
             throw ex;
         }
     }
 
     public void deleteDocument(String docId) {
-        engineRustClient.deleteDocument(docId);
-        repository.deleteById(docId);
+        synchronized (lockFor(docId)) {
+            engineRustClient.deleteDocument(docId);
+            repository.deleteById(docId);
+        }
     }
 
     public Dtos.QueryResponse query(Dtos.QueryRequest request) {
