@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -54,7 +55,13 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     client = LlmClient(cfg)
-    app = FastAPI(title="Hybrid RAG — Python AI Service", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await client.aclose()
+
+    app = FastAPI(title="Hybrid RAG — Python AI Service", version="0.1.0", lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

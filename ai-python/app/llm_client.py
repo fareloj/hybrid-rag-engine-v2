@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import math
 import os
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,6 +63,29 @@ class LlmClient:
             or os.getenv("OPENCODE_SESSION_ID", "").strip()
             or f"ragv2-{uuid.uuid4().hex[:12]}"
         )
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    @asynccontextmanager
+    async def _client_scope(self) -> AsyncIterator[httpx.AsyncClient]:
+        loop = asyncio.get_running_loop()
+        client = self._client
+        if client is None or client.is_closed or self._client_loop is not loop:
+            client = httpx.AsyncClient(timeout=self._settings.timeout_seconds)
+            self._client = client
+            self._client_loop = loop
+        yield client
+
+    async def aclose(self) -> None:
+        client = self._client
+        loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        if client is None or client.is_closed:
+            return
+        if loop is not None and loop is not asyncio.get_running_loop():
+            return
+        await client.aclose()
 
     async def embed(self, texts: list[str]) -> EmbedResult:
         if not self._settings.embedding_api_key:
@@ -74,7 +100,7 @@ class LlmClient:
         batch_size = max(1, self._settings.embed_batch_size)
         expected_dim: int | None = None
 
-        async with httpx.AsyncClient(timeout=self._settings.timeout_seconds) as client:
+        async with self._client_scope() as client:
             for start in range(0, len(texts), batch_size):
                 batch = texts[start : start + batch_size]
                 payload = {
@@ -150,7 +176,7 @@ class LlmClient:
             "temperature": 0.2,
         }
 
-        async with httpx.AsyncClient(timeout=self._settings.timeout_seconds) as client:
+        async with self._client_scope() as client:
             data = await self._post_json(
                 client,
                 self._settings.chat_url,
@@ -209,7 +235,7 @@ class LlmClient:
             "temperature": 0.1,
         }
 
-        async with httpx.AsyncClient(timeout=self._settings.timeout_seconds) as client:
+        async with self._client_scope() as client:
             data = await self._post_json(
                 client,
                 self._settings.chat_url,
