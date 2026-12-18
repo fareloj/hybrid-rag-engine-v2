@@ -42,10 +42,8 @@ pub fn chunk_text(
 
         if hard_end < total_chars {
             let window = slice_chars(start, hard_end);
-            if let Some(best_char_rel) = find_preferred_break(window) {
-                if best_char_rel > size / 3 && best_char_rel > overlap {
-                    end = start + best_char_rel;
-                }
+            if let Some(best_char_rel) = find_preferred_break(window, (size / 3).max(overlap)) {
+                end = start + best_char_rel;
             }
         }
 
@@ -82,20 +80,32 @@ pub fn chunk_text(
     chunks
 }
 
-fn find_preferred_break(window: &str) -> Option<usize> {
+fn find_preferred_break(window: &str, min_chars: usize) -> Option<usize> {
     if let Some(byte_pos) = window.rfind("\n\n") {
-        return Some(window[..byte_pos + 2].chars().count());
+        let count = window[..byte_pos + 2].chars().count();
+        if count > min_chars {
+            return Some(count);
+        }
     }
     if let Some(byte_pos) = window.rfind('\n') {
-        return Some(window[..byte_pos + 1].chars().count());
+        let count = window[..byte_pos + 1].chars().count();
+        if count > min_chars {
+            return Some(count);
+        }
     }
     for delim in [". ", "! ", "? "] {
         if let Some(byte_pos) = window.rfind(delim) {
-            return Some(window[..byte_pos + delim.len()].chars().count());
+            let count = window[..byte_pos + delim.len()].chars().count();
+            if count > min_chars {
+                return Some(count);
+            }
         }
     }
     if let Some(byte_pos) = window.rfind(' ') {
-        return Some(window[..byte_pos + 1].chars().count());
+        let count = window[..byte_pos + 1].chars().count();
+        if count > min_chars {
+            return Some(count);
+        }
     }
     None
 }
