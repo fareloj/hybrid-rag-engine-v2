@@ -56,10 +56,38 @@ class CorsPropertiesTest {
                 "http://::1:3000",
                 "http://[::1]:",
                 "http://[::1]:0",
-                "http://[::1]:65536"
+                "http://[::1]:65536",
+                "http://[:]",
+                "http://[1::2::3]",
+                "http://[1:2:3:4:5:6:7:8:9]"
         }) {
             assertThatThrownBy(() -> new CorsProperties(malformed, 600))
                     .as("malformed IPv6 origin %s", malformed)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void leadingZeroPortsAreNormalizedAndMatchAllowsOrigin() {
+        CorsProperties properties = new CorsProperties(
+                "http://example.com:03000,https://[::1]:00443,http://[::1]:00080", 600);
+        assertThat(properties.allowedOriginSet()).containsExactly(
+                "http://example.com:3000",
+                "https://[::1]:443",
+                "http://[::1]:80"
+        );
+        assertThat(properties.allowsOrigin("http://example.com:3000")).isTrue();
+        assertThat(properties.allowsOrigin("http://example.com:03000")).isTrue();
+        assertThat(properties.allowsOrigin("https://[::1]:443")).isTrue();
+        assertThat(properties.allowsOrigin("https://[::1]:00443")).isTrue();
+        for (String invalidPort : new String[]{
+                "http://example.com:00000",
+                "http://example.com:065536",
+                "http://[::1]:000000",
+                "http://[::1]:99999"
+        }) {
+            assertThatThrownBy(() -> new CorsProperties(invalidPort, 600))
+                    .as("invalid port %s", invalidPort)
                     .isInstanceOf(IllegalArgumentException.class);
         }
     }

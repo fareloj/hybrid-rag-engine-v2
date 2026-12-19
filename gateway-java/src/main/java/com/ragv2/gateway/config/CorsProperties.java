@@ -33,7 +33,15 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
         if (origin == null || origin.isBlank()) {
             return false;
         }
-        return allowedOriginSet().contains(origin.trim().toLowerCase(Locale.ROOT));
+        Set<String> allowed = allowedOriginSet();
+        if (allowed.contains(origin.trim().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        try {
+            return allowed.contains(parseOrigin(origin));
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     private static Set<String> parseOrigins(String raw) {
@@ -95,6 +103,9 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
                     "rag.cors.allowed-origins entries must be scheme://host[:port] without path, query, fragment or userinfo."
             );
         }
+        if (uri.getRawAuthority().startsWith("[") && uri.getHost() == null) {
+            throw new IllegalArgumentException("rag.cors.allowed-origins contains an invalid IPv6 literal.");
+        }
         String authority = normalizeAuthority(uri.getRawAuthority());
         return normalizedScheme + "://" + authority;
     }
@@ -104,7 +115,7 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
             throw new IllegalArgumentException("rag.cors.allowed-origins does not allow userinfo.");
         }
         String host;
-        String port = null;
+        int port = -1;
         if (rawAuthority.charAt(0) == '[') {
             int close = rawAuthority.indexOf(']');
             if (close < 0) {
@@ -119,8 +130,7 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
                 if (!rest.startsWith(":")) {
                     throw new IllegalArgumentException("rag.cors.allowed-origins contains an invalid authority.");
                 }
-                port = rest.substring(1);
-                validatePort(port);
+                port = validatePort(rest.substring(1));
             }
             host = rawAuthority.substring(0, close + 1).toLowerCase(Locale.ROOT);
         } else {
@@ -133,8 +143,7 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
             }
             if (firstColon >= 0) {
                 host = rawAuthority.substring(0, firstColon);
-                port = rawAuthority.substring(firstColon + 1);
-                validatePort(port);
+                port = validatePort(rawAuthority.substring(firstColon + 1));
             } else {
                 host = rawAuthority;
             }
@@ -143,7 +152,7 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
             }
             host = host.toLowerCase(Locale.ROOT);
         }
-        return port == null ? host : host + ":" + port;
+        return port < 0 ? host : host + ":" + port;
     }
 
     private static boolean isValidIpv6Literal(String literal) {
@@ -171,20 +180,28 @@ public record CorsProperties(String allowedOrigins, long maxAgeSeconds) {
         return hasColon;
     }
 
-    private static void validatePort(String port) {
-        if (port == null || port.isEmpty() || port.length() > 5) {
+    private static int validatePort(String port) {
+        if (port == null || port.isEmpty()) {
             throw new IllegalArgumentException("rag.cors.allowed-origins contains an invalid port.");
         }
-        int value = 0;
         for (int i = 0; i < port.length(); i++) {
             char c = port.charAt(i);
             if (c < '0' || c > '9') {
                 throw new IllegalArgumentException("rag.cors.allowed-origins contains an invalid port.");
             }
-            value = value * 10 + (c - '0');
         }
+        int start = 0;
+        while (start < port.length() - 1 && port.charAt(start) == '0') {
+            start++;
+        }
+        String significant = port.substring(start);
+        if (significant.length() > 5) {
+            throw new IllegalArgumentException("rag.cors.allowed-origins port must be between 1 and 65535.");
+        }
+        int value = Integer.parseInt(significant);
         if (value < 1 || value > 65535) {
             throw new IllegalArgumentException("rag.cors.allowed-origins port must be between 1 and 65535.");
         }
+        return value;
     }
 }
