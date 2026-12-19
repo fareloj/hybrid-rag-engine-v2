@@ -133,8 +133,27 @@ public final class Dtos {
             @JsonProperty("doc_ids") List<String> docIds,
             @JsonProperty("metadata_filters") Map<String, String> metadataFilters,
             @JsonProperty("vector_weight") Double vectorWeight,
-            @JsonProperty("bm25_weight") Double bm25Weight
+            @JsonProperty("bm25_weight") Double bm25Weight,
+            @JsonProperty("rerank") String rerank,
+            @JsonProperty("rerank_lambda") Double rerankLambda
     ) {
+        public SearchRequest(
+                String tenantId,
+                String queryText,
+                List<Double> queryVector,
+                int topK,
+                String mode,
+                List<String> docIds,
+                Map<String, String> metadataFilters,
+                Double vectorWeight,
+                Double bm25Weight
+        ) {
+            this(
+                    tenantId, queryText, queryVector, topK, mode, docIds,
+                    metadataFilters, vectorWeight, bm25Weight, null, null
+            );
+        }
+
         public SearchRequest(
                 String tenantId,
                 String queryText,
@@ -144,7 +163,10 @@ public final class Dtos {
                 List<String> docIds,
                 Map<String, String> metadataFilters
         ) {
-            this(tenantId, queryText, queryVector, topK, mode, docIds, metadataFilters, null, null);
+            this(
+                    tenantId, queryText, queryVector, topK, mode, docIds,
+                    metadataFilters, null, null, null, null
+            );
         }
 
         public SearchRequest(
@@ -155,11 +177,11 @@ public final class Dtos {
                 String mode,
                 List<String> docIds
         ) {
-            this(tenantId, queryText, queryVector, topK, mode, docIds, null, null, null);
+            this(tenantId, queryText, queryVector, topK, mode, docIds, null, null, null, null, null);
         }
 
         public SearchRequest(String queryText, List<Double> queryVector, int topK, String mode, List<String> docIds) {
-            this("default", queryText, queryVector, topK, mode, docIds, null, null, null);
+            this("default", queryText, queryVector, topK, mode, docIds, null, null, null, null, null);
         }
     }
 

@@ -474,7 +474,7 @@ class RagOrchestratorTest {
         filters.put("source", "faq");
         orchestrator.query(
                 "tenant-meta",
-                new Dtos.QueryRequest("filtered?", 5, "hybrid", null, filters, 0.25, 2.5, null, null)
+                new Dtos.QueryRequest("filtered?", 5, "hybrid", null, filters, 0.25, 2.5, "mmr", 0.4)
         );
         RecordedRequest filteredReq = engineRustServer.takeRequest();
         assertThat(filteredReq.getPath()).isEqualTo("/search");
@@ -483,6 +483,8 @@ class RagOrchestratorTest {
         assertThat(filteredBody.path("metadata_filters").path("source").asText()).isEqualTo("faq");
         assertThat(filteredBody.path("vector_weight").asDouble()).isEqualTo(0.25);
         assertThat(filteredBody.path("bm25_weight").asDouble()).isEqualTo(2.5);
+        assertThat(filteredBody.path("rerank").asText()).isEqualTo("mmr");
+        assertThat(filteredBody.path("rerank_lambda").asDouble()).isEqualTo(0.4);
 
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
@@ -504,5 +506,31 @@ class RagOrchestratorTest {
         assertThat(legacyBody.path("vector_weight").isNull()).isTrue();
         assertThat(legacyBody.has("bm25_weight")).isTrue();
         assertThat(legacyBody.path("bm25_weight").isNull()).isTrue();
+        assertThat(legacyBody.has("rerank")).isTrue();
+        assertThat(legacyBody.path("rerank").isNull()).isTrue();
+        assertThat(legacyBody.has("rerank_lambda")).isTrue();
+        assertThat(legacyBody.path("rerank_lambda").isNull()).isTrue();
+
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[1.0,0.0]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[]}
+                        """));
+
+        orchestrator.query(
+                "tenant-meta",
+                new Dtos.QueryRequest("explicit none?", 5, "hybrid", null, null, null, null, "none", null)
+        );
+        RecordedRequest noneReq = engineRustServer.takeRequest();
+        JsonNode noneBody = MAPPER.readTree(noneReq.getBody().readUtf8());
+        assertThat(noneBody.has("rerank")).isTrue();
+        assertThat(noneBody.path("rerank").isNull()).isTrue();
+        assertThat(noneBody.has("rerank_lambda")).isTrue();
+        assertThat(noneBody.path("rerank_lambda").isNull()).isTrue();
     }
 }

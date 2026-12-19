@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::models::{
-    default_tenant, IndexChunkInput, IndexRequest, SearchHit, SearchMode, SearchRequest,
+    default_tenant, IndexChunkInput, IndexRequest, RerankMode, SearchHit, SearchMode, SearchRequest,
 };
 
 const BM25_K1: f64 = 1.5;
@@ -93,6 +93,32 @@ fn resolve_weights(request: &SearchRequest) -> Result<(f64, f64), IndexError> {
         ));
     }
     Ok((vector_weight, bm25_weight))
+}
+
+fn resolve_rerank(request: &SearchRequest) -> Result<Option<f64>, IndexError> {
+    let rerank = request.rerank;
+    if matches!(rerank, Some(RerankMode::Mmr)) && matches!(request.mode, SearchMode::Bm25) {
+        return Err(IndexError::BadRequest(
+            "rerank=mmr requires vector or hybrid mode".into(),
+        ));
+    }
+    if request.rerank_lambda.is_some() && !matches!(rerank, Some(RerankMode::Mmr)) {
+        return Err(IndexError::BadRequest(
+            "rerank_lambda requires rerank=mmr".into(),
+        ));
+    }
+    match rerank {
+        Some(RerankMode::Mmr) => {
+            let lambda = request.rerank_lambda.unwrap_or(0.7);
+            if !lambda.is_finite() || !(0.0..=1.0).contains(&lambda) {
+                return Err(IndexError::BadRequest(
+                    "rerank_lambda must be between 0 and 1.".into(),
+                ));
+            }
+            Ok(Some(lambda))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn validate_tenant_id(tenant_id: &str) -> Result<(), IndexError> {
@@ -301,6 +327,7 @@ impl HybridIndex {
             validate_metadata_map(filters, "metadata_filters")?;
         }
         let (vector_weight, bm25_weight) = resolve_weights(request)?;
+        let mmr_lambda = resolve_rerank(request)?;
         let tenant_id = request.tenant_id.as_str();
         let query_text = request.query_text.as_str();
         let query_vector = request.query_vector.as_deref();
@@ -458,6 +485,18 @@ impl HybridIndex {
         };
 
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        if let Some(lambda) = mmr_lambda {
+            ranked.sort_by(|a, b| {
+                b.1.total_cmp(&a.1).then_with(|| {
+                    self.chunks[candidates[a.0]]
+                        .chunk_id
+                        .cmp(&self.chunks[candidates[b.0]].chunk_id)
+                })
+            });
+            let pool_size = k.saturating_mul(4).max(k).min(50);
+            ranked.truncate(pool_size);
+            return Ok(mmr_rerank(&ranked, &self.chunks, &candidates, k, lambda));
+        }
         ranked.truncate(k);
 
         Ok(ranked
@@ -598,6 +637,97 @@ impl HybridIndex {
         self.rebuild_bm25_stats();
         Ok(())
     }
+}
+
+fn mmr_rerank(
+    pool: &[(usize, f64, f64, f64)],
+    chunks: &[StoredChunk],
+    candidates: &[usize],
+    k: usize,
+    lambda: f64,
+) -> Vec<SearchHit> {
+    if pool.is_empty() || k == 0 {
+        return Vec::new();
+    }
+    let mut min_score = f64::INFINITY;
+    let mut max_score = f64::NEG_INFINITY;
+    for &(_, score, _, _) in pool {
+        if score < min_score {
+            min_score = score;
+        }
+        if score > max_score {
+            max_score = score;
+        }
+    }
+    let span = max_score - min_score;
+    let relevance: Vec<f64> = pool
+        .iter()
+        .map(|&(_, score, _, _)| {
+            if span == 0.0 {
+                1.0
+            } else {
+                (score - min_score) / span
+            }
+        })
+        .collect();
+
+    let mut selected: Vec<usize> = Vec::with_capacity(k.min(pool.len()));
+    let mut first_idx = 0usize;
+    for idx in 1..pool.len() {
+        if relevance[idx] > relevance[first_idx] {
+            first_idx = idx;
+        }
+    }
+    selected.push(first_idx);
+    let mut remaining: Vec<usize> = (0..pool.len()).filter(|&idx| idx != first_idx).collect();
+
+    while selected.len() < k && !remaining.is_empty() {
+        let mut chosen: Option<usize> = None;
+        let mut best_objective = f64::NEG_INFINITY;
+        for &candidate_idx in &remaining {
+            let candidate = &chunks[candidates[pool[candidate_idx].0]];
+            let mut max_similarity = 0.0f64;
+            for &selected_idx in &selected {
+                let selected_chunk = &chunks[candidates[pool[selected_idx].0]];
+                let similarity = cosine_similarity(
+                    &candidate.vector,
+                    candidate.norm,
+                    &selected_chunk.vector,
+                    selected_chunk.norm,
+                )
+                .clamp(0.0, 1.0);
+                if similarity > max_similarity {
+                    max_similarity = similarity;
+                }
+            }
+            let objective = lambda * relevance[candidate_idx] - (1.0 - lambda) * max_similarity;
+            if chosen.is_none() || objective > best_objective {
+                best_objective = objective;
+                chosen = Some(candidate_idx);
+            }
+        }
+        let chosen = chosen.expect("remaining is non-empty");
+        selected.push(chosen);
+        remaining.retain(|&idx| idx != chosen);
+    }
+
+    selected
+        .into_iter()
+        .map(|pool_idx| {
+            let (cand_pos, score, vector_score, bm25_score) = pool[pool_idx];
+            let c = &chunks[candidates[cand_pos]];
+            SearchHit {
+                chunk_id: c.chunk_id.clone(),
+                doc_id: c.doc_id.clone(),
+                filename: c.filename.clone(),
+                index: c.index,
+                text: c.text.clone(),
+                score,
+                vector_score,
+                bm25_score,
+            }
+        })
+        .collect()
 }
 
 fn temp_path_for(path: &Path) -> PathBuf {
@@ -771,7 +901,7 @@ fn compute_term_freqs_ascii(text: &str) -> (HashMap<String, usize>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{IndexRequest, SearchMode, SearchRequest};
+    use crate::models::{IndexRequest, RerankMode, SearchMode, SearchRequest};
     use tempfile::tempdir;
 
     fn sample_chunk(id: &str, idx: usize, text: &str, vec: Vec<f32>) -> IndexChunkInput {
@@ -1762,5 +1892,467 @@ mod tests {
         let defaults = SearchRequest::default();
         assert_eq!(defaults.vector_weight, None);
         assert_eq!(defaults.bm25_weight, None);
+    }
+
+    #[test]
+    fn rerank_off_variants_match_existing_stable_ranking_and_scores() {
+        let idx = ranking_fixture();
+        let base = SearchRequest {
+            query_text: "alpha".into(),
+            query_vector: Some(vec![1.0, 0.0]),
+            top_k: Some(10),
+            mode: SearchMode::Hybrid,
+            ..Default::default()
+        };
+        let default_hits = idx.search(&base).unwrap();
+        let explicit_off = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Off),
+                ..base.clone()
+            })
+            .unwrap();
+        assert_eq!(default_hits[0].chunk_id, "c_lex");
+        assert_same_ranking(&default_hits, &explicit_off);
+    }
+
+    #[test]
+    fn rerank_off_keeps_candidate_order_for_score_ties_while_mmr_sorts_by_chunk_id() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "ties".into(),
+            filename: "ties.md".into(),
+            dim: 2,
+            chunks: vec![
+                sample_chunk("c_b", 0, "same", vec![1.0, 0.0]),
+                sample_chunk("c_a", 1, "same", vec![1.0, 0.0]),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        let base = SearchRequest {
+            query_text: "same".into(),
+            query_vector: Some(vec![1.0, 0.0]),
+            top_k: Some(2),
+            mode: SearchMode::Vector,
+            ..Default::default()
+        };
+
+        let off_none: Vec<String> = idx
+            .search(&base)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(off_none, vec!["c_b", "c_a"]);
+
+        let off_some: Vec<String> = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Off),
+                ..base.clone()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(off_some, vec!["c_b", "c_a"]);
+
+        let mmr_hits = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(1.0),
+                ..base
+            })
+            .unwrap();
+        let mmr_ids: Vec<String> = mmr_hits.into_iter().map(|hit| hit.chunk_id).collect();
+        assert_eq!(mmr_ids, vec!["c_a", "c_b"]);
+    }
+
+    #[test]
+    fn mmr_lambda_one_is_pure_relevance_and_preserves_original_score_fields() {
+        let idx = ranking_fixture();
+        let base = SearchRequest {
+            query_text: "alpha".into(),
+            query_vector: Some(vec![1.0, 0.0]),
+            top_k: Some(2),
+            mode: SearchMode::Hybrid,
+            ..Default::default()
+        };
+        let off_hits = idx.search(&base).unwrap();
+        let mmr_hits = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(1.0),
+                ..base
+            })
+            .unwrap();
+        let mmr_ids: Vec<&str> = mmr_hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(mmr_ids, vec!["c_lex", "c_vec"]);
+        for off in &off_hits {
+            let mmr = mmr_hits
+                .iter()
+                .find(|hit| hit.chunk_id == off.chunk_id)
+                .unwrap();
+            assert_eq!(mmr.score.to_bits(), off.score.to_bits());
+            assert_eq!(mmr.vector_score.to_bits(), off.vector_score.to_bits());
+            assert_eq!(mmr.bm25_score.to_bits(), off.bm25_score.to_bits());
+            assert_eq!(mmr.doc_id, off.doc_id);
+            assert_eq!(mmr.filename, off.filename);
+            assert_eq!(mmr.index, off.index);
+            assert_eq!(mmr.text, off.text);
+        }
+    }
+
+    fn diverse_fixture() -> HybridIndex {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "diverse".into(),
+            filename: "diverse.md".into(),
+            dim: 3,
+            chunks: vec![
+                sample_chunk("c1", 0, "one", vec![0.8, 0.6, 0.0]),
+                sample_chunk("c2", 1, "two", vec![0.8, 0.6, 0.01]),
+                sample_chunk("c3", 2, "three", vec![0.7, 0.0, 0.714]),
+                sample_chunk("c4", 3, "four", vec![0.0, 0.0, 1.0]),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+        idx
+    }
+
+    #[test]
+    fn mmr_promotes_diverse_chunk_for_lambda_07_and_00() {
+        let idx = diverse_fixture();
+        let base = SearchRequest {
+            query_text: "one".into(),
+            query_vector: Some(vec![1.0, 0.0, 0.0]),
+            top_k: Some(4),
+            mode: SearchMode::Vector,
+            ..Default::default()
+        };
+        let off_ids: Vec<String> = idx
+            .search(&base)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(off_ids, vec!["c1", "c2", "c3", "c4"]);
+
+        let mmr_07: Vec<String> = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.7),
+                ..base.clone()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(mmr_07, vec!["c1", "c3", "c2", "c4"]);
+
+        let mmr_00: Vec<String> = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.0),
+                ..base.clone()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(mmr_00, vec!["c1", "c4", "c3", "c2"]);
+
+        let mmr_default_lambda: Vec<String> = idx
+            .search(&SearchRequest {
+                rerank: Some(RerankMode::Mmr),
+                ..base
+            })
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        assert_eq!(mmr_default_lambda, mmr_07);
+    }
+
+    #[test]
+    fn mmr_pool_is_capped_at_50_and_top_k_has_distinct_hits() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        let chunks: Vec<IndexChunkInput> = (0..60)
+            .rev()
+            .map(|i| {
+                let vector = if i < 50 {
+                    vec![1.0, 0.0]
+                } else {
+                    vec![0.0, 1.0]
+                };
+                sample_chunk(&format!("c{i:02}"), i, "alpha", vector)
+            })
+            .collect();
+        idx.upsert_document(IndexRequest {
+            doc_id: "many".into(),
+            filename: "many.md".into(),
+            dim: 2,
+            chunks,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let hits = idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(13),
+                mode: SearchMode::Vector,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 13);
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        let expected: Vec<String> = (0..13).map(|i| format!("c{i:02}")).collect();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+        let unique: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(unique.len(), 13);
+        for hit in &hits {
+            assert!(hit.score == 1.0);
+        }
+    }
+
+    #[test]
+    fn mmr_handles_empty_single_zero_vectors_and_negative_cosine_safely() {
+        let empty_idx = HybridIndex::new(None).unwrap();
+        let empty = empty_idx
+            .search(&SearchRequest {
+                query_text: "x".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(3),
+                mode: SearchMode::Hybrid,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.7),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(empty.is_empty());
+
+        let mut single_idx = HybridIndex::new(None).unwrap();
+        single_idx
+            .upsert_document(IndexRequest {
+                doc_id: "single".into(),
+                filename: "single.md".into(),
+                dim: 2,
+                chunks: vec![sample_chunk("only", 0, "alpha", vec![0.5, 0.5])],
+                ..Default::default()
+            })
+            .unwrap();
+        let single_off = single_idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(3),
+                mode: SearchMode::Vector,
+                ..Default::default()
+            })
+            .unwrap();
+        let single_mmr = single_idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(3),
+                mode: SearchMode::Vector,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(single_mmr.len(), 1);
+        assert_eq!(single_mmr[0].chunk_id, "only");
+        assert_eq!(single_mmr[0].score.to_bits(), single_off[0].score.to_bits());
+
+        let mut zero_idx = HybridIndex::new(None).unwrap();
+        zero_idx
+            .upsert_document(IndexRequest {
+                doc_id: "zero".into(),
+                filename: "zero.md".into(),
+                dim: 2,
+                chunks: vec![
+                    sample_chunk("z", 0, "alpha", vec![0.0, 0.0]),
+                    sample_chunk("a", 1, "alpha", vec![0.0, 0.0]),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        let zero_hits = zero_idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(2),
+                mode: SearchMode::Vector,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let zero_ids: Vec<&str> = zero_hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(zero_ids, vec!["a", "z"]);
+        for hit in &zero_hits {
+            assert!(hit.score.is_finite());
+            assert_eq!(hit.score, 0.0);
+        }
+
+        let mut neg_idx = HybridIndex::new(None).unwrap();
+        neg_idx
+            .upsert_document(IndexRequest {
+                doc_id: "neg".into(),
+                filename: "neg.md".into(),
+                dim: 2,
+                chunks: vec![
+                    sample_chunk("pos", 0, "alpha", vec![1.0, 0.0]),
+                    sample_chunk("zero", 1, "alpha", vec![0.0, 1.0]),
+                    sample_chunk("neg", 2, "alpha", vec![-1.0, 0.0]),
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+        let neg_hits = neg_idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(3),
+                mode: SearchMode::Vector,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: Some(0.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let neg_ids: Vec<&str> = neg_hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(neg_ids, vec!["pos", "zero", "neg"]);
+        assert_eq!(neg_hits[0].score, 1.0);
+        assert_eq!(neg_hits[1].score, 0.0);
+        assert_eq!(neg_hits[2].score, -1.0);
+        for hit in &neg_hits {
+            assert!(hit.score.is_finite());
+        }
+    }
+
+    #[test]
+    fn rerank_validation_rejects_invalid_combinations_and_accepts_valid() {
+        let idx = ranking_fixture();
+        let vector_request = |rerank: Option<RerankMode>, lambda: Option<f64>| SearchRequest {
+            query_text: "alpha".into(),
+            query_vector: Some(vec![1.0, 0.0]),
+            top_k: Some(2),
+            mode: SearchMode::Vector,
+            rerank,
+            rerank_lambda: lambda,
+            ..Default::default()
+        };
+
+        let cases = [
+            (None, Some(0.5), "rerank_lambda requires rerank=mmr"),
+            (
+                Some(RerankMode::Off),
+                Some(0.5),
+                "rerank_lambda requires rerank=mmr",
+            ),
+        ];
+        for (rerank, lambda, expected) in cases {
+            let err = idx.search(&vector_request(rerank, lambda)).unwrap_err();
+            assert_eq!(err, IndexError::BadRequest(expected.into()));
+        }
+
+        for lambda in [None, Some(0.5)] {
+            let err = idx
+                .search(&SearchRequest {
+                    query_text: "alpha".into(),
+                    top_k: Some(2),
+                    mode: SearchMode::Bm25,
+                    rerank: Some(RerankMode::Mmr),
+                    rerank_lambda: lambda,
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert_eq!(
+                err,
+                IndexError::BadRequest("rerank=mmr requires vector or hybrid mode".into())
+            );
+        }
+
+        for bad_lambda in [-0.1, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = idx
+                .search(&vector_request(Some(RerankMode::Mmr), Some(bad_lambda)))
+                .unwrap_err();
+            assert!(
+                matches!(err, IndexError::BadRequest(ref m) if m.contains("rerank_lambda")),
+                "lambda {bad_lambda} should be rejected, got {err:?}"
+            );
+        }
+
+        assert!(idx
+            .search(&vector_request(Some(RerankMode::Mmr), None))
+            .is_ok());
+        assert!(idx
+            .search(&vector_request(Some(RerankMode::Mmr), Some(0.0)))
+            .is_ok());
+        assert!(idx
+            .search(&vector_request(Some(RerankMode::Mmr), Some(1.0)))
+            .is_ok());
+        assert!(idx
+            .search(&vector_request(Some(RerankMode::Off), None))
+            .is_ok());
+        assert!(idx.search(&vector_request(None, None)).is_ok());
+        assert!(idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(2),
+                mode: SearchMode::Hybrid,
+                rerank: Some(RerankMode::Mmr),
+                rerank_lambda: None,
+                ..Default::default()
+            })
+            .is_ok());
+    }
+
+    #[test]
+    fn rerank_fields_default_and_deserialize_null_none_and_mmr() {
+        let missing: SearchRequest = serde_json::from_str(
+            r#"{"query_text":"alpha","query_vector":[1.0,0.0],"top_k":2,"mode":"hybrid"}"#,
+        )
+        .unwrap();
+        assert_eq!(missing.rerank, None);
+        assert_eq!(missing.rerank_lambda, None);
+        let null_rerank: SearchRequest = serde_json::from_str(
+            r#"{"query_text":"alpha","query_vector":[1.0,0.0],"top_k":2,"mode":"hybrid","rerank":null}"#,
+        )
+        .unwrap();
+        assert_eq!(null_rerank.rerank, None);
+        assert_eq!(null_rerank.rerank_lambda, None);
+        let explicit_none: SearchRequest = serde_json::from_str(
+            r#"{"query_text":"alpha","query_vector":[1.0,0.0],"top_k":2,"mode":"hybrid","rerank":"none"}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_none.rerank, Some(RerankMode::Off));
+        let mmr: SearchRequest = serde_json::from_str(
+            r#"{"query_text":"alpha","query_vector":[1.0,0.0],"top_k":2,"mode":"hybrid","rerank":"mmr","rerank_lambda":0.5}"#,
+        )
+        .unwrap();
+        assert_eq!(mmr.rerank, Some(RerankMode::Mmr));
+        assert_eq!(mmr.rerank_lambda, Some(0.5));
+        assert!(
+            serde_json::from_str::<SearchRequest>(r#"{"query_text":"q","rerank":"bogus"}"#)
+                .is_err()
+        );
+
+        let defaults = SearchRequest::default();
+        assert_eq!(defaults.rerank, None);
+        assert_eq!(defaults.rerank_lambda, None);
+
+        let idx = ranking_fixture();
+        let base_hits = idx.search(&missing).unwrap();
+        let null_hits = idx.search(&null_rerank).unwrap();
+        let none_hits = idx.search(&explicit_none).unwrap();
+        assert_same_ranking(&base_hits, &null_hits);
+        assert_same_ranking(&base_hits, &none_hits);
     }
 }

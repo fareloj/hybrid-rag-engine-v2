@@ -61,6 +61,15 @@ public class ApiController {
 
     @PostMapping("/query")
     public Dtos.QueryResponse query(@RequestBody Dtos.QueryRequest request, HttpServletRequest httpRequest) {
-        return orchestrator.query(RequestIdentity.from(httpRequest).tenant(), request);
+        // Legacy /api/query keeps its existing contract: advanced search fields are ignored/default.
+        Dtos.QueryRequest baseRequest = request == null
+                ? null
+                : new Dtos.QueryRequest(
+                        request.question(),
+                        request.topK(),
+                        request.mode(),
+                        request.docIds()
+                );
+        return orchestrator.query(RequestIdentity.from(httpRequest).tenant(), baseRequest);
     }
 }

@@ -350,6 +350,14 @@ public class RagOrchestrator {
         }
 
         long t1 = System.nanoTime();
+        String requestedRerank = request.rerank();
+        String normalizedRerank = requestedRerank == null
+                ? null
+                : requestedRerank.trim().toLowerCase(Locale.ROOT);
+        String engineRerank = normalizedRerank == null || normalizedRerank.isBlank() || "none".equals(normalizedRerank)
+                ? null
+                : normalizedRerank;
+        Double engineRerankLambda = engineRerank == null ? null : request.rerankLambda();
         Dtos.SearchResponse searchResp = engineRustClient.search(new Dtos.SearchRequest(
                 tenant,
                 request.question().trim(),
@@ -359,7 +367,9 @@ public class RagOrchestrator {
                 docIds,
                 request.metadataFilters(),
                 request.vectorWeight(),
-                request.bm25Weight()
+                request.bm25Weight(),
+                engineRerank,
+                engineRerankLambda
         ));
         long searchMs = elapsedMs(t1);
 

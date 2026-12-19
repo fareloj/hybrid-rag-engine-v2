@@ -770,6 +770,148 @@ class V1ApiTest {
         JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(search));
         assertThat(engineJson.has("metadata_filters")).isTrue();
         assertThat(engineJson.path("metadata_filters").isNull()).isTrue();
+        assertThat(engineJson.has("vector_weight")).isTrue();
+        assertThat(engineJson.path("vector_weight").isNull()).isTrue();
+        assertThat(engineJson.has("bm25_weight")).isTrue();
+        assertThat(engineJson.path("bm25_weight").isNull()).isTrue();
+        assertThat(engineJson.has("rerank")).isTrue();
+        assertThat(engineJson.path("rerank").isNull()).isTrue();
+        assertThat(engineJson.has("rerank_lambda")).isTrue();
+        assertThat(engineJson.path("rerank_lambda").isNull()).isTrue();
+        assertThat(search.rerank()).isNull();
+        assertThat(search.rerankLambda()).isNull();
+    }
+
+    @Test
+    void legacyApiQueryIgnoresAdvancedFieldsAndKeepsDefaults() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        mockMvc.perform(post("/api/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"legacy advanced?\",\"top_k\":3,\"mode\":\"hybrid\","
+                                + "\"metadata_filters\":{\"source\":\"faq\"},"
+                                + "\"vector_weight\":0.25,\"bm25_weight\":2.5,"
+                                + "\"rerank\":\"mmr\",\"rerank_lambda\":0.4}"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient).search(captor.capture());
+        Dtos.SearchRequest search = captor.getValue();
+        assertThat(search.queryText()).isEqualTo("legacy advanced?");
+        assertThat(search.topK()).isEqualTo(3);
+        assertThat(search.metadataFilters()).isNull();
+        assertThat(search.vectorWeight()).isNull();
+        assertThat(search.bm25Weight()).isNull();
+        assertThat(search.rerank()).isNull();
+        assertThat(search.rerankLambda()).isNull();
+
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(search));
+        assertThat(engineJson.path("metadata_filters").isNull()).isTrue();
+        assertThat(engineJson.path("vector_weight").isNull()).isTrue();
+        assertThat(engineJson.path("bm25_weight").isNull()).isTrue();
+        assertThat(engineJson.path("rerank").isNull()).isTrue();
+        assertThat(engineJson.path("rerank_lambda").isNull()).isTrue();
+    }
+
+    @Test
+    void queryDefaultsRerankToOffAndForwardsNullToEngine() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        postJson("/v1/query", "{\"question\":\"default?\"}", 200);
+        postJson("/v1/query", "{\"question\":\"none?\",\"rerank\":\"none\"}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"null?\",\"rerank\":null,\"rerank_lambda\":null}", 200);
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient, times(3)).search(captor.capture());
+        for (Dtos.SearchRequest request : captor.getAllValues()) {
+            assertThat(request.rerank()).isNull();
+            assertThat(request.rerankLambda()).isNull();
+        }
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(captor.getAllValues().get(0)));
+        assertThat(engineJson.has("rerank")).isTrue();
+        assertThat(engineJson.path("rerank").isNull()).isTrue();
+        assertThat(engineJson.has("rerank_lambda")).isTrue();
+        assertThat(engineJson.path("rerank_lambda").isNull()).isTrue();
+    }
+
+    @Test
+    void queryForwardsMmrRerankWithDefaultAndExplicitLambda() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        postJson("/v1/query", "{\"question\":\"mmr?\",\"rerank\":\"mmr\"}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"mmr?\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":0}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"mmr?\",\"mode\":\"hybrid\",\"rerank\":\"mmr\",\"rerank_lambda\":1}", 200);
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient, times(3)).search(captor.capture());
+        List<Dtos.SearchRequest> requests = captor.getAllValues();
+        assertThat(requests.get(0).rerank()).isEqualTo("mmr");
+        assertThat(requests.get(0).rerankLambda()).isEqualTo(0.7);
+        assertThat(requests.get(1).mode()).isEqualTo("vector");
+        assertThat(requests.get(1).rerank()).isEqualTo("mmr");
+        assertThat(requests.get(1).rerankLambda()).isEqualTo(0.0);
+        assertThat(requests.get(2).rerank()).isEqualTo("mmr");
+        assertThat(requests.get(2).rerankLambda()).isEqualTo(1.0);
+
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(requests.get(0)));
+        assertThat(engineJson.path("rerank").asText()).isEqualTo("mmr");
+        assertThat(engineJson.path("rerank_lambda").asDouble()).isEqualTo(0.7);
+    }
+
+    @Test
+    void queryRejectsInvalidRerankOptionsBeforeUpstreamCalls() throws Exception {
+        List<String> invalidBodies = List.of(
+                "{\"question\":\"q\",\"rerank\":5}",
+                "{\"question\":\"q\",\"rerank\":true}",
+                "{\"question\":\"q\",\"rerank\":[]}",
+                "{\"question\":\"q\",\"rerank\":{}}",
+                "{\"question\":\"q\",\"rerank\":\"bogus\"}",
+                "{\"question\":\"q\",\"rerank\":\"\"}",
+                "{\"question\":\"q\",\"rerank_lambda\":0.5}",
+                "{\"question\":\"q\",\"rerank\":\"none\",\"rerank_lambda\":0.7}",
+                "{\"question\":\"q\",\"rerank\":null,\"rerank_lambda\":0.5}",
+                "{\"question\":\"q\",\"mode\":\"bm25\",\"rerank\":\"mmr\"}",
+                "{\"question\":\"q\",\"mode\":\"bm25\",\"rerank\":\"mmr\",\"rerank_lambda\":0.5}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":\"0.5\"}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":true}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":[]}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":{}}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":-0.1}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":1.1}",
+                "{\"question\":\"q\",\"mode\":\"vector\",\"rerank\":\"mmr\",\"rerank_lambda\":1e999}"
+        );
+        for (String body : invalidBodies) {
+            mockMvc.perform(post("/v1/query")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"))
+                    .andExpect(jsonPath("$.detail").isString());
+        }
+
+        MvcResult lambdaWithoutMmr = mockMvc.perform(post("/v1/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"q\",\"rerank_lambda\":0.5}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(MAPPER.readTree(lambdaWithoutMmr.getResponse().getContentAsString())
+                .path("detail").asText())
+                .isEqualTo("rerank_lambda requires rerank=mmr");
+
+        MvcResult bm25Mmr = mockMvc.perform(post("/v1/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"q\",\"mode\":\"bm25\",\"rerank\":\"mmr\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(MAPPER.readTree(bm25Mmr.getResponse().getContentAsString())
+                .path("detail").asText())
+                .isEqualTo("rerank=mmr requires vector or hybrid mode");
+
+        verifyNoInteractions(aiPythonClient, engineRustClient);
     }
 
     @Test

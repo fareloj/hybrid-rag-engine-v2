@@ -432,3 +432,63 @@ async fn search_rejects_invalid_weights_with_400_and_accepts_boundaries() {
     assert!(status.is_client_error());
     assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[tokio::test]
+async fn search_rerank_routes_accept_null_and_reject_invalid_combinations() {
+    let app = build_app(None).unwrap();
+
+    for body in [
+        json!({"query_text": "x", "query_vector": [1.0], "mode": "hybrid", "rerank": null}),
+        json!({"query_text": "x", "query_vector": [1.0], "mode": "hybrid", "rerank": "none"}),
+        json!({"query_text": "x", "query_vector": [1.0], "mode": "vector", "rerank": "mmr"}),
+        json!({"query_text": "x", "query_vector": [1.0], "mode": "hybrid", "rerank": "mmr", "rerank_lambda": 0.5}),
+    ] {
+        let (status, _) = send_json(&app, Method::POST, "/search", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({"query_text": "x", "mode": "bm25", "rerank": "mmr"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["detail"], "rerank=mmr requires vector or hybrid mode");
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({"query_text": "x", "mode": "bm25", "rerank_lambda": 0.5})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["detail"], "rerank_lambda requires rerank=mmr");
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({"query_text": "x", "mode": "vector", "query_vector": [1.0], "rerank": "mmr", "rerank_lambda": 1.5})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("rerank_lambda"));
+
+    for invalid_rerank in [json!("bogus"), json!(123), json!(["mmr"])] {
+        let (status, _) = send_json(
+            &app,
+            Method::POST,
+            "/search",
+            Some(json!({"query_text": "x", "mode": "bm25", "rerank": invalid_rerank})),
+        )
+        .await;
+        assert!(status.is_client_error());
+        assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+}

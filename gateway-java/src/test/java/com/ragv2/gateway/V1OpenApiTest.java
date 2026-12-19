@@ -223,7 +223,8 @@ class V1OpenApiTest {
         assertThat(asList(queryRequest.get("required"))).containsExactly("question");
         Map<String, Object> queryProps = asMap(queryRequest.get("properties"));
         assertThat(queryProps).containsOnlyKeys(
-                "question", "top_k", "mode", "doc_ids", "metadata_filters", "vector_weight", "bm25_weight"
+                "question", "top_k", "mode", "doc_ids", "metadata_filters",
+                "vector_weight", "bm25_weight", "rerank", "rerank_lambda"
         );
         assertThat(asMap(queryProps.get("question")).get("maxLength")).isEqualTo(4000);
         assertThat(asMap(queryProps.get("question")).get("minLength")).isEqualTo(1);
@@ -245,6 +246,15 @@ class V1OpenApiTest {
             assertThat(weightProps.get("maximum")).isEqualTo(100);
             assertThat(weightProps.get("default")).isEqualTo(1.0);
         }
+        Map<String, Object> rerankProps = asMap(queryProps.get("rerank"));
+        assertThat(rerankProps.get("type")).isEqualTo("string");
+        assertThat(asList(rerankProps.get("enum"))).containsExactly("none", "mmr");
+        assertThat(rerankProps.get("default")).isEqualTo("none");
+        Map<String, Object> lambdaProps = asMap(queryProps.get("rerank_lambda"));
+        assertThat(lambdaProps.get("type")).isEqualTo("number");
+        assertThat(lambdaProps.get("minimum")).isEqualTo(0);
+        assertThat(lambdaProps.get("maximum")).isEqualTo(1);
+        assertThat(lambdaProps.get("default")).isEqualTo(0.7);
 
         Map<String, Object> queryResponse = mapAt(root, "components", "schemas", "QueryResponse");
         assertThat(asList(queryResponse.get("required")))
@@ -349,7 +359,8 @@ class V1OpenApiTest {
                 .contains("lacks required permission")
                 .contains("aggregate")
                 .contains("admin")
-                .contains("metadata");
+                .contains("metadata")
+                .contains("mmr");
 
         // 403 Forbidden documents both host/origin guards and RBAC permission denial.
         Map<String, Object> forbidden = mapAt(root, "components", "responses", "Forbidden");

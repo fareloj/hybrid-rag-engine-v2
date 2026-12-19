@@ -148,8 +148,11 @@ paths:
         bm25_weight optionally weight hybrid RRF fusion (defaults 1.0/1.0, each 0..100,
         positive sum; JSON numbers only, JSON null treated as absent; ignored in vector and bm25
         modes). Zero hits return 200
-        with the fallback answer, model null and sources []. Request body is limited to 64 KiB
-        and question to 4000 characters.
+        with the fallback answer, model null and sources []. rerank optionally selects
+        deterministic offline MMR diversity reranking ("none" default or "mmr", valid only for
+        vector/hybrid mode); rerank_lambda (0..1, default 0.7) is valid only with rerank=mmr.
+        Legacy /api/query ignores these advanced fields and keeps defaults. Request body is
+        limited to 64 KiB and question to 4000 characters.
       security:
         - bearerAuth: []
         - apiKeyAuth: []
@@ -518,6 +521,17 @@ components:
           maximum: 100
           default: 1.0
           description: "Optional BM25 RRF weight for hybrid mode (default 1.0). JSON number only; finite, 0..100, with vector_weight + bm25_weight > 0. JSON null or missing means 1.0. Ignored in vector and bm25 modes."
+        rerank:
+          type: string
+          enum: [none, mmr]
+          default: none
+          description: "Optional deterministic MMR diversity reranking: none (default, off) or mmr. MMR requires vector or hybrid mode (400 rerank=mmr requires vector or hybrid mode with bm25). JSON null or missing means none. MMR selects top_k distinct hits from a pool of min(50, max(k, k*4)) without extra model weights; rerank off preserves existing score-only ordering."
+        rerank_lambda:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.7
+          description: "Optional MMR lambda tradeoff in [0,1] (default 0.7 when rerank=mmr). Valid only with rerank=mmr (otherwise 400 rerank_lambda requires rerank=mmr). JSON null means absent. Lambda 1.0 is pure relevance; 0.0 maximizes diversity after the first hit."
     QueryResponse:
       type: object
       additionalProperties: false

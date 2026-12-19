@@ -91,6 +91,14 @@ impl Default for SearchMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RerankMode {
+    #[serde(rename = "none")]
+    Off,
+    Mmr,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchRequest {
     #[serde(default = "default_tenant")]
@@ -107,6 +115,10 @@ pub struct SearchRequest {
     pub vector_weight: Option<f64>,
     #[serde(default)]
     pub bm25_weight: Option<f64>,
+    #[serde(default)]
+    pub rerank: Option<RerankMode>,
+    #[serde(default)]
+    pub rerank_lambda: Option<f64>,
 }
 
 impl Default for SearchRequest {
@@ -121,6 +133,8 @@ impl Default for SearchRequest {
             metadata_filters: None,
             vector_weight: None,
             bm25_weight: None,
+            rerank: None,
+            rerank_lambda: None,
         }
     }
 }

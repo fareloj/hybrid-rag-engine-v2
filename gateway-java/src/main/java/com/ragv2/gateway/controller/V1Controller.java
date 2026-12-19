@@ -177,8 +177,8 @@ public class V1Controller {
                 request.metadataFilters(),
                 request.vectorWeight(),
                 request.bm25Weight(),
-                null,
-                null
+                request.rerank(),
+                request.rerankLambda()
         ));
         List<V1Dtos.Source> sources = new ArrayList<>();
         if (response.sources() != null) {

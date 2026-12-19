@@ -465,6 +465,10 @@ class V1ValidationTest {
                 "{\"question\":\"hi\",\"vector_weight\":-0.1}",
                 "{\"question\":\"hi\",\"bm25_weight\":\"1\"}",
                 "{\"question\":\"hi\",\"vector_weight\":0,\"bm25_weight\":0}",
+                "{\"question\":\"hi\",\"rerank\":\"bogus\"}",
+                "{\"question\":\"hi\",\"rerank_lambda\":0.5}",
+                "{\"question\":\"hi\",\"mode\":\"bm25\",\"rerank\":\"mmr\"}",
+                "{\"question\":\"hi\",\"rerank\":\"mmr\",\"rerank_lambda\":1.5}",
                 "{broken",
                 "[]"
         );

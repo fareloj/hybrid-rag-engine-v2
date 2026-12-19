@@ -33,8 +33,10 @@ public final class V1Validation {
     private static final int MAX_METADATA_JSON_BYTES = 4096;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id", "metadata");
-    private static final Set<String> QUERY_FIELDS =
-            Set.of("question", "top_k", "mode", "doc_ids", "metadata_filters", "vector_weight", "bm25_weight");
+    private static final Set<String> QUERY_FIELDS = Set.of(
+            "question", "top_k", "mode", "doc_ids", "metadata_filters",
+            "vector_weight", "bm25_weight", "rerank", "rerank_lambda"
+    );
 
     private V1Validation() {
     }
@@ -260,7 +262,51 @@ public final class V1Validation {
                     "vector_weight and bm25_weight must be between 0 and 100 with a positive sum."
             );
         }
-        return new V1Dtos.QueryRequest(question, topK, mode, docIds, metadataFilters, vectorWeight, bm25Weight);
+
+        String rerank = "none";
+        JsonNode rerankNode = body.get("rerank");
+        if (rerankNode != null && !rerankNode.isNull()) {
+            if (!rerankNode.isTextual()) {
+                throw new IllegalArgumentException("Field 'rerank' must be a string.");
+            }
+            String parsedRerank = rerankNode.textValue().trim().toLowerCase(Locale.ROOT);
+            if (!parsedRerank.equals("none") && !parsedRerank.equals("mmr")) {
+                throw new IllegalArgumentException("Invalid rerank. Allowed: none, mmr.");
+            }
+            rerank = parsedRerank;
+        }
+        if ("mmr".equals(rerank) && "bm25".equals(mode)) {
+            throw new IllegalArgumentException("rerank=mmr requires vector or hybrid mode");
+        }
+        Double rerankLambda = null;
+        JsonNode lambdaNode = body.get("rerank_lambda");
+        if (lambdaNode != null && !lambdaNode.isNull()) {
+            if (!"mmr".equals(rerank)) {
+                throw new IllegalArgumentException("rerank_lambda requires rerank=mmr");
+            }
+            if (!lambdaNode.isNumber()) {
+                throw new IllegalArgumentException("Field 'rerank_lambda' must be a number.");
+            }
+            double value = lambdaNode.doubleValue();
+            if (!Double.isFinite(value) || value < 0.0 || value > 1.0) {
+                throw new IllegalArgumentException("rerank_lambda must be between 0 and 1.");
+            }
+            rerankLambda = value;
+        }
+        if ("mmr".equals(rerank) && rerankLambda == null) {
+            rerankLambda = 0.7;
+        }
+        return new V1Dtos.QueryRequest(
+                question,
+                topK,
+                mode,
+                docIds,
+                metadataFilters,
+                vectorWeight,
+                bm25Weight,
+                rerank,
+                rerankLambda
+        );
     }
 
     private static Double parseOptionalWeight(JsonNode node, String fieldName) {
