@@ -45,7 +45,7 @@ jobs:
           echo "sha_short=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
           echo "source_url=${SOURCE_URL}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
