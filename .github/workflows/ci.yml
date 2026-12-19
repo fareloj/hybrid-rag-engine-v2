@@ -7,10 +7,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python:
     name: Python (ai-python)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -39,6 +44,7 @@ jobs:
   java:
     name: Java (gateway-java)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -56,6 +62,7 @@ jobs:
   rust:
     name: Rust (engine-rust)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -72,6 +79,7 @@ jobs:
   compose-config:
     name: Compose config
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -97,6 +105,29 @@ jobs:
           AI_PYTHON_WORKERS: "4"
         run: docker compose -f compose.yaml -f compose.ollama.yaml --profile pull config -q
 
+      - name: Verify Compose service profiles
+        run: |
+          services="$(docker compose -f compose.yaml -f compose.ollama.yaml config --services)"
+          for service in gateway-java ai-python engine-rust ollama; do
+            if ! printf '%s\n' "$services" | grep -qx "$service"; then
+              echo "FAIL: expected service '$service' in compose default services" >&2
+              exit 1
+            fi
+          done
+          if printf '%s\n' "$services" | grep -qx ollama-pull; then
+            echo "FAIL: ollama-pull must stay behind the pull profile" >&2
+            exit 1
+          fi
+          pull_services="$(docker compose -f compose.yaml -f compose.ollama.yaml --profile pull config --services)"
+          if ! printf '%s\n' "$pull_services" | grep -qx ollama-pull; then
+            echo "FAIL: ollama-pull missing from --profile pull services" >&2
+            exit 1
+          fi
+          echo "compose services verified"
+
+      - name: Test Maven retry wrapper
+        run: bash scripts/test_mvn_retry.sh
+
       - name: Test Bash setup script
         run: bash scripts/test_setup.sh
 
@@ -105,6 +136,17 @@ jobs:
 
       - name: Test UI status labels
         run: node scripts/test_ui_status.mjs
+
+  setup-windows:
+    name: Windows setup script (PowerShell)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test PowerShell setup script
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test_setup.ps1
 
   smoke:
     name: Docker smoke (dev compose, demo mode)

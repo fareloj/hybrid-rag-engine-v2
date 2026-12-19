@@ -241,6 +241,23 @@ async def test_ollama_embedding_404_model_missing_is_sanitized():
 
 
 @respx.mock
+async def test_ollama_read_timeout_returns_503():
+    respx.post(EMBED_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
+    client = LlmClient(_settings(embedding_api_key="sk-timeout-secret"))
+    try:
+        with pytest.raises(UpstreamApiError) as exc_info:
+            await client.embed(["hello"])
+    finally:
+        await client.aclose()
+
+    error = exc_info.value
+    assert error.status_code == 503
+    assert error.message == "Ollama embedding service is unavailable."
+    for forbidden in ("http://", "ollama.test", "sk-timeout-secret", "timed out"):
+        assert forbidden not in error.message
+
+
+@respx.mock
 async def test_ollama_embedding_http_and_transport_errors_are_sanitized():
     respx.post(EMBED_URL).mock(
         side_effect=[
