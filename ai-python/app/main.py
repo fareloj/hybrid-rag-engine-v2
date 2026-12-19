@@ -31,6 +31,7 @@ class EmbedResponse(BaseModel):
     vectors: list[list[float]]
     model: str
     dim: int
+    usage: dict[str, int] | None = None
 
 
 class GenerateChunkDto(BaseModel):
@@ -133,7 +134,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except UpstreamApiError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
-        return EmbedResponse(vectors=res.vectors, model=res.model, dim=res.dim)
+        return EmbedResponse(vectors=res.vectors, model=res.model, dim=res.dim, usage=res.usage)
 
     @app.post("/generate", response_model=GenerateResponse)
     async def generate_endpoint(req: GenerateRequest) -> GenerateResponse:

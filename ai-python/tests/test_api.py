@@ -98,7 +98,11 @@ def test_embed_and_generate_endpoints_wire_upstream():
     respx.post("https://api.example.test/v1/embeddings").mock(
         return_value=httpx.Response(
             200,
-            json={"model": "gemini-embedding-2", "data": [{"index": 0, "embedding": [0.5, 0.5]}]},
+            json={
+                "model": "gemini-embedding-2",
+                "data": [{"index": 0, "embedding": [0.5, 0.5]}],
+                "usage": {"prompt_tokens": 3, "total_tokens": 3},
+            },
         )
     )
     respx.post("https://api.example.test/v1/chat/completions").mock(
@@ -115,6 +119,7 @@ def test_embed_and_generate_endpoints_wire_upstream():
     emb = client.post("/embed", json={"texts": ["hi"]})
     assert emb.status_code == 200
     assert emb.json()["dim"] == 2
+    assert emb.json()["usage"] == {"prompt_tokens": 3, "total_tokens": 3}
 
     gen = client.post(
         "/generate",
@@ -125,6 +130,41 @@ def test_embed_and_generate_endpoints_wire_upstream():
     )
     assert gen.status_code == 200
     assert gen.json()["answer"] == "Answer based on [1]."
+
+
+@respx.mock
+def test_embed_endpoint_includes_null_usage_for_demo_and_missing_upstream_usage():
+    demo = TestClient(
+        create_app(
+            Settings(
+                llm_api_key="",
+                embedding_api_key="",
+                chat_url="https://api.example.test/v1/chat/completions",
+                embedding_url="https://api.example.test/v1/embeddings",
+                text_model="deepseek-v4.1-flash",
+                embedding_model="gemini-embedding-2",
+                ai_mode="demo",
+                embedding_provider="demo",
+                llm_provider="demo",
+            )
+        )
+    )
+    demo_resp = demo.post("/embed", json={"texts": ["hi"]})
+    assert demo_resp.status_code == 200
+    assert "usage" in demo_resp.json()
+    assert demo_resp.json()["usage"] is None
+
+    respx.post("https://api.example.test/v1/embeddings").mock(
+        return_value=httpx.Response(
+            200,
+            json={"model": "gemini-embedding-2", "data": [{"index": 0, "embedding": [0.5, 0.5]}]},
+        )
+    )
+    client = _make_client()
+    resp = client.post("/embed", json={"texts": ["hi"]})
+    assert resp.status_code == 200
+    assert "usage" in resp.json()
+    assert resp.json()["usage"] is None
 
 
 @respx.mock

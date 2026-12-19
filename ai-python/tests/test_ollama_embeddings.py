@@ -120,10 +120,81 @@ async def test_local_embedding_empty_texts_makes_no_http_call():
         await client.aclose()
 
     assert result.vectors == []
+    assert result.usage is None
     assert result.model == OLLAMA_MODEL
     assert result.dim == 0
     assert len(respx.calls) == 0
     assert client._client is None
+
+
+@respx.mock
+async def test_ollama_embedding_sums_prompt_eval_count_across_batches():
+    respx.post(EMBED_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "model": OLLAMA_MODEL,
+                    "embeddings": [[0.1, 0.2], [0.3, 0.4]],
+                    "prompt_eval_count": 5,
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "model": OLLAMA_MODEL,
+                    "embeddings": [[0.5, 0.6]],
+                    "prompt_eval_count": 2,
+                },
+            ),
+        ]
+    )
+    client = LlmClient(_settings(embed_batch_size=2))
+    try:
+        result = await client.embed(["t0", "t1", "t2"])
+    finally:
+        await client.aclose()
+    assert result.vectors == [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]
+    assert result.usage == {"prompt_tokens": 7, "total_tokens": 7}
+
+
+@respx.mock
+async def test_ollama_embedding_ignores_malformed_prompt_eval_count():
+    for bad in (True, False, -1, 2.5, "4", None):
+        payload = {"model": OLLAMA_MODEL, "embeddings": [[0.1, 0.2]]}
+        if bad is not None:
+            payload["prompt_eval_count"] = bad
+        respx.post(EMBED_URL).mock(return_value=httpx.Response(200, json=payload))
+        client = LlmClient(_settings())
+        try:
+            result = await client.embed(["hello"])
+        finally:
+            await client.aclose()
+        assert result.vectors == [[0.1, 0.2]]
+        assert result.usage is None, bad
+
+
+@respx.mock
+async def test_ollama_embedding_valid_batch_usage_kept_when_other_batch_malformed():
+    respx.post(EMBED_URL).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={"model": OLLAMA_MODEL, "embeddings": [[0.1, 0.2]], "prompt_eval_count": 4},
+            ),
+            httpx.Response(
+                200,
+                json={"model": OLLAMA_MODEL, "embeddings": [[0.3, 0.4]], "prompt_eval_count": -3},
+            ),
+        ]
+    )
+    client = LlmClient(_settings(embed_batch_size=1))
+    try:
+        result = await client.embed(["t0", "t1"])
+    finally:
+        await client.aclose()
+    assert result.vectors == [[0.1, 0.2], [0.3, 0.4]]
+    assert result.usage == {"prompt_tokens": 4, "total_tokens": 4}
 
 
 @respx.mock
@@ -417,6 +488,7 @@ async def test_demo_and_cloud_paths_unchanged():
     )
     with pytest.raises(DemoModeUnsupportedError):
         await auto_demo.describe_image("photo.jpg", b"\xff\xd8dummy", "image/jpeg")
+    assert embed_result.usage is None
     assert embed_result.model == DEMO_EMBEDDING_MODEL == "demo-embedding-384"
     assert embed_result.dim == DEMO_EMBEDDING_DIM == 384
     assert generated.answer.startswith("[DEMO extractive, no LLM] ")

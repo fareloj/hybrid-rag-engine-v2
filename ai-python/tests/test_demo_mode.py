@@ -197,6 +197,7 @@ async def test_demo_llm_client_uses_demo_without_creating_http_client():
         [ChunkInput(citation_id=1, filename="arch.md", text="Rust performs vector search and BM25.")],
     )
 
+    assert embed_result.usage is None
     assert embed_result.model == DEMO_EMBEDDING_MODEL == "demo-embedding-384"
     assert embed_result.dim == 384
     assert len(embed_result.vectors) == 1
@@ -258,6 +259,7 @@ async def test_auto_mode_with_key_uses_external_llm_client():
     assert embed_result.model == "upstream-embed"
     assert embed_result.dim == 2
     assert embed_result.vectors == [[0.25, 0.75]]
+    assert embed_result.usage is None
     assert generate_result.model == "upstream-chat"
     assert generate_result.answer == "External answer [1]."
     assert generate_result.usage == {"total_tokens": 3}

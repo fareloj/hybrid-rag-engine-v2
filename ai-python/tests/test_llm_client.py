@@ -11,8 +11,8 @@ from app.llm_client import (
 )
 
 
-def _settings(api_key: str = "sk-test-secret-999") -> Settings:
-    return Settings(
+def _settings(api_key: str = "sk-test-secret-999", **overrides) -> Settings:
+    values = dict(
         llm_api_key=api_key,
         embedding_api_key=api_key,
         chat_url="https://api.example.test/v1/chat/completions",
@@ -21,6 +21,8 @@ def _settings(api_key: str = "sk-test-secret-999") -> Settings:
         embedding_model="gemini-embedding-2",
         embed_batch_size=2,
     )
+    values.update(overrides)
+    return Settings(**values)
 
 
 @respx.mock
@@ -55,6 +57,105 @@ async def test_embed_batches_and_preserves_order():
     assert result.model == "gemini-embedding-2"
     assert result.dim == 2
     assert result.vectors == [[1.0, 0.0], [0.2, 0.8], [0.0, 1.0]]
+    assert result.usage is None
+
+
+@respx.mock
+async def test_embed_sums_valid_usage_across_batches():
+    respx.post("https://api.example.test/v1/embeddings").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "model": "gemini-embedding-2",
+                    "data": [
+                        {"index": 0, "embedding": [1.0, 0.0]},
+                        {"index": 1, "embedding": [0.0, 1.0]},
+                    ],
+                    "usage": {"prompt_tokens": 4, "total_tokens": 4},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "model": "gemini-embedding-2",
+                    "data": [{"index": 0, "embedding": [0.5, 0.5]}],
+                    "usage": {"prompt_tokens": 2, "total_tokens": 2},
+                },
+            ),
+        ]
+    )
+    client = LlmClient(_settings(embed_batch_size=2))
+    result = await client.embed(["first", "second", "third"])
+    assert result.vectors == [[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]]
+    assert result.usage == {"prompt_tokens": 6, "total_tokens": 6}
+
+
+@respx.mock
+async def test_embed_ignores_malformed_usage_per_batch_and_keeps_embedding():
+    respx.post("https://api.example.test/v1/embeddings").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "model": "gemini-embedding-2",
+                    "data": [{"index": 0, "embedding": [1.0, 0.0]}],
+                    "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "model": "gemini-embedding-2",
+                    "data": [{"index": 0, "embedding": [0.0, 1.0]}],
+                    "usage": {"prompt_tokens": True, "total_tokens": 5},
+                },
+            ),
+        ]
+    )
+    client = LlmClient(_settings(embed_batch_size=1))
+    result = await client.embed(["first", "second"])
+    assert result.vectors == [[1.0, 0.0], [0.0, 1.0]]
+    assert result.usage == {"prompt_tokens": 3, "total_tokens": 3}
+
+
+@respx.mock
+async def test_embed_all_malformed_or_missing_usage_yields_none():
+    cases = [
+        {"prompt_tokens": -1, "total_tokens": 2},
+        {"prompt_tokens": 2, "total_tokens": 3.5},
+        {"prompt_tokens": 2, "total_tokens": False},
+        {"prompt_tokens": "2", "total_tokens": 2},
+        {"prompt_tokens": 2},
+        "not-an-object",
+        None,
+    ]
+    for usage in cases:
+        body = {
+            "model": "gemini-embedding-2",
+            "data": [{"index": 0, "embedding": [0.25, 0.75]}],
+        }
+        if usage is not None:
+            body["usage"] = usage
+        respx.post("https://api.example.test/v1/embeddings").mock(
+            return_value=httpx.Response(200, json=body)
+        )
+        client = LlmClient(_settings(api_key="sk-usage-test-secret"))
+        result = await client.embed(["hello"])
+        assert result.vectors == [[0.25, 0.75]]
+        assert result.usage is None, usage
+
+
+@respx.mock
+async def test_embed_empty_texts_has_no_usage():
+    route = respx.post("https://api.example.test/v1/embeddings").mock(
+        side_effect=AssertionError("network call")
+    )
+    client = LlmClient(_settings())
+    result = await client.embed([])
+    assert result.vectors == []
+    assert result.usage is None
+    assert not route.called
 
 
 @respx.mock

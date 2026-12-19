@@ -49,6 +49,10 @@ class DemoModeUnsupportedError(Exception):
         self.message = message
 
 
+def _is_token_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 @dataclass(frozen=True)
 class ChunkInput:
     citation_id: int
@@ -61,6 +65,7 @@ class EmbedResult:
     vectors: list[list[float]]
     model: str
     dim: int
+    usage: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,7 @@ class LlmClient:
                 vectors=demo_embed(texts),
                 model=DEMO_EMBEDDING_MODEL,
                 dim=DEMO_EMBEDDING_DIM,
+                usage=None,
             )
         if mode == "ollama":
             return await self._embed_ollama(texts)
@@ -117,12 +123,15 @@ class LlmClient:
                 "Embedding API key is not configured. Set OPENCODE_GO_KEY or EMBEDDING_API_KEY in .env."
             )
         if not texts:
-            return EmbedResult(vectors=[], model=self._settings.embedding_model, dim=0)
+            return EmbedResult(vectors=[], model=self._settings.embedding_model, dim=0, usage=None)
 
         all_vectors: list[list[float]] = []
         resolved_model = self._settings.embedding_model
         batch_size = max(1, self._settings.embed_batch_size)
         expected_dim: int | None = None
+        usage_prompt = 0
+        usage_total = 0
+        usage_found = False
 
         async with self._client_scope() as client:
             for start in range(0, len(texts), batch_size):
@@ -137,6 +146,14 @@ class LlmClient:
                     self._settings.embedding_api_key,
                     payload,
                 )
+                usage = data.get("usage")
+                if isinstance(usage, dict):
+                    prompt_tokens = usage.get("prompt_tokens")
+                    total_tokens = usage.get("total_tokens")
+                    if _is_token_count(prompt_tokens) and _is_token_count(total_tokens):
+                        usage_prompt += prompt_tokens
+                        usage_total += total_tokens
+                        usage_found = True
                 model = data.get("model")
                 if model is not None and not isinstance(model, str):
                     raise UpstreamApiError(502, "Embedding API returned an invalid model field.")
@@ -176,17 +193,25 @@ class LlmClient:
                     all_vectors.append(vector)
 
         dim = expected_dim if expected_dim is not None else 0
-        return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
+        usage = (
+            {"prompt_tokens": usage_prompt, "total_tokens": usage_total}
+            if usage_found
+            else None
+        )
+        return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim, usage=usage)
 
     async def _embed_ollama(self, texts: list[str]) -> EmbedResult:
         configured_model = self._settings.ollama_embedding_model
         if not texts:
-            return EmbedResult(vectors=[], model=configured_model, dim=0)
+            return EmbedResult(vectors=[], model=configured_model, dim=0, usage=None)
 
         all_vectors: list[list[float]] = []
         resolved_model = configured_model
         batch_size = max(1, self._settings.embed_batch_size)
         expected_dim: int | None = None
+        usage_prompt = 0
+        usage_total = 0
+        usage_found = False
 
         async with self._client_scope() as client:
             for start in range(0, len(texts), batch_size):
@@ -196,6 +221,11 @@ class LlmClient:
                     "input": batch,
                 }
                 data = await self._post_ollama_embed(client, payload)
+                prompt_eval_count = data.get("prompt_eval_count")
+                if _is_token_count(prompt_eval_count):
+                    usage_prompt += prompt_eval_count
+                    usage_total += prompt_eval_count
+                    usage_found = True
                 model = data.get("model")
                 if model is not None and not isinstance(model, str):
                     raise UpstreamApiError(502, "Ollama embedding API returned an invalid model field.")
@@ -237,7 +267,12 @@ class LlmClient:
                     all_vectors.append(vector)
 
         dim = expected_dim if expected_dim is not None else 0
-        return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
+        usage = (
+            {"prompt_tokens": usage_prompt, "total_tokens": usage_total}
+            if usage_found
+            else None
+        )
+        return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim, usage=usage)
 
     async def _post_ollama_embed(
         self,

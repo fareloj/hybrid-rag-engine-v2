@@ -51,8 +51,13 @@ public final class Dtos {
     public record EmbedResponse(
             List<List<Double>> vectors,
             String model,
-            int dim
-    ) {}
+            int dim,
+            Map<String, Object> usage
+    ) {
+        public EmbedResponse(List<List<Double>> vectors, String model, int dim) {
+            this(vectors, model, dim, null);
+        }
+    }
 
     public record GenerateChunk(
             @JsonProperty("citation_id") int citationId,
