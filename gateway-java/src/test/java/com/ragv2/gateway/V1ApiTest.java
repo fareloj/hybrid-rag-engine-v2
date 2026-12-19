@@ -202,7 +202,7 @@ class V1ApiTest {
         MvcResult createdResult = mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Request-Id", "req-ingest-1")
-                        .content("{\"text\":\"Garantia de 12 meses.\"}"))
+                        .content("{\"text\":\"Warranty: 12 months.\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(header().string("X-Request-Id", "req-ingest-1"))
@@ -221,7 +221,7 @@ class V1ApiTest {
         String docId = created.path("doc_id").asText();
         assertThat(docId).matches("^[A-Za-z0-9._-]{1,64}$");
 
-        String upsertBody = "{\"text\":\"Garantia de 24 meses.\",\"filename\":\"faq.txt\",\"doc_id\":\"" + docId + "\"}";
+        String upsertBody = "{\"text\":\"Warranty: 24 months.\",\"filename\":\"faq.txt\",\"doc_id\":\"" + docId + "\"}";
         JsonNode updated = postJson("/v1/ingest", upsertBody, 200);
         assertThat(fieldNames(updated)).containsExactlyInAnyOrder("doc_id", "filename", "status", "chunks", "created");
         assertThat(updated.path("doc_id").asText()).isEqualTo(docId);
@@ -258,7 +258,7 @@ class V1ApiTest {
                 "file",
                 "manual.md",
                 "text/markdown",
-                "# Manual\nGarantia de 12 meses.".getBytes(StandardCharsets.UTF_8)
+                "# Manual\nWarranty: 12 months.".getBytes(StandardCharsets.UTF_8)
         );
         mockMvc.perform(multipart("/v1/ingest").file(first).param("doc_id", "manual-1"))
                 .andExpect(status().isCreated())
@@ -278,7 +278,7 @@ class V1ApiTest {
                 "file",
                 "manual.txt",
                 "text/plain",
-                "Novo conteudo".getBytes(StandardCharsets.UTF_8)
+                "New content".getBytes(StandardCharsets.UTF_8)
         );
         mockMvc.perform(multipart("/v1/ingest").file(second).param("doc_id", "manual-1"))
                 .andExpect(status().isOk())
@@ -297,26 +297,26 @@ class V1ApiTest {
     @Test
     void queryReturnsLeanResponseWithExactSourceFields() throws Exception {
         Dtos.SearchHit hit1 = new Dtos.SearchHit(
-                "doc-a#chunk-0", "doc-a", "faq.md", 0, "Garantia de 12 meses.", 0.91, 0.8, 0.7
+                "doc-a#chunk-0", "doc-a", "faq.md", 0, "Warranty: 12 months.", 0.91, 0.8, 0.7
         );
         Dtos.SearchHit hit2 = new Dtos.SearchHit(
-                "doc-b#chunk-1", "doc-b", "manual.txt", 1, "Garantia estendida.", 0.75, 0.6, 0.5
+                "doc-b#chunk-1", "doc-b", "manual.txt", 1, "Extended warranty.", 0.75, 0.6, 0.5
         );
         doReturn(new Dtos.SearchResponse(List.of(hit1, hit2))).when(engineRustClient).search(any());
         when(aiPythonClient.generate(anyString(), anyList()))
-                .thenReturn(new Dtos.GenerateResponse("Resposta [1]", "demo-extractive", null));
+                .thenReturn(new Dtos.GenerateResponse("Answer [1]", "demo-extractive", null));
 
         MvcResult result = mockMvc.perform(post("/v1/query")
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Request-Id", "req-query-1")
-                        .content("{\"question\":\"Qual a garantia?\"}"))
+                        .content("{\"question\":\"What is the warranty?\"}"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(header().string("X-Request-Id", "req-query-1"))
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string("Referrer-Policy", "no-referrer"))
-                .andExpect(jsonPath("$.answer").value("Resposta [1]"))
+                .andExpect(jsonPath("$.answer").value("Answer [1]"))
                 .andExpect(jsonPath("$.model").value("demo-extractive"))
                 .andExpect(jsonPath("$.mode").value("hybrid"))
                 .andExpect(jsonPath("$.sources.length()").value(2))
@@ -324,7 +324,7 @@ class V1ApiTest {
                 .andExpect(jsonPath("$.sources[0].doc_id").value("doc-a"))
                 .andExpect(jsonPath("$.sources[0].filename").value("faq.md"))
                 .andExpect(jsonPath("$.sources[0].chunk_index").value(0))
-                .andExpect(jsonPath("$.sources[0].snippet").value("Garantia de 12 meses."))
+                .andExpect(jsonPath("$.sources[0].snippet").value("Warranty: 12 months."))
                 .andExpect(jsonPath("$.sources[0].score").value(0.91))
                 .andExpect(jsonPath("$.sources[1].citation_id").value(2))
                 .andExpect(jsonPath("$.sources[1].chunk_index").value(1))
@@ -344,7 +344,7 @@ class V1ApiTest {
 
         ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
         verify(engineRustClient).search(captor.capture());
-        assertThat(captor.getValue().queryText()).isEqualTo("Qual a garantia?");
+        assertThat(captor.getValue().queryText()).isEqualTo("What is the warranty?");
         assertThat(captor.getValue().topK()).isEqualTo(5);
         assertThat(captor.getValue().mode()).isEqualTo("hybrid");
         assertThat(captor.getValue().docIds()).isNull();
@@ -385,7 +385,7 @@ class V1ApiTest {
 
         MvcResult result = mockMvc.perform(post("/v1/query")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"question\":\"pergunta sem resposta\"}"))
+                        .content("{\"question\":\"question without answer\"}"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.mode").value("hybrid"))
@@ -449,7 +449,7 @@ class V1ApiTest {
 
         JsonNode created = postJson(
                 "/v1/ingest",
-                "{\"text\":\"para deletar\",\"doc_id\":\"doc-del\"}",
+                "{\"text\":\"to delete\",\"doc_id\":\"doc-del\"}",
                 201
         );
         assertThat(created.path("doc_id").asText()).isEqualTo("doc-del");
@@ -485,7 +485,7 @@ class V1ApiTest {
             mockMvc.perform(post("/v1/ingest")
                             .contentType(MediaType.APPLICATION_JSON)
                             .header("X-Request-Id", "req-busy")
-                            .content("{\"text\":\"ocupado\"}"))
+                            .content("{\"text\":\"busy\"}"))
                     .andExpect(status().isServiceUnavailable())
                     .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                     .andExpect(header().string("Retry-After", "1"))
@@ -503,7 +503,7 @@ class V1ApiTest {
                 .when(aiPythonClient).parse(anyString(), any(byte[].class));
         mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"text\":\"falha\"}"))
+                        .content("{\"text\":\"failure\"}"))
                 .andExpect(status().isBadGateway())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.code").value("upstream_unavailable"))
@@ -514,7 +514,7 @@ class V1ApiTest {
         mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Request-Id", "req-after-fail")
-                        .content("{\"text\":\"depois da falha\"}"))
+                        .content("{\"text\":\"after the failure\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("X-Request-Id", "req-after-fail"))
                 .andExpect(jsonPath("$.status").value("ready"));
@@ -524,7 +524,7 @@ class V1ApiTest {
     void v1UpstreamErrorsAreSanitizedAndReplaceFailurePreservesReadyDocument() throws Exception {
         JsonNode created = postJson(
                 "/v1/ingest",
-                "{\"text\":\"Garantia de 12 meses.\",\"filename\":\"old.md\",\"doc_id\":\"faq\"}",
+                "{\"text\":\"Warranty: 12 months.\",\"filename\":\"old.md\",\"doc_id\":\"faq\"}",
                 201
         );
         assertThat(created.path("filename").asText()).isEqualTo("old.md");
@@ -536,7 +536,7 @@ class V1ApiTest {
         MvcResult failed = mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Request-Id", "req-replace-fail")
-                        .content("{\"text\":\"novo conteudo\",\"filename\":\"new.md\",\"doc_id\":\"faq\"}"))
+                        .content("{\"text\":\"new content\",\"filename\":\"new.md\",\"doc_id\":\"faq\"}"))
                 .andExpect(status().isBadGateway())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(header().string("X-Request-Id", "req-replace-fail"))
@@ -568,7 +568,7 @@ class V1ApiTest {
         )).when(aiPythonClient).embed(anyList());
         MvcResult rateLimited = mockMvc.perform(post("/v1/query")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"question\":\"qual a garantia?\"}"))
+                        .content("{\"question\":\"what is the warranty?\"}"))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(header().string("Retry-After", "1"))

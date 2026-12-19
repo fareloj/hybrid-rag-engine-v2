@@ -28,7 +28,7 @@ def test_parse_image_sanitizes_filename_and_prompt():
             200,
             json={
                 "model": "deepseek-v4.1-flash",
-                "choices": [{"message": {"content": "Descrição da imagem."}}],
+                "choices": [{"message": {"content": "Image description."}}],
             },
         )
 

@@ -144,14 +144,14 @@ class RagOrchestratorTest {
                         {"results":[]}
                         """));
 
-        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Algo inexistente?", 5, "bm25", null));
+        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Something missing?", 5, "bm25", null));
 
         assertThat(aiPythonServer.getRequestCount()).isZero();
         assertThat(engineRustServer.getRequestCount()).isEqualTo(1);
         assertThat(res.sources()).isEmpty();
         assertThat(res.timingsMs().embed()).isZero();
         assertThat(res.timingsMs().generate()).isZero();
-        assertThat(res.answer()).contains("Nenhum trecho relevante");
+        assertThat(res.answer()).contains("No relevant passages");
 
         RecordedRequest searchReq = engineRustServer.takeRequest();
         assertThat(searchReq.getPath()).isEqualTo("/search");
@@ -172,12 +172,12 @@ class RagOrchestratorTest {
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"answer":"Rust faz a busca híbrida [1].","model":"deepseek-v4.1-flash","usage":{"total_tokens":42}}
+                        {"answer":"Rust performs hybrid search [1].","model":"deepseek-v4.1-flash","usage":{"total_tokens":42}}
                         """));
 
-        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Quem faz a busca?", 3, "hybrid", null));
+        Dtos.QueryResponse res = orchestrator.query(new Dtos.QueryRequest("Who performs the search?", 3, "hybrid", null));
 
-        assertThat(res.answer()).isEqualTo("Rust faz a busca híbrida [1].");
+        assertThat(res.answer()).isEqualTo("Rust performs hybrid search [1].");
         assertThat(res.model()).isEqualTo("deepseek-v4.1-flash");
         assertThat(res.sources()).hasSize(1);
         assertThat(res.sources().get(0).citationId()).isEqualTo(1);
@@ -258,12 +258,12 @@ class RagOrchestratorTest {
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"filename":"foto.jpg","text":"Foto de um cachorro branco fazendo sinal de silêncio.","char_count":53,"page_count":null}
+                        {"filename":"photo.jpg","text":"Photo of a white dog making a silence sign.","char_count":43,"page_count":null}
                         """));
         engineRustServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Foto de um cachorro branco fazendo sinal de silêncio.","char_start":0,"char_end":53}]}
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Photo of a white dog making a silence sign.","char_start":0,"char_end":43}]}
                         """));
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
@@ -277,13 +277,13 @@ class RagOrchestratorTest {
                         """));
 
         Dtos.IngestResponse response = orchestrator.ingest(
-                "foto.jpg",
+                "photo.jpg",
                 "image/jpeg",
                 new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF}
         );
 
         assertThat(response.document().status()).isEqualTo("READY");
-        assertThat(response.document().filename()).isEqualTo("foto.jpg");
+        assertThat(response.document().filename()).isEqualTo("photo.jpg");
         assertThat(response.document().chunkCount()).isEqualTo(1);
     }
 }

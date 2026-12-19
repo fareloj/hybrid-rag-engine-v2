@@ -10,7 +10,7 @@ DEMO_EMBEDDING_DIM = 384
 DEMO_EMBEDDING_MODEL = "demo-embedding-384"
 DEMO_TEXT_MODEL = "demo-extractive"
 
-DEMO_ANSWER_PREFIX = "[DEMO extrativo, sem LLM] "
+DEMO_ANSWER_PREFIX = "[DEMO extractive, no LLM] "
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -100,7 +100,7 @@ def demo_generate(question: str, chunks: Sequence[Any]) -> str:
     question_tokens = set(_tokenize(question))
     indexed_chunks = list(enumerate(chunks))
     if not indexed_chunks:
-        return DEMO_ANSWER_PREFIX + "Nenhum trecho disponível."
+        return DEMO_ANSWER_PREFIX + "No passages available."
 
     scored: list[tuple[int, int, str, Any]] = []
     for position, chunk in indexed_chunks:
@@ -121,5 +121,5 @@ def demo_generate(question: str, chunks: Sequence[Any]) -> str:
         parts.append(f"{snippet} [{citation_id}]")
 
     if not parts:
-        return DEMO_ANSWER_PREFIX + "Nenhum trecho disponível."
+        return DEMO_ANSWER_PREFIX + "No passages available."
     return DEMO_ANSWER_PREFIX + " ".join(parts)

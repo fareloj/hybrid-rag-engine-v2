@@ -279,7 +279,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 2);
 
         RagOrchestrator.IngestOutcome outcome = orchestrator.ingestWithDocId(
-                "faq-1.A_b", "notes.md", "text/markdown", bytes("Garantia de 12 meses.")
+                "faq-1.A_b", "notes.md", "text/markdown", bytes("Warranty: 12 months.")
         );
 
         assertThat(outcome.created()).isTrue();
@@ -340,7 +340,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         RagOrchestrator.IngestOutcome outcome = orchestrator.ingestWithDocId(
-                "faq", "new.txt", "text/plain", bytes("Novo conteúdo")
+                "faq", "new.txt", "text/plain", bytes("New content")
         );
 
         assertThat(outcome.created()).isFalse();
@@ -348,7 +348,7 @@ class UpsertIngestTest {
         assertThat(doc.docId()).isEqualTo("faq");
         assertThat(doc.filename()).isEqualTo("new.txt");
         assertThat(doc.contentType()).isEqualTo("text/plain");
-        assertThat(doc.sizeBytes()).isEqualTo(bytes("Novo conteúdo").length);
+        assertThat(doc.sizeBytes()).isEqualTo(bytes("New content").length);
         assertThat(doc.status()).isEqualTo("READY");
         assertThat(doc.chunkCount()).isEqualTo(3);
         assertThat(doc.errorMessage()).isNull();
@@ -380,7 +380,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         assertThatThrownBy(() -> orchestrator.ingestWithDocId(
-                "faq", "new.md", "text/markdown", bytes("novo")
+                "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
         Dtos.DocumentRecord after = realRepository.findById("faq").orElseThrow();
@@ -414,7 +414,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         assertThatThrownBy(() -> orchestrator.ingestWithDocId(
-                "faq", "new.md", "text/markdown", bytes("novo")
+                "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
         assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
@@ -442,7 +442,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         assertThatThrownBy(() -> orchestrator.ingestWithDocId(
-                "faq", "new.md", "text/markdown", bytes("novo")
+                "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
         assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
@@ -467,7 +467,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         assertThatThrownBy(() -> orchestrator.ingestWithDocId(
-                "faq", "new.md", "text/markdown", bytes("novo")
+                "faq", "new.md", "text/markdown", bytes("new")
         )).hasMessageContaining("DB disk full");
 
         assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
@@ -488,7 +488,7 @@ class UpsertIngestTest {
         RagOrchestrator orchestrator = orchestrator(repository, ai, rust, 1000);
 
         assertThatThrownBy(() -> orchestrator.ingestWithDocId(
-                "fresh", "new.md", "text/markdown", bytes("novo")
+                "fresh", "new.md", "text/markdown", bytes("new")
         )).hasMessageContaining("DB disk full");
 
         Dtos.DocumentRecord doc = realRepository.findById("fresh").orElseThrow();

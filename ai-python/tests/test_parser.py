@@ -30,17 +30,17 @@ def _build_minimal_pdf(text: str) -> bytes:
 
 
 def test_parse_markdown_preserves_utf8():
-    raw = "# Arquitetura Híbrida\n\nJava, Python e Rust trabalhando juntos com acentuação.".encode("utf-8")
-    parsed = parse_document("arquitetura.md", raw)
-    assert parsed.filename == "arquitetura.md"
-    assert "acentuação" in parsed.text
+    raw = "# Hybrid Architecture\n\nJava, Python, and Rust working together with UTF-8 accents: café, naïve, résumé.".encode("utf-8")
+    parsed = parse_document("architecture.md", raw)
+    assert parsed.filename == "architecture.md"
+    assert "résumé" in parsed.text
     assert parsed.char_count == len(parsed.text)
     assert parsed.page_count is None
 
 
 def test_parse_txt_rejects_empty_whitespace():
     with pytest.raises(ParseError, match="empty"):
-        parse_document("vazio.txt", b"   \n\t  ")
+        parse_document("empty.txt", b"   \n\t  ")
 
 
 def test_parse_pdf_extracts_text_and_page_count():

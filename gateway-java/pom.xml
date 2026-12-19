@@ -15,7 +15,13 @@
     <artifactId>gateway-java</artifactId>
     <version>0.1.0</version>
     <name>gateway-java</name>
-    <description>Java API Gateway, Metadata Store, and Web UI for Hybrid RAG</description>
+    <description>Java API Gateway, Metadata Store, and Web UI for Hybrid RAG Engine v2</description>
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/licenses/MIT</url>
+        </license>
+    </licenses>
 
     <properties>
         <java.version>21</java.version>

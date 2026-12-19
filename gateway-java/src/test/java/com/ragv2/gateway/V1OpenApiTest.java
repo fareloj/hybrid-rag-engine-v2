@@ -90,7 +90,7 @@ class V1OpenApiTest {
         Map<String, Object> root = asMap(loaded);
         assertThat(root.get("openapi")).isEqualTo("3.1.1");
         Map<String, Object> info = asMap(root.get("info"));
-        assertThat(info.get("title")).isEqualTo("RAGv2 Plug-and-Play API");
+        assertThat(info.get("title")).isEqualTo("Hybrid RAG Engine v2 API");
         assertThat(info.get("version")).isEqualTo("0.1.0");
         assertThat(asMap(root.get("paths"))).isNotEmpty();
         assertThat(asMap(root.get("components"))).containsKeys("schemas", "responses", "securitySchemes");

@@ -34,14 +34,14 @@ async fn send_json(
 async fn full_chunk_index_search_delete_lifecycle() {
     let app = build_app(None).unwrap();
 
-    // 1. Chunk Portuguese text
+    // 1. Chunk multi-byte Unicode text
     let (status, chunk_res) = send_json(
         &app,
         Method::POST,
         "/chunk",
         Some(json!({
             "doc_id": "doc-1",
-            "text": "Rust oferece alta performance para busca vetorial. Java coordena a API REST.",
+            "text": "Rust offers high performance for vector search. Java coordinates the REST façade.",
             "chunk_size": 100,
             "chunk_overlap": 20
         })),

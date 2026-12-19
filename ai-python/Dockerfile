@@ -1,12 +1,13 @@
 FROM python:3.12-slim
 
 ARG RAGV2_VERSION=0.1.0
-ARG RAGV2_SOURCE_URL=https://github.com/OWNER/ragv2
+ARG RAGV2_SOURCE_URL=https://github.com/OWNER/hybrid-rag-engine-v2
 
-LABEL org.opencontainers.image.title="ragv2-ai-python" \
-      org.opencontainers.image.description="RAGv2 AI service: document parsing, embeddings and grounded answer generation (FastAPI)" \
+LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-ai-python" \
+      org.opencontainers.image.description="Hybrid RAG Engine v2 AI service: document parsing, embeddings and grounded answer generation (FastAPI)" \
       org.opencontainers.image.source="${RAGV2_SOURCE_URL}" \
-      org.opencontainers.image.version="${RAGV2_VERSION}"
+      org.opencontainers.image.version="${RAGV2_VERSION}" \
+      org.opencontainers.image.licenses="MIT"
 
 WORKDIR /app
 

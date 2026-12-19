@@ -1,4 +1,4 @@
-# RAGv2 end-to-end smoke test against a running gateway.
+# Hybrid RAG Engine v2 end-to-end smoke test against a running gateway.
 # Env:
 #   RAG_BASE_URL  gateway base URL (default http://localhost:8080)
 #   RAG_API_KEY   optional API key, sent as Authorization: Bearer (never printed)
@@ -135,7 +135,7 @@ Write-Ok '/v1/health'
 
 $docId = 'smoke-{0}-{1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $PID
 $ingestBody = (@{
-        text     = 'Politica de garantia: o prazo de garantia e de 12 meses para todos os produtos.'
+        text     = 'Warranty policy: the warranty period is 12 months for all products.'
         filename = 'smoke.md'
         doc_id   = $docId
     } | ConvertTo-Json -Compress)
@@ -150,7 +150,7 @@ Assert-Json -Body $ingest.Body -Message 'POST /v1/ingest response invalid' -Expe
 Write-Ok "POST /v1/ingest ($($ingest.Status), doc_id=$docId)"
 
 $queryBody = (@{
-        question = 'Qual o prazo de garantia?'
+        question = 'What is the warranty period?'
         top_k    = 5
         mode     = 'hybrid'
     } | ConvertTo-Json -Compress)

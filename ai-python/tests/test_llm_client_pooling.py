@@ -11,7 +11,7 @@ EMBED_BODY = json.dumps({
 }).encode("utf-8")
 CHAT_BODY = json.dumps({
     "model": "deepseek-v4.1-flash",
-    "choices": [{"message": {"content": "Resposta [1]."}}],
+    "choices": [{"message": {"content": "Answer [1]."}}],
 }).encode("utf-8")
 
 
@@ -61,14 +61,14 @@ async def test_llm_client_reuses_pooled_http_connection_across_calls():
     ))
     try:
         for _ in range(4):
-            result = await client.embed(["consulta"])
+            result = await client.embed(["query"])
             assert result.vectors == [[0.5, 0.25]]
             assert result.dim == 2
         generated = await client.generate(
-            "Pergunta?",
-            [ChunkInput(citation_id=1, filename="doc.md", text="Contexto.")],
+            "Question?",
+            [ChunkInput(citation_id=1, filename="doc.md", text="Context.")],
         )
-        assert generated.answer == "Resposta [1]."
+        assert generated.answer == "Answer [1]."
         assert server.connection_count == 1
     finally:
         await client.aclose()

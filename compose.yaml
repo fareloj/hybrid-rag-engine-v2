@@ -1,4 +1,4 @@
-# RAGv2 release compose — pulls published multi-arch images from GHCR.
+# Hybrid RAG Engine v2 release compose — pulls published multi-arch images from GHCR.
 # Works without a .env file: with no provider keys, ai-python runs in demo mode.
 # Local build fallback:
 #   docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
@@ -11,7 +11,7 @@ x-logging: &default-logging
 
 services:
   ai-python:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-ai-python:${RAGV2_VERSION:-0.1.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/hybrid-rag-engine-v2-ai-python:${RAGV2_VERSION:-0.1.0}
     pull_policy: missing
     restart: unless-stopped
     security_opt:
@@ -46,7 +46,7 @@ services:
           memory: "${AI_PYTHON_MEMORY_LIMIT:-512m}"
 
   engine-rust:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-engine-rust:${RAGV2_VERSION:-0.1.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/hybrid-rag-engine-v2-engine-rust:${RAGV2_VERSION:-0.1.0}
     pull_policy: missing
     restart: unless-stopped
     security_opt:
@@ -72,7 +72,7 @@ services:
           memory: "${ENGINE_RUST_MEMORY_LIMIT:-512m}"
 
   gateway-java:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-gateway-java:${RAGV2_VERSION:-0.1.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/hybrid-rag-engine-v2-gateway-java:${RAGV2_VERSION:-0.1.0}
     pull_policy: missing
     restart: unless-stopped
     security_opt:

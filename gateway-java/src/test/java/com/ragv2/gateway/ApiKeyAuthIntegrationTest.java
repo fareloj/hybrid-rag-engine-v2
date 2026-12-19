@@ -93,7 +93,7 @@ class ApiKeyAuthIntegrationTest {
 
         mockMvc.perform(post("/v1/query")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"question\":\"oi\"}"))
+                        .content("{\"question\":\"hi\"}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("unauthorized"));
 

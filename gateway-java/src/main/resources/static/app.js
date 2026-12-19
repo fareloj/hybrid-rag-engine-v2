@@ -44,7 +44,7 @@ function persistApiKey(value) {
     if (trimmed) sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
     else sessionStorage.removeItem(API_KEY_STORAGE_KEY);
   } catch {
-    // sessionStorage indisponível (ex.: modo privado): mantém apenas no input.
+    // sessionStorage unavailable (e.g. private mode): keep the value in the input only.
   }
 }
 
@@ -67,9 +67,9 @@ function errorMessage(res, data) {
   const code = data && typeof data === "object" ? data.code || data.service : "";
   const detail = problemDetail(
     data,
-    res.status === 401 ? "API key ausente ou inválida" : "erro inesperado"
+    res.status === 401 ? "Missing or invalid API key" : "unexpected error"
   );
-  return `Erro (${res.status}${code ? " · " + code : ""}): ${detail}`;
+  return `Error (${res.status}${code ? " · " + code : ""}): ${detail}`;
 }
 
 async function readJsonSafe(res) {
@@ -84,7 +84,7 @@ async function fetchHealth() {
   try {
     const res = await fetch("/api/health");
     const data = await readJsonSafe(res);
-    if (!data) throw new Error("resposta inválida");
+    if (!data) throw new Error("invalid response");
     const py = data.ai_python || {};
     const rs = data.engine_rust || {};
     const pyOk = py.status === "ok";
@@ -99,13 +99,13 @@ async function fetchHealth() {
       pyLabel = "offline";
       pyClass = "pill-err";
     } else if (pyMode === "demo") {
-      pyLabel = "DEMO (extrativo)";
+      pyLabel = "DEMO (extractive)";
       pyClass = "pill-warn";
     } else if (pyMode === "external") {
-      pyLabel = pyKey ? "IA externa" : "IA externa (sem API key)";
+      pyLabel = pyKey ? "External AI" : "External AI (no API key)";
       pyClass = pyKey ? "pill-ok" : "pill-warn";
     } else {
-      pyLabel = pyKey ? "ok" : "sem API key";
+      pyLabel = pyKey ? "ok" : "no API key";
       pyClass = pyKey ? "pill-ok" : "pill-warn";
     }
 
@@ -126,12 +126,12 @@ async function fetchDocuments() {
     const res = await fetch("/api/documents", { headers: authHeaders() });
     const docs = await readJsonSafe(res);
     if (!res.ok) {
-      const hint = res.status === 401 ? " — informe a API key no campo acima." : "";
+      const hint = res.status === 401 ? " — enter the API key in the field above." : "";
       docList.innerHTML = `<p class="empty error-text">${escapeHtml(errorMessage(res, docs) + hint)}</p>`;
       return;
     }
     if (!Array.isArray(docs) || !docs.length) {
-      docList.innerHTML = `<p class="empty">Nenhum documento ainda.</p>`;
+      docList.innerHTML = `<p class="empty">No documents yet.</p>`;
       return;
     }
 
@@ -152,7 +152,7 @@ async function fetchDocuments() {
                 <input type="checkbox" data-doc-id="${escapeHtml(d.doc_id)}" ${checked} />
                 <span class="doc-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</span>
               </label>
-              <button class="btn-ghost btn-del" data-delete-id="${escapeHtml(d.doc_id)}" title="Remover">✕</button>
+              <button class="btn-ghost btn-del" data-delete-id="${escapeHtml(d.doc_id)}" title="Remove">✕</button>
             </div>
             <div class="doc-meta">
               <span class="pill ${pillCls}">${escapeHtml(d.status)}</span>
@@ -192,21 +192,21 @@ async function fetchDocuments() {
           await Promise.all([fetchDocuments(), fetchHealth()]);
         } catch (err) {
           uploadStatus.className = "status-line error";
-          uploadStatus.textContent = `Erro de rede: ${err.message}`;
+          uploadStatus.textContent = `Network error: ${err.message}`;
         } finally {
           btn.disabled = false;
         }
       });
     });
   } catch (err) {
-    docList.innerHTML = `<p class="empty error-text">Erro de rede: ${escapeHtml(err.message)}</p>`;
+    docList.innerHTML = `<p class="empty error-text">Network error: ${escapeHtml(err.message)}</p>`;
   }
 }
 
 async function uploadFile(file) {
   if (!file) return;
   uploadStatus.className = "status-line";
-  uploadStatus.textContent = `Processando ${file.name} (Python parse -> Rust chunk -> Python embed -> Rust index)...`;
+  uploadStatus.textContent = `Processing ${file.name} (Python parse -> Rust chunk -> Python embed -> Rust index)...`;
 
   const form = new FormData();
   form.append("file", file);
@@ -224,13 +224,13 @@ async function uploadFile(file) {
     } else {
       const t = (data && data.timings_ms) || {};
       const doc = data && data.document;
-      if (!doc) throw new Error("resposta inválida do gateway");
+      if (!doc) throw new Error("invalid gateway response");
       uploadStatus.className = "status-line ok";
       uploadStatus.textContent = `OK! ${doc.chunk_count} chunks — parse ${t.parse}ms · chunk ${t.chunk}ms · embed ${t.embed}ms · index ${t.index}ms`;
     }
   } catch (err) {
     uploadStatus.className = "status-line error";
-    uploadStatus.textContent = `Erro de rede: ${err.message}`;
+    uploadStatus.textContent = `Network error: ${err.message}`;
   }
 
   await Promise.all([fetchDocuments(), fetchHealth()]);
@@ -281,7 +281,7 @@ queryForm.addEventListener("submit", async (e) => {
   questionInput.value = "";
   askBtn.disabled = true;
 
-  const loading = appendMessage(`<div class="msg-text">Buscando no Rust e gerando resposta no Python...</div>`, "msg-bot");
+  const loading = appendMessage(`<div class="msg-text">Searching in Rust and generating an answer in Python...</div>`, "msg-bot");
 
   try {
     const payload = {
@@ -297,7 +297,7 @@ queryForm.addEventListener("submit", async (e) => {
     });
     const data = await readJsonSafe(res);
     if (!res.ok) {
-      const hint = res.status === 401 ? " — informe a API key no campo acima." : "";
+      const hint = res.status === 401 ? " — enter the API key in the field above." : "";
       loading.classList.add("msg-error");
       loading.innerHTML = `<div class="msg-text">${escapeHtml(errorMessage(res, data) + hint)}</div>`;
     } else {
@@ -331,7 +331,7 @@ queryForm.addEventListener("submit", async (e) => {
     }
   } catch (err) {
     loading.classList.add("msg-error");
-    loading.innerHTML = `<div class="msg-text">Erro de rede: ${escapeHtml(err.message)}</div>`;
+    loading.innerHTML = `<div class="msg-text">Network error: ${escapeHtml(err.message)}</div>`;
   } finally {
     askBtn.disabled = false;
     questionInput.focus();

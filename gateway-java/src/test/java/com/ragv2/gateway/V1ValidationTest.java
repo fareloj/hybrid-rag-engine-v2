@@ -199,7 +199,7 @@ class V1ValidationTest {
 
         MvcResult accepted = postJson(
                 "/v1/ingest",
-                "{\"text\":\"conteudo\",\"filename\":\"custom.txt\",\"doc_id\":\"custom-file-1\"}"
+                "{\"text\":\"content\",\"filename\":\"custom.txt\",\"doc_id\":\"custom-file-1\"}"
         );
         assertThat(accepted.getResponse().getStatus()).isEqualTo(201);
         JsonNode body = MAPPER.readTree(accepted.getResponse().getContentAsString());
@@ -230,7 +230,7 @@ class V1ValidationTest {
         }
         doReturn(new Dtos.ChunkResponse(chunks)).when(engineRustClient).chunk(any());
 
-        MvcResult result = postJson("/v1/ingest", "{\"text\":\"texto grande\",\"doc_id\":\"big-doc\"}");
+        MvcResult result = postJson("/v1/ingest", "{\"text\":\"large text\",\"doc_id\":\"big-doc\"}");
         assertProblem(result, 413, "payload_too_large");
         JsonNode body = MAPPER.readTree(result.getResponse().getContentAsString());
         assertThat(body.path("detail").asText().toLowerCase()).contains("chunk");
@@ -316,7 +316,7 @@ class V1ValidationTest {
 
     @Test
     void ingestMultipartValidatesFilenameExtensionFileAndExtraFields() throws Exception {
-        byte[] markdown = "conteudo".getBytes(StandardCharsets.UTF_8);
+        byte[] markdown = "content".getBytes(StandardCharsets.UTF_8);
 
         MockMultipartFile exe = new MockMultipartFile(
                 "file", "evil.exe", "application/octet-stream", "MZ fake binary".getBytes(StandardCharsets.UTF_8)
@@ -437,28 +437,28 @@ class V1ValidationTest {
     @Test
     void queryValidationRejectsUnknownFieldsAndBadInputs() throws Exception {
         List<String> badQueryBodies = List.of(
-                "{\"question\":\"oi\",\"url\":\"http://evil.example\"}",
-                "{\"question\":\"oi\",\"callback_url\":\"http://evil.example\"}",
-                "{\"question\":\"oi\",\"foo\":1}",
+                "{\"question\":\"hi\",\"url\":\"http://evil.example\"}",
+                "{\"question\":\"hi\",\"callback_url\":\"http://evil.example\"}",
+                "{\"question\":\"hi\",\"foo\":1}",
                 "{}",
                 "{\"question\":null}",
                 "{\"question\":123}",
                 "{\"question\":\"\"}",
                 "{\"question\":\"   \\n\\t\"}",
                 json(Map.of("question", "a".repeat(4001))),
-                "{\"question\":\"oi\",\"mode\":\"semantic\"}",
-                "{\"question\":\"oi\",\"mode\":5}",
-                "{\"question\":\"oi\",\"top_k\":\"5\"}",
-                "{\"question\":\"oi\",\"top_k\":1.5}",
-                "{\"question\":\"oi\",\"top_k\":true}",
-                "{\"question\":\"oi\",\"top_k\":{}}",
-                "{\"question\":\"oi\",\"top_k\":[]}",
-                "{\"question\":\"oi\",\"doc_ids\":\"doc-1\"}",
-                json(Map.of("question", "oi", "doc_ids", Collections.nCopies(101, "d"))),
-                json(Map.of("question", "oi", "doc_ids", List.of("a".repeat(65)))),
-                json(Map.of("question", "oi", "doc_ids", List.of(123))),
-                json(Map.of("question", "oi", "doc_ids", Collections.singletonList(null))),
-                json(Map.of("question", "oi", "doc_ids", List.of(""))),
+                "{\"question\":\"hi\",\"mode\":\"semantic\"}",
+                "{\"question\":\"hi\",\"mode\":5}",
+                "{\"question\":\"hi\",\"top_k\":\"5\"}",
+                "{\"question\":\"hi\",\"top_k\":1.5}",
+                "{\"question\":\"hi\",\"top_k\":true}",
+                "{\"question\":\"hi\",\"top_k\":{}}",
+                "{\"question\":\"hi\",\"top_k\":[]}",
+                "{\"question\":\"hi\",\"doc_ids\":\"doc-1\"}",
+                json(Map.of("question", "hi", "doc_ids", Collections.nCopies(101, "d"))),
+                json(Map.of("question", "hi", "doc_ids", List.of("a".repeat(65)))),
+                json(Map.of("question", "hi", "doc_ids", List.of(123))),
+                json(Map.of("question", "hi", "doc_ids", Collections.singletonList(null))),
+                json(Map.of("question", "hi", "doc_ids", List.of(""))),
                 "{broken",
                 "[]"
         );
@@ -485,19 +485,19 @@ class V1ValidationTest {
         assertProblem(
                 mockMvc.perform(post("/v1/query")
                         .contentType(MediaType.TEXT_PLAIN)
-                        .content("{\"question\":\"oi\"}")).andReturn(),
+                        .content("{\"question\":\"hi\"}")).andReturn(),
                 415,
                 "unsupported_media_type"
         );
         assertProblem(
                 mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.TEXT_PLAIN)
-                        .content("texto puro")).andReturn(),
+                        .content("plain text")).andReturn(),
                 415,
                 "unsupported_media_type"
         );
         assertProblem(
-                mockMvc.perform(post("/v1/query").content("{\"question\":\"oi\"}")).andReturn(),
+                mockMvc.perform(post("/v1/query").content("{\"question\":\"hi\"}")).andReturn(),
                 415,
                 "unsupported_media_type"
         );

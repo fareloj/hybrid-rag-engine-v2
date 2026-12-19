@@ -1,7 +1,8 @@
 [project]
 name = "ai-python"
 version = "0.1.0"
-description = "Document parsing, embeddings, and grounded LLM generation service for Hybrid RAG"
+description = "Document parsing, embeddings, and grounded LLM generation service for Hybrid RAG Engine v2"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

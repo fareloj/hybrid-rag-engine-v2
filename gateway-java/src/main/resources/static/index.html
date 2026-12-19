@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RAGv2 — Hybrid Java + Python + Rust</title>
+  <title>Hybrid RAG Engine v2 — Hybrid Java + Python + Rust</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-title">RAGv2</span>
+      <span class="brand-title">Hybrid RAG Engine v2</span>
       <span class="brand-sub">Java Gateway · Python AI · Rust Engine</span>
     </div>
     <div class="health-bar" id="healthBar">
@@ -22,22 +22,22 @@
   <main class="layout">
     <aside class="sidebar">
       <section class="panel">
-        <h2>Documentos</h2>
+        <h2>Documents</h2>
         <label class="dropzone" id="dropzone">
           <input type="file" id="fileInput" accept=".pdf,.md,.txt,.png,.jpg,.jpeg,.webp" hidden />
-          <span class="dropzone-title">Arraste ou clique para enviar</span>
-          <span class="dropzone-sub">.pdf, .md, .txt, .png, .jpg, .webp (até 20 MB)</span>
+          <span class="dropzone-title">Drag or click to upload</span>
+          <span class="dropzone-sub">.pdf, .md, .txt, .png, .jpg, .webp (up to 20 MB)</span>
         </label>
         <div id="uploadStatus" class="status-line"></div>
       </section>
 
       <section class="panel docs-panel">
         <div class="panel-header">
-          <h3>Base indexada</h3>
-          <button id="refreshBtn" class="btn-ghost" title="Atualizar">↻</button>
+          <h3>Indexed documents</h3>
+          <button id="refreshBtn" class="btn-ghost" title="Refresh">↻</button>
         </div>
         <div id="docList" class="doc-list">
-          <p class="empty">Nenhum documento ainda.</p>
+          <p class="empty">No documents yet.</p>
         </div>
       </section>
     </aside>
@@ -45,11 +45,11 @@
     <section class="workspace">
       <div class="controls">
         <label class="control">
-          Modo de busca
+          Search mode
           <select id="modeSelect">
             <option value="hybrid" selected>Hybrid (Cosine + BM25 + RRF)</option>
             <option value="vector">Vector (Cosine)</option>
-            <option value="bm25">BM25 (Lexical, sem embed)</option>
+            <option value="bm25">BM25 (Lexical, no embedding)</option>
           </select>
         </label>
         <label class="control">
@@ -61,19 +61,19 @@
           <input
             id="apiKeyInput"
             type="password"
-            placeholder="RAG_API_KEY (opcional)"
+            placeholder="RAG_API_KEY (optional)"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            title="Enviada apenas no header Authorization: Bearer; guardada no sessionStorage desta aba."
+            title="Sent only in the Authorization: Bearer header; stored in this tab's sessionStorage."
           />
         </label>
       </div>
 
       <div id="chatFeed" class="chat-feed">
         <div class="welcome">
-          <h3>Faça uma pergunta sobre seus documentos</h3>
-          <p>Cada resposta exibe as fontes citadas e a latência individual do Python (embeddings/LLM) e do Rust (busca híbrida).</p>
+          <h3>Ask a question about your documents</h3>
+          <p>Each answer shows cited sources and per-step latency for Python (embeddings/LLM) and Rust (hybrid search).</p>
         </div>
       </div>
 
@@ -81,11 +81,11 @@
         <input
           id="questionInput"
           type="text"
-          placeholder="Pergunte algo sobre os documentos indexados..."
+          placeholder="Ask something about the indexed documents..."
           autocomplete="off"
           required
         />
-        <button id="askBtn" type="submit" class="btn-primary">Perguntar</button>
+        <button id="askBtn" type="submit" class="btn-primary">Ask</button>
       </form>
     </section>
   </main>

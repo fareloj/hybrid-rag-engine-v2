@@ -301,7 +301,7 @@ public class RagOrchestrator {
         List<Dtos.SearchHit> hits = searchResp.results() != null ? searchResp.results() : List.of();
         if (hits.isEmpty()) {
             return new Dtos.QueryResponse(
-                    "Nenhum trecho relevante encontrado na base indexada para responder a essa pergunta.",
+                    "No relevant passages found in the indexed knowledge base to answer this question.",
                     null,
                     mode,
                     List.of(),

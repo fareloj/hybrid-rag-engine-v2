@@ -133,7 +133,7 @@ fn optimized_chunker_matches_reference_semantics_across_configs() {
         "a".to_string(),
         "  leading and trailing  ".to_string(),
         "word ".repeat(500),
-        "Atenção! Informação sobre coração, ação, programação e busca híbrida em Rust. ".repeat(30),
+        "Café! Naïve résumé, façade and coöperation in Rust. ".repeat(30),
         format!("{}\n{}", "a".repeat(40), "b".repeat(400)),
         "line one\n\nline two\nline three ".repeat(80),
         "😀é中".repeat(300),
@@ -166,7 +166,7 @@ fn optimized_chunker_matches_reference_semantics_across_configs() {
 fn optimized_chunker_preserves_exact_offsets_on_large_unicode_document() {
     let text = format!(
         "  {}  ",
-        "Informação sobre coração e ação em Rust. ".repeat(2500)
+        "Café culture and naïve résumé in Rust. ".repeat(2500)
     );
     let chunks = chunk_text("big", &text, 800, 120);
     assert!(chunks.len() > 100);
@@ -191,11 +191,11 @@ fn optimized_chunker_handles_long_whitespace_runs_and_breaks() {
 #[test]
 fn extreme_and_large_chunk_sizes_match_reference_without_panicking() {
     let texts: [(&str, String); 4] = [
-        ("uni-small", "Atenção, coração! 😀 ação\n\nfim".to_string()),
+        ("uni-small", "Café, façade! 😀 naïve\n\nend".to_string()),
         ("ascii-small", "Hello world! This is a test.\n\nEnd".to_string()),
         (
             "uni-medium",
-            "Informação sobre coração e ação em Rust. ".repeat(200),
+            "Café culture and naïve résumé in Rust. ".repeat(200),
         ),
         ("ascii-medium", "alpha beta gamma delta. ".repeat(400)),
     ];
@@ -224,7 +224,7 @@ fn extreme_and_large_chunk_sizes_match_reference_without_panicking() {
 
     // Extreme `chunk_size` on tiny Unicode and ASCII inputs must yield exactly
     // one chunk, like the baseline, without oversized allocation or panic.
-    for text in ["é", "Atenção coração! ação", "ascii text"] {
+    for text in ["é", "Café façade! naïve", "ascii text"] {
         for size in [
             1_000_000usize,
             1usize << 62,

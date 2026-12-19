@@ -248,7 +248,7 @@ class LlmClient:
         data_uri = f"data:{mime_type};base64,{b64}"
         prompt = (
             f"Analyze the image '{filename}' thoroughly for a Retrieval-Augmented Generation knowledge base. "
-            "Provide a rich, factual description in Portuguese covering: "
+            "Provide a rich, factual description in English covering: "
             "1) Main subjects, people, animals, characters, or landmarks; "
             "2) Expressions, actions, composition, colors, and setting; "
             "3) Exact verbatim transcription of ALL visible text, labels, watermarks, or captions (if any). "

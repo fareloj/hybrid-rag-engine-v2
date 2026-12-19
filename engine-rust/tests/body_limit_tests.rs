@@ -47,7 +47,7 @@ async fn index_accepts_payload_larger_than_axum_default_limit() {
             json!({
                 "chunk_id": format!("big-doc#chunk-{i}"),
                 "index": i,
-                "text": "conteudo do chunk",
+                "text": "chunk content",
                 "vector": vector
             })
         })

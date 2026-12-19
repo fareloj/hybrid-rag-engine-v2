@@ -2,7 +2,8 @@
 name = "engine-rust"
 version = "0.1.0"
 edition = "2021"
-description = "High-speed Unicode chunker and hybrid Cosine + BM25 + RRF search engine for Hybrid RAG"
+license = "MIT"
+description = "High-speed Unicode chunker and hybrid Cosine + BM25 + RRF search engine for Hybrid RAG Engine v2"
 
 [dependencies]
 axum = "0.7"

@@ -22,7 +22,7 @@
 ## Review Focus
 
 1. **Zero-vector or NaN/dimension-mismatched embeddings in Rust:** must never produce `NaN` scores or panic; mismatched dimensions return `409 Conflict`, zero-norm vectors yield `0.0` similarity.
-2. **Unicode/multi-byte Portuguese text in Rust chunker:** slicing must use char boundaries (never raw byte indices that panic on accents like `ç`, `ã`, `é`).
+2. **Unicode/multi-byte accented text in Rust chunker:** slicing must use char boundaries (never raw byte indices that panic on accents like `ç`, `ã`, `é`).
 3. **Upstream HTTP 402/401/429 errors in `ai-python`:** must sanitize any echoed key, preserve actionable error context (e.g., empty balance), and propagate cleanly through `gateway-java` without crashing or leaking secrets.
 4. **Partial ingestion failure in `gateway-java`:** if `/embed` or `/index` fails after metadata creation, mark document `FAILED` with error reason and do not leave orphan chunks in `engine-rust`.
 5. **Empty index or empty search results on `/api/query`:** return a clean grounded fallback answer without calling `/generate` or hallucinating.
@@ -66,7 +66,7 @@
 **Interfaces:**
 - Produces HTTP endpoints on `:8002`: `GET /health`, `POST /chunk`, `POST /index`, `POST /search`, `DELETE /documents/{doc_id}` matching spec section 4.
 
-- [ ] **Step 1:** Create `Cargo.toml`, `models.rs`, and full unit + integration tests covering Unicode Portuguese chunking with overlap, exact cosine similarity (including zero-vector safety), Okapi BM25, RRF hybrid ranking, `doc_ids` filtering, dimension-mismatch `409 Conflict`, document deletion, and atomic persistence reload.
+- [ ] **Step 1:** Create `Cargo.toml`, `models.rs`, and full unit + integration tests covering Unicode accented chunking with overlap, exact cosine similarity (including zero-vector safety), Okapi BM25, RRF hybrid ranking, `doc_ids` filtering, dimension-mismatch `409 Conflict`, document deletion, and atomic persistence reload.
 - [ ] **Step 2:** Implement `chunker.rs`, `index.rs`, `routes.rs`, `lib.rs`, `main.rs`, and `Dockerfile`.
 - [ ] **Step 3:** Run `cargo test` if `cargo` or Docker daemon is available; otherwise verify every contract/type carefully and document exact test command for Docker/Cargo verification.
 - [ ] **Step 4:** Commit `engine-rust`.

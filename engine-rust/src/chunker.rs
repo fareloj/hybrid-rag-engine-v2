@@ -326,14 +326,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handles_portuguese_unicode_without_panicking() {
-        let text = "Atenção! Informação sobre coração, ação, programação e busca híbrida em Rust. "
+    fn handles_multibyte_unicode_without_panicking() {
+        let text = "Café! Naïve résumé, façade and coöperation in Rust. "
             .repeat(12);
-        let chunks = chunk_text("doc-pt", &text, 120, 30);
+        let chunks = chunk_text("doc-uni", &text, 120, 30);
         assert!(chunks.len() >= 3);
         for (i, c) in chunks.iter().enumerate() {
             assert_eq!(c.index, i);
-            assert_eq!(c.chunk_id, format!("doc-pt#chunk-{i}"));
+            assert_eq!(c.chunk_id, format!("doc-uni#chunk-{i}"));
             assert!(!c.text.is_empty());
             assert!(c.char_end > c.char_start);
         }

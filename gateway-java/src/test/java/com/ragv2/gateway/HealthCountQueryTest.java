@@ -77,7 +77,7 @@ class HealthCountQueryTest {
         assertThat(repository.count()).isEqualTo(3);
 
         repository.markReady("d1", 2);
-        repository.markFailed("d2", "erro");
+        repository.markFailed("d2", "error");
         assertThat(repository.count()).isEqualTo(3);
         assertThat(repository.findAll()).hasSize(3);
 

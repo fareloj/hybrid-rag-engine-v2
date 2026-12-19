@@ -179,7 +179,7 @@ class V1SecurityFoundationTest {
                 .thenThrow(new UpstreamServiceException(402, "ai-python", "Your balance is empty"));
         mockMvc.perform(post("/api/query")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"question\":\"qual a garantia?\"}"))
+                        .content("{\"question\":\"what is the warranty?\"}"))
                 .andExpect(status().isPaymentRequired())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.service").value("ai-python"))

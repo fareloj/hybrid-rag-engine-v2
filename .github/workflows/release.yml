@@ -62,8 +62,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/${{ steps.meta.outputs.owner }}/ragv2-${{ matrix.service }}:${{ steps.meta.outputs.version }}
-            ghcr.io/${{ steps.meta.outputs.owner }}/ragv2-${{ matrix.service }}:sha-${{ steps.meta.outputs.sha_short }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/hybrid-rag-engine-v2-${{ matrix.service }}:${{ steps.meta.outputs.version }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/hybrid-rag-engine-v2-${{ matrix.service }}:sha-${{ steps.meta.outputs.sha_short }}
           build-args: |
             RAGV2_VERSION=${{ steps.meta.outputs.version }}
             RAGV2_SOURCE_URL=${{ steps.meta.outputs.source_url }}

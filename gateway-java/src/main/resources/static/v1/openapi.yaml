@@ -1,9 +1,9 @@
 openapi: 3.1.1
 info:
-  title: RAGv2 Plug-and-Play API
+  title: Hybrid RAG Engine v2 API
   version: "0.1.0"
   description: |
-    Synchronous /v1 HTTP facade for RAGv2. Ingestion and queries run through the
+    Synchronous /v1 HTTP facade for Hybrid RAG Engine v2. Ingestion and queries run through the
     gateway pipeline (ai-python parse/embed/generate + engine-rust chunk/index/search + H2),
     with optional single-key authentication at the gateway.
 

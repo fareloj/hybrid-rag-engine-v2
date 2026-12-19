@@ -125,7 +125,7 @@ def test_effective_mode_matrix(ai_mode, llm_key, embedding_key, expected):
 @respx.mock
 def test_demo_embed_is_deterministic_384_finite_normalized_and_distinct():
     respx.post(EMBEDDING_URL).mock(side_effect=AssertionError("network call in demo embed"))
-    texts = ["Rust faz a busca vetorial", "Python parseia documentos"]
+    texts = ["Rust performs vector search", "Python parses documents"]
 
     first = demo_embed(texts)
     second = demo_embed(texts)
@@ -146,9 +146,9 @@ def test_demo_embed_is_deterministic_384_finite_normalized_and_distinct():
 def test_demo_embed_shared_tokens_are_more_similar():
     base, related, unrelated = demo_embed(
         [
-            "gato preto dormindo no sofá",
-            "gato preto comendo ração",
-            "avião decola do aeroporto",
+            "black cat sleeping on the sofa",
+            "black cat eating food",
+            "airplane takes off from the airport",
         ]
     )
 
@@ -172,15 +172,15 @@ def test_demo_embed_texts_without_tokens_remain_deterministic_and_normalized():
 
 def test_demo_generate_prefixes_extractive_answer_with_citations():
     answer = demo_generate(
-        "Qual linguagem faz a busca vetorial?",
+        "Which language performs vector search?",
         [
-            ChunkInput(citation_id=1, filename="arch.md", text="Rust faz a busca vetorial e BM25."),
-            ChunkInput(citation_id=2, filename="py.md", text="Python faz o parsing dos documentos."),
+            ChunkInput(citation_id=1, filename="arch.md", text="Rust performs vector search and BM25."),
+            ChunkInput(citation_id=2, filename="py.md", text="Python parses documents."),
         ],
     )
 
-    assert answer.startswith("[DEMO extrativo, sem LLM] ")
-    assert "Rust faz a busca vetorial" in answer
+    assert answer.startswith("[DEMO extractive, no LLM] ")
+    assert "Rust performs vector search" in answer
     assert "[1]" in answer
     assert "[2]" in answer
 
@@ -191,17 +191,17 @@ async def test_demo_llm_client_uses_demo_without_creating_http_client():
     chat_route = respx.post(CHAT_URL).mock(side_effect=AssertionError("network call"))
     client = LlmClient(_settings(ai_mode="demo"))
 
-    embed_result = await client.embed(["Rust busca vetorial"])
+    embed_result = await client.embed(["Rust vector search"])
     generate_result = await client.generate(
-        "Qual linguagem faz a busca vetorial?",
-        [ChunkInput(citation_id=1, filename="arch.md", text="Rust faz a busca vetorial e BM25.")],
+        "Which language performs vector search?",
+        [ChunkInput(citation_id=1, filename="arch.md", text="Rust performs vector search and BM25.")],
     )
 
     assert embed_result.model == DEMO_EMBEDDING_MODEL == "demo-embedding-384"
     assert embed_result.dim == 384
     assert len(embed_result.vectors) == 1
     assert len(embed_result.vectors[0]) == 384
-    assert generate_result.answer.startswith("[DEMO extrativo, sem LLM] ")
+    assert generate_result.answer.startswith("[DEMO extractive, no LLM] ")
     assert "[1]" in generate_result.answer
     assert "Rust" in generate_result.answer
     assert generate_result.model == DEMO_TEXT_MODEL == "demo-extractive"
@@ -240,7 +240,7 @@ async def test_auto_mode_with_key_uses_external_llm_client():
             200,
             json={
                 "model": "upstream-chat",
-                "choices": [{"message": {"content": "Resposta externa [1]."}}],
+                "choices": [{"message": {"content": "External answer [1]."}}],
                 "usage": {"total_tokens": 3},
             },
         )
@@ -249,17 +249,17 @@ async def test_auto_mode_with_key_uses_external_llm_client():
         _settings(ai_mode="auto", llm_api_key="sk-dummy", embedding_api_key="sk-dummy")
     )
 
-    embed_result = await client.embed(["oi"])
+    embed_result = await client.embed(["hi"])
     generate_result = await client.generate(
-        "Resumo?",
-        [ChunkInput(citation_id=1, filename="doc.md", text="Conteúdo.")],
+        "Summary?",
+        [ChunkInput(citation_id=1, filename="doc.md", text="Content.")],
     )
 
     assert embed_result.model == "upstream-embed"
     assert embed_result.dim == 2
     assert embed_result.vectors == [[0.25, 0.75]]
     assert generate_result.model == "upstream-chat"
-    assert generate_result.answer == "Resposta externa [1]."
+    assert generate_result.answer == "External answer [1]."
     assert generate_result.usage == {"total_tokens": 3}
     assert embed_route.call_count == 1
     assert chat_route.call_count == 1
@@ -272,11 +272,11 @@ async def test_external_without_key_raises_missing_api_key_and_never_calls_netwo
     client = LlmClient(_settings(ai_mode="external"))
 
     with pytest.raises(MissingApiKeyError):
-        await client.embed(["oi"])
+        await client.embed(["hi"])
     with pytest.raises(MissingApiKeyError):
         await client.generate(
-            "Resumo?",
-            [ChunkInput(citation_id=1, filename="doc.md", text="Conteúdo.")],
+            "Summary?",
+            [ChunkInput(citation_id=1, filename="doc.md", text="Content.")],
         )
 
     assert not embed_route.called
@@ -289,7 +289,7 @@ def test_embed_endpoint_demo_returns_384_without_network():
     embed_route = respx.post(EMBEDDING_URL).mock(side_effect=AssertionError("network call"))
     client = TestClient(create_app(_settings(ai_mode="demo")))
 
-    resp = client.post("/embed", json={"texts": ["Rust busca vetorial", "Python parseia"]})
+    resp = client.post("/embed", json={"texts": ["Rust vector search", "Python parses"]})
 
     assert resp.status_code == 200
     body = resp.json()
@@ -313,12 +313,12 @@ def test_generate_endpoint_demo_returns_extractive_answer_without_network():
     resp = client.post(
         "/generate",
         json={
-            "question": "Qual linguagem faz a busca vetorial?",
+            "question": "Which language performs vector search?",
             "chunks": [
                 {
                     "citation_id": 1,
                     "filename": "arch.md",
-                    "text": "Rust faz a busca vetorial e BM25.",
+                    "text": "Rust performs vector search and BM25.",
                 }
             ],
         },
@@ -326,7 +326,7 @@ def test_generate_endpoint_demo_returns_extractive_answer_without_network():
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["answer"].startswith("[DEMO extrativo, sem LLM] ")
+    assert body["answer"].startswith("[DEMO extractive, no LLM] ")
     assert "[1]" in body["answer"]
     assert "Rust" in body["answer"]
     assert body["model"] == DEMO_TEXT_MODEL == "demo-extractive"
@@ -364,7 +364,7 @@ def test_auto_mode_with_dummy_key_uses_external_endpoints():
             200,
             json={
                 "model": "upstream-chat",
-                "choices": [{"message": {"content": "Resposta externa [1]."}}],
+                "choices": [{"message": {"content": "External answer [1]."}}],
             },
         )
     )
@@ -374,12 +374,12 @@ def test_auto_mode_with_dummy_key_uses_external_endpoints():
         )
     )
 
-    embed_resp = client.post("/embed", json={"texts": ["oi"]})
+    embed_resp = client.post("/embed", json={"texts": ["hi"]})
     generate_resp = client.post(
         "/generate",
         json={
-            "question": "Resumo?",
-            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Conteúdo."}],
+            "question": "Summary?",
+            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Content."}],
         },
     )
 
@@ -388,7 +388,7 @@ def test_auto_mode_with_dummy_key_uses_external_endpoints():
     assert embed_resp.json()["dim"] == 2
     assert generate_resp.status_code == 200
     assert generate_resp.json()["model"] == "upstream-chat"
-    assert generate_resp.json()["answer"] == "Resposta externa [1]."
+    assert generate_resp.json()["answer"] == "External answer [1]."
     assert embed_route.call_count == 1
     assert chat_route.call_count == 1
 
@@ -399,12 +399,12 @@ def test_external_without_key_endpoints_return_503_without_network():
     chat_route = respx.post(CHAT_URL).mock(side_effect=AssertionError("network call"))
     client = TestClient(create_app(_settings(ai_mode="external")))
 
-    embed_resp = client.post("/embed", json={"texts": ["oi"]})
+    embed_resp = client.post("/embed", json={"texts": ["hi"]})
     generate_resp = client.post(
         "/generate",
         json={
-            "question": "Resumo?",
-            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Conteúdo."}],
+            "question": "Summary?",
+            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Content."}],
         },
     )
 

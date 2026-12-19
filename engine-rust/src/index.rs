@@ -752,7 +752,7 @@ mod tests {
                 "d1".into(),
                 "persisted.md".into(),
                 2,
-                vec![sample_chunk("c1", 0, "Persistência em disco no Rust", vec![0.6, 0.8])],
+                vec![sample_chunk("c1", 0, "Persistence to disk in Rust", vec![0.6, 0.8])],
             )
             .unwrap();
         }
@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(reloaded.embedding_dim(), Some(2));
 
         let hits = reloaded
-            .search("persistência", None, 3, SearchMode::Bm25, None)
+            .search("persistence", None, 3, SearchMode::Bm25, None)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].filename, "persisted.md");

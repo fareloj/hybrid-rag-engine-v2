@@ -3,14 +3,14 @@ use engine_rust::models::{IndexChunkInput, SearchMode};
 
 #[test]
 fn bm25_matches_canonically_equivalent_unicode_across_nfc_and_nfd() {
-    let nfc = "café coração";
-    let nfd = "cafe\u{301} corac\u{327}a\u{303}o";
+    let nfc = "café naïve";
+    let nfd = "cafe\u{301} nai\u{308}ve";
     assert_eq!(tokenize(nfc), tokenize(nfd));
 
     let mut idx = HybridIndex::new(None).unwrap();
     idx.upsert_document(
         "d1".into(),
-        "pt.txt".into(),
+        "unicode.txt".into(),
         2,
         vec![IndexChunkInput {
             chunk_id: "c1".into(),

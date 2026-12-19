@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RAGv2 end-to-end smoke test against a running gateway.
+# Hybrid RAG Engine v2 end-to-end smoke test against a running gateway.
 # Env:
 #   RAG_BASE_URL  gateway base URL (default http://localhost:8080)
 #   RAG_API_KEY   optional API key, sent as Authorization: Bearer (never printed)
@@ -102,7 +102,7 @@ json_check 'd.get("status") == "ok" and d.get("documents") is not None and d.get
 log "/v1/health"
 
 doc_id="smoke-$(date +%s)-$$"
-ingest_body="$(printf '{"text":"Politica de garantia: o prazo de garantia e de 12 meses para todos os produtos.","filename":"smoke.md","doc_id":"%s"}' "$doc_id")"
+ingest_body="$(printf '{"text":"Warranty policy: the warranty period is 12 months for all products.","filename":"smoke.md","doc_id":"%s"}' "$doc_id")"
 if ! code="$(request POST /v1/ingest "$ingest_body" "application/json")"; then
   fail "POST /v1/ingest request failed"
 fi
@@ -113,7 +113,7 @@ json_check 'd.get("doc_id") == e and d.get("status") == "ready" and isinstance(d
   "POST /v1/ingest response invalid" "$doc_id"
 log "POST /v1/ingest (${code}, doc_id=${doc_id})"
 
-query_body='{"question":"Qual o prazo de garantia?","top_k":5,"mode":"hybrid"}'
+query_body='{"question":"What is the warranty period?","top_k":5,"mode":"hybrid"}'
 if ! code="$(request POST /v1/query "$query_body" "application/json")"; then
   fail "POST /v1/query request failed"
 fi

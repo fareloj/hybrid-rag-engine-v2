@@ -33,14 +33,14 @@ def test_unexpected_upstream_json_returns_502_not_500():
     )
     client = _client()
 
-    embed_resp = client.post("/embed", json={"texts": ["oi"]})
+    embed_resp = client.post("/embed", json={"texts": ["hi"]})
     assert embed_resp.status_code == 502
 
     generate_resp = client.post(
         "/generate",
         json={
-            "question": "Qual o resumo?",
-            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Resumo."}],
+            "question": "What is the summary?",
+            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Summary."}],
         },
     )
     assert generate_resp.status_code == 502
@@ -97,8 +97,8 @@ def test_generate_rejects_empty_answer_and_malformed_usage():
     )
     client = _client()
     payload = {
-        "question": "Pergunta?",
-        "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Trecho."}],
+        "question": "Question?",
+        "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Passage."}],
     }
 
     empty_answer = client.post("/generate", json=payload)

@@ -1,5 +1,5 @@
 r"""
-Load test for RAGv2 (Java Gateway + Python Parser + Rust Hybrid Engine)
+Load test for Hybrid RAG Engine v2 (Java Gateway + Python Parser + Rust Hybrid Engine)
 WITHOUT calling any LLM or external embedding API.
 
 Run via:
@@ -108,10 +108,10 @@ async def main() -> None:
 
         query_vec = random_unit_vector(dim, rng)
         queries = [
-            "olhos de ressaca Capitu Dom Casmurro",
-            "Ipiranga margens placidas Hino Nacional",
+            "Capitu Dom Casmurro classic novel",
+            "Ipiranga plains national anthem",
             "POST pet addPet GET petId 404 Swagger Petstore",
-            "Greensleeves seculo XVI cancao folclorica",
+            "Greensleeves 16th century folk song",
         ]
 
         results: list[BenchResult] = []
@@ -154,9 +154,9 @@ async def main() -> None:
         results.append(r)
         print(r.summary_line())
 
-        # 3. Rust Unicode chunking on 26 KB Portuguese book text
+        # 3. Rust Unicode chunking on 26 KB sample book text
         r = await run_load(
-            "Rust /chunk (26 KB Dom Casmurro)",
+            "Rust /chunk (26 KB sample text)",
             total_requests=200,
             concurrency=20,
             request_fn=lambda i: _post_status(
@@ -175,7 +175,7 @@ async def main() -> None:
 
         # 4. Python FastAPI /parse multipart throughput (no LLM)
         r = await run_load(
-            "Python /parse (26 KB Dom Casmurro)",
+            "Python /parse (26 KB sample text)",
             total_requests=150,
             concurrency=15,
             request_fn=lambda i: _post_file_status(

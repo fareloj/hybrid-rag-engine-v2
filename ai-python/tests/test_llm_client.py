@@ -68,7 +68,7 @@ async def test_generate_sends_grounded_prompt_with_citations():
             200,
             json={
                 "model": "deepseek-v4.1-flash",
-                "choices": [{"message": {"content": "Rust faz o motor vetorial [1]."}}],
+                "choices": [{"message": {"content": "Rust powers the vector engine [1]."}}],
                 "usage": {"prompt_tokens": 50, "completion_tokens": 12, "total_tokens": 62},
             },
         )
@@ -76,13 +76,13 @@ async def test_generate_sends_grounded_prompt_with_citations():
     respx.post("https://api.example.test/v1/chat/completions").mock(side_effect=_handler)
     client = LlmClient(_settings())
     res = await client.generate(
-        question="Qual linguagem faz o motor?",
+        question="Which language powers the engine?",
         chunks=[
-            ChunkInput(citation_id=1, filename="arch.md", text="Rust faz a busca vetorial e BM25."),
+            ChunkInput(citation_id=1, filename="arch.md", text="Rust provides vector search and BM25."),
         ],
     )
 
-    assert res.answer == "Rust faz o motor vetorial [1]."
+    assert res.answer == "Rust powers the vector engine [1]."
     assert res.model == "deepseek-v4.1-flash"
     assert "[1]" in captured["json"]
     assert "arch.md" in captured["json"]
@@ -123,7 +123,7 @@ async def test_describe_image_sends_multimodal_data_uri():
             json={
                 "model": "deepseek-v4.1-flash",
                 "choices": [
-                    {"message": {"content": "Foto de um cachorro branco com o texto 'não grita'."}}
+                    {"message": {"content": "Photo of a white dog with the text 'do not bark'."}}
                 ],
             },
         )
@@ -132,6 +132,6 @@ async def test_describe_image_sends_multimodal_data_uri():
     client = LlmClient(_settings())
     description = await client.describe_image("dog.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")
 
-    assert "cachorro branco" in description
+    assert "white dog" in description
     assert "data:image/jpeg;base64," in captured["body"]
     assert '"type": "image_url"' in captured["body"] or '"type":"image_url"' in captured["body"]

@@ -56,8 +56,8 @@ fn ascii_tokenizer_matches_reference_for_all_ascii_classes() {
 #[test]
 fn unicode_tokenizer_still_matches_reference_across_nfc_and_nfd() {
     let cases = [
-        "Atenção! Informação sobre coração, ação, programação e busca híbrida em Rust.",
-        "cafe\u{301} corac\u{327}a\u{303}o CAFÉ CafÉ",
+        "Café! Naïve résumé about façade, coöperation and hybrid search in Rust.",
+        "cafe\u{301} nai\u{308}ve re\u{301}sume\u{301} CAFÉ Café",
         "日本語テキスト 123 𐐀𐐨 😀 emoji-boundary",
         "Straße STRASSE ﬁ ligature ǅungla",
         "Rust\u{0301}combining\u{0308}marks\tand\nnewlines",
@@ -88,7 +88,7 @@ fn fused_term_freqs_preserve_token_len_and_counts_in_bm25() {
             chunk(
                 "c3",
                 0,
-                "Atenção: ATENÇÃO atenção! Rust",
+                "Café: CAFÉ café! Rust",
                 vec![0.0, 1.0],
             ),
             chunk("c4", 1, "other words only", vec![0.2, 0.8]),
@@ -97,16 +97,16 @@ fn fused_term_freqs_preserve_token_len_and_counts_in_bm25() {
     .unwrap();
 
     let hits = idx
-        .search("rust atenção", None, 10, SearchMode::Bm25, None)
+        .search("rust café", None, 10, SearchMode::Bm25, None)
         .unwrap();
     assert!(!hits.is_empty());
 
     // Independent reference calculation over the 4 chunks.
-    // Token lengths: c1=4, c2=1, c3=4 (atenção, atenção, atenção, rust), c4=3.
+    // Token lengths: c1=4, c2=1, c3=4 (café, café, café, rust), c4=3.
     let entries: [(&str, &[(&str, usize)], usize); 4] = [
         ("c1", &[("rust", 4)], 4),
         ("c2", &[("rust", 1)], 1),
-        ("c3", &[("atenção", 3), ("rust", 1)], 4),
+        ("c3", &[("café", 3), ("rust", 1)], 4),
         ("c4", &[("other", 1), ("words", 1), ("only", 1)], 3),
     ];
     let total_docs = 4.0f64;
@@ -114,7 +114,7 @@ fn fused_term_freqs_preserve_token_len_and_counts_in_bm25() {
     let mut expected = Vec::new();
     for (id, terms, dl) in entries {
         let mut score = 0.0;
-        for q in ["rust", "atenção"] {
+        for q in ["rust", "café"] {
             let Some(&(_, tf)) = terms.iter().find(|(t, _)| *t == q) else {
                 continue;
             };

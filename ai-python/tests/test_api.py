@@ -62,38 +62,38 @@ def test_embed_and_generate_endpoints_wire_upstream():
             200,
             json={
                 "model": "deepseek-v4.1-flash",
-                "choices": [{"message": {"content": "Resposta baseada em [1]."}}],
+                "choices": [{"message": {"content": "Answer based on [1]."}}],
             },
         )
     )
 
     client = _make_client()
-    emb = client.post("/embed", json={"texts": ["oi"]})
+    emb = client.post("/embed", json={"texts": ["hi"]})
     assert emb.status_code == 200
     assert emb.json()["dim"] == 2
 
     gen = client.post(
         "/generate",
         json={
-            "question": "Qual o resumo?",
-            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Resumo aqui."}],
+            "question": "What is the summary?",
+            "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Summary here."}],
         },
     )
     assert gen.status_code == 200
-    assert gen.json()["answer"] == "Resposta baseada em [1]."
+    assert gen.json()["answer"] == "Answer based on [1]."
 
 
 @respx.mock
 def test_embed_returns_503_when_key_missing_and_402_on_empty_balance():
     no_key_client = _make_client(api_key="")
-    r1 = no_key_client.post("/embed", json={"texts": ["oi"]})
+    r1 = no_key_client.post("/embed", json={"texts": ["hi"]})
     assert r1.status_code == 503
 
     respx.post("https://api.example.test/v1/embeddings").mock(
         return_value=httpx.Response(402, json={"error": {"message": "Your balance is empty"}})
     )
     client = _make_client()
-    r2 = client.post("/embed", json={"texts": ["oi"]})
+    r2 = client.post("/embed", json={"texts": ["hi"]})
     assert r2.status_code == 402
     assert "balance is empty" in r2.json()["detail"]
 
@@ -105,7 +105,7 @@ def test_parse_endpoint_accepts_images_via_vision_model():
             200,
             json={
                 "model": "deepseek-v4.1-flash",
-                "choices": [{"message": {"content": "Imagem de uma montanha ao pôr do sol."}}],
+                "choices": [{"message": {"content": "Image of a mountain at sunset."}}],
             },
         )
     )
@@ -117,7 +117,7 @@ def test_parse_endpoint_accepts_images_via_vision_model():
     assert resp.status_code == 200
     body = resp.json()
     assert body["filename"] == "sunset.jpg"
-    assert "montanha" in body["text"]
+    assert "mountain" in body["text"]
     assert body["char_count"] == len(body["text"])
 
 

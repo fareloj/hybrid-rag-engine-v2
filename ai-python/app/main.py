@@ -62,7 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await client.aclose()
 
-    app = FastAPI(title="Hybrid RAG — Python AI Service", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Hybrid RAG Engine v2 — Python AI Service", version="0.1.0", lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
