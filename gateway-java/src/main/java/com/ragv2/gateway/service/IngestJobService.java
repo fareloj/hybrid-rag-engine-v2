@@ -229,40 +229,58 @@ public class IngestJobService {
     }
 
     private void workerLoop() {
-        while (true) {
-            lock.lock();
+        while (running) {
+            boolean permitOwned = false;
             try {
-                while (running && repository.countQueued() == 0) {
-                    try {
-                        queuedSignal.await();
-                    } catch (InterruptedException ex) {
-                        if (!running) {
-                            return;
+                lock.lock();
+                try {
+                    while (running && repository.countQueued() == 0) {
+                        try {
+                            queuedSignal.await();
+                        } catch (InterruptedException ex) {
+                            if (!running) {
+                                return;
+                            }
                         }
                     }
+                    if (!running) {
+                        return;
+                    }
+                } finally {
+                    lock.unlock();
                 }
-                if (!running) {
-                    return;
-                }
-            } finally {
-                lock.unlock();
-            }
 
-            try {
                 guard.acquire();
+                permitOwned = true;
+
+                IngestJobRecord claimed = tryClaim();
+                if (claimed == null) {
+                    continue;
+                }
+                process(claimed);
             } catch (InterruptedException ex) {
                 if (!running) {
                     return;
                 }
-                continue;
+            } catch (RuntimeException ex) {
+                // Repository/claim/processing failures must never kill the worker
+                // or leak the permit (released in finally below). Log class only.
+                LOG.warn("Ingest job worker iteration failed ({}).", ex.getClass().getSimpleName());
+                if (!running) {
+                    return;
+                }
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException interrupted) {
+                    if (!running) {
+                        return;
+                    }
+                }
+            } finally {
+                if (permitOwned) {
+                    guard.release();
+                }
             }
-
-            IngestJobRecord claimed = tryClaim();
-            if (claimed == null) {
-                guard.release();
-                continue;
-            }
-            process(claimed);
         }
     }
 
@@ -293,8 +311,7 @@ public class IngestJobService {
             } catch (RuntimeException ex) {
                 LOG.warn("Ingest job {} tenant {} has malformed stored metadata ({}).",
                         record.jobId(), record.tenantId(), ex.getClass().getSimpleName());
-                repository.markFailed(record.tenantId(), record.jobId(),
-                        "internal_error", "Ingest failed.", clock.instant());
+                recordFailed(record, "internal_error", "Ingest failed.");
                 return;
             }
 
@@ -308,15 +325,16 @@ public class IngestJobService {
                         payload,
                         metadata,
                         stage -> updateStageSafely(record.tenantId(), record.jobId(), stage));
-                repository.markSucceeded(
-                        record.tenantId(), record.jobId(),
-                        outcome.response().document().chunkCount(),
-                        outcome.created(),
-                        clock.instant());
+                recordSucceeded(record, outcome);
             } catch (RuntimeException ex) {
                 MappedError mapped = mapError(ex);
-                if (ex instanceof UpstreamServiceException
-                        || ex instanceof PayloadTooLargeException
+                if (ex instanceof UpstreamServiceException upstream) {
+                    // Never log upstream detail: it may carry provider bodies,
+                    // keys, or internal URLs from transport exceptions.
+                    LOG.warn("Ingest job {} tenant {} failed with {} (upstream status {}, {}).",
+                            record.jobId(), record.tenantId(), mapped.code(),
+                            upstream.getStatusCode(), ex.getClass().getSimpleName());
+                } else if (ex instanceof PayloadTooLargeException
                         || ex instanceof IllegalArgumentException) {
                     LOG.warn("Ingest job {} tenant {} failed with {}: {}",
                             record.jobId(), record.tenantId(), mapped.code(), mapped.message());
@@ -324,8 +342,7 @@ public class IngestJobService {
                     LOG.error("Ingest job {} tenant {} failed unexpectedly ({}).",
                             record.jobId(), record.tenantId(), ex.getClass().getName());
                 }
-                repository.markFailed(record.tenantId(), record.jobId(),
-                        mapped.code(), mapped.message(), clock.instant());
+                recordFailed(record, mapped.code(), mapped.message());
             }
         } finally {
             if (previousRequestId == null) {
@@ -333,7 +350,29 @@ public class IngestJobService {
             } else {
                 MDC.put("request_id", previousRequestId);
             }
-            guard.release();
+            // The shared permit is released by the worker loop's finally block.
+        }
+    }
+
+    private void recordSucceeded(IngestJobRecord record, RagOrchestrator.IngestOutcome outcome) {
+        try {
+            repository.markSucceeded(
+                    record.tenantId(), record.jobId(),
+                    outcome.response().document().chunkCount(),
+                    outcome.created(),
+                    clock.instant());
+        } catch (RuntimeException ex) {
+            LOG.warn("Failed to record success for ingest job {} tenant {} ({}).",
+                    record.jobId(), record.tenantId(), ex.getClass().getSimpleName());
+        }
+    }
+
+    private void recordFailed(IngestJobRecord record, String errorCode, String errorMessage) {
+        try {
+            repository.markFailed(record.tenantId(), record.jobId(), errorCode, errorMessage, clock.instant());
+        } catch (RuntimeException ex) {
+            LOG.warn("Failed to record failure for ingest job {} tenant {} ({}).",
+                    record.jobId(), record.tenantId(), ex.getClass().getSimpleName());
         }
     }
 
@@ -355,19 +394,16 @@ public class IngestJobService {
 
     static MappedError mapError(RuntimeException ex) {
         if (ex instanceof UpstreamServiceException upstream) {
-            String code;
+            // Fixed safe messages only: upstream detail can contain provider
+            // bodies, API keys, or internal URLs and must never be persisted
+            // or returned (same policy as synchronous /v1 responses).
             if (upstream.getStatusCode() == 429 || upstream.getStatusCode() == 503) {
-                code = "service_unavailable";
-            } else if (upstream.getStatusCode() == 409) {
-                code = "conflict";
-            } else {
-                code = "upstream_unavailable";
+                return new MappedError("service_unavailable", "Upstream service is temporarily unavailable.");
             }
-            String message = sanitizeErrorMessage(upstream.getDetail());
-            if (message.isBlank()) {
-                message = "Upstream service unavailable.";
+            if (upstream.getStatusCode() == 409) {
+                return new MappedError("conflict", "Embedding dimension mismatch.");
             }
-            return new MappedError(code, message);
+            return new MappedError("upstream_unavailable", "Upstream service returned an error.");
         }
         if (ex instanceof PayloadTooLargeException) {
             String message = sanitizeErrorMessage(ex.getMessage());
@@ -389,6 +425,11 @@ public class IngestJobService {
         for (int i = 0; i < limit; i++) {
             char c = message.charAt(i);
             out.append(Character.isISOControl(c) ? ' ' : c);
+        }
+        // Truncation must not split a surrogate pair: drop a dangling
+        // high surrogate at the boundary.
+        if (!out.isEmpty() && Character.isHighSurrogate(out.charAt(out.length() - 1))) {
+            out.deleteCharAt(out.length() - 1);
         }
         return out.toString();
     }

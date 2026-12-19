@@ -38,6 +38,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,7 +50,11 @@ import static org.mockito.Mockito.when;
 @SpringBootTest
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:ingest_svc_test;DB_CLOSE_DELAY=-1",
-        "rag.security.exposure=local"
+        "rag.security.exposure=local",
+        // Keep the Spring bean's scheduled cleanup from firing during this class
+        // (it would delete rows based on the real clock). Workers of the bean are
+        // stopped in setUp; all jobs here run through manual service instances.
+        "rag.jobs.cleanup-interval-ms=86400000"
 })
 class IngestJobServiceTest {
 
@@ -63,6 +68,9 @@ class IngestJobServiceTest {
 
     @Autowired
     private JdbcClient jdbcClient;
+
+    @Autowired
+    private IngestJobService springJobService;
 
     private final List<IngestJobService> services = new ArrayList<>();
     private RagOrchestrator orchestrator;
@@ -96,6 +104,9 @@ class IngestJobServiceTest {
 
     @BeforeEach
     void setUp() {
+        // Stop the context bean's workers so they cannot claim manually inserted
+        // jobs or mark rows interrupted behind the manual services' backs.
+        springJobService.stop();
         jdbcTemplate.update("DELETE FROM ingest_jobs");
         orchestrator = Mockito.mock(RagOrchestrator.class);
         MDC.clear();
@@ -442,13 +453,13 @@ class IngestJobServiceTest {
         byte[] payload = "x".getBytes(StandardCharsets.UTF_8);
 
         assertFailure(service, "tenant-fm", "doc-503",
-                new UpstreamServiceException(503, "ai-python", "embed down\nsecond line"), "service_unavailable", "embed down second line");
+                new UpstreamServiceException(503, "ai-python", "embed down\nsecond line"), "service_unavailable", "Upstream service is temporarily unavailable.");
         assertFailure(service, "tenant-fm", "doc-429",
-                new UpstreamServiceException(429, "engine-rust", "busy\r\nnow"), "service_unavailable", "busy  now");
+                new UpstreamServiceException(429, "engine-rust", "busy\r\nnow"), "service_unavailable", "Upstream service is temporarily unavailable.");
         assertFailure(service, "tenant-fm", "doc-409",
-                new UpstreamServiceException(409, "engine-rust", "dimension conflict"), "conflict", "dimension conflict");
+                new UpstreamServiceException(409, "engine-rust", "dimension conflict"), "conflict", "Embedding dimension mismatch.");
         assertFailure(service, "tenant-fm", "doc-404",
-                new UpstreamServiceException(404, "ai-python", "missing thing"), "upstream_unavailable", "missing thing");
+                new UpstreamServiceException(404, "ai-python", "missing thing"), "upstream_unavailable", "Upstream service returned an error.");
         assertFailure(service, "tenant-fm", "doc-toolarge",
                 new PayloadTooLargeException("too big"), "payload_too_large", "too big");
         assertFailure(service, "tenant-fm", "doc-invalid",
@@ -456,7 +467,7 @@ class IngestJobServiceTest {
         assertFailure(service, "tenant-fm", "doc-unexpected",
                 new RuntimeException("TOPSECRET raw failure"), "internal_error", "Ingest failed.");
 
-        // Truncation at 1000 chars for upstream detail.
+        // Upstream detail is never persisted, however long it is.
         Mockito.reset(orchestrator);
         String longDetail = "x".repeat(1500);
         when(orchestrator.ingestWithDocId(anyString(), anyString(), anyString(), anyString(), any(byte[].class), any(), any()))
@@ -464,9 +475,44 @@ class IngestJobServiceTest {
         var longJob = service.submit("tenant-fm", "doc-long", "notes.md", "text/markdown", payload, Map.of(), null);
         IngestJobRecord longFailed = awaitStatus("tenant-fm", longJob.job().jobId(), IngestJobStatus.FAILED);
         assertThat(longFailed.errorCode()).isEqualTo("upstream_unavailable");
-        assertThat(longFailed.errorMessage()).hasSize(1000);
+        assertThat(longFailed.errorMessage()).isEqualTo("Upstream service returned an error.");
         assertThat(longFailed.payload()).isNull();
         assertThat(longFailed.stage()).isNull();
+    }
+
+    @Test
+    void upstreamSecretDetailNeverPersistedOrLogged() throws Exception {
+        IngestJobService service = newService();
+        service.start();
+        when(orchestrator.ingestWithDocId(anyString(), anyString(), anyString(), anyString(), any(byte[].class), any(), any()))
+                .thenThrow(new UpstreamServiceException(503, "ai-python",
+                        "provider rejected sk-xyz via http://internal:8001/secret-path"));
+
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(IngestJobService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            var submission = service.submit("tenant-secret", "doc-secret", "notes.md", "text/markdown",
+                    "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
+            IngestJobRecord failed = awaitStatus("tenant-secret", submission.job().jobId(), IngestJobStatus.FAILED);
+            assertThat(failed.errorCode()).isEqualTo("service_unavailable");
+            assertThat(failed.errorMessage()).isEqualTo("Upstream service is temporarily unavailable.");
+            assertThat(failed.errorMessage()).doesNotContain("sk-xyz").doesNotContain("internal:8001");
+
+            V1Dtos.IngestJobResponse response = service.get("tenant-secret", submission.job().jobId());
+            assertThat(response.error()).isNotNull();
+            assertThat(response.error().message())
+                    .doesNotContain("sk-xyz").doesNotContain("internal:8001").doesNotContain("secret-path");
+        } finally {
+            logger.detachAppender(appender);
+        }
+        for (ch.qos.logback.classic.spi.ILoggingEvent event : appender.list) {
+            assertThat(event.getFormattedMessage())
+                    .doesNotContain("sk-xyz").doesNotContain("internal:8001").doesNotContain("secret-path");
+        }
     }
 
     private void assertFailure(
@@ -486,6 +532,16 @@ class IngestJobServiceTest {
         assertThat(failed.finishedAt()).isNotNull();
     }
 
+    private void assertRemainsQueued(String tenantId, String jobId, long windowMs) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(windowMs);
+        while (System.nanoTime() < deadline) {
+            IngestJobRecord record = repository.findById(tenantId, jobId).orElseThrow();
+            assertThat(record.status()).isEqualTo(IngestJobStatus.QUEUED);
+            assertThat(record.startedAt()).isNull();
+            Thread.sleep(20);
+        }
+    }
+
     @Test
     void jobsAreNotMarkedRunningUntilPermitAcquired() throws Exception {
         IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
@@ -497,10 +553,9 @@ class IngestJobServiceTest {
         var submission = service.submit("tenant-permit", "doc-permit", "notes.md", "text/markdown",
                 "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
 
-        Thread.sleep(300);
-        IngestJobRecord waiting = repository.findById("tenant-permit", submission.job().jobId()).orElseThrow();
-        assertThat(waiting.status()).isEqualTo(IngestJobStatus.QUEUED);
-        assertThat(waiting.startedAt()).isNull();
+        // State polling (not a single fixed sleep): the job must stay QUEUED
+        // with no started_at for the whole window while the permit is held.
+        assertRemainsQueued("tenant-permit", submission.job().jobId(), 500);
         Mockito.verifyNoInteractions(orchestrator);
 
         guard.release();
@@ -537,10 +592,13 @@ class IngestJobServiceTest {
         assertThat(guard.tryAcquire()).isFalse();
 
         var second = service.submit("tenant-shared", "doc-second", "notes.md", "text/markdown", payload, Map.of(), null);
-        Thread.sleep(300);
-        assertThat(invocations.get()).isEqualTo(1);
-        assertThat(repository.findById("tenant-shared", second.job().jobId()).orElseThrow().status())
-                .isEqualTo(IngestJobStatus.QUEUED);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+        while (System.nanoTime() < deadline) {
+            assertThat(invocations.get()).isEqualTo(1);
+            assertThat(repository.findById("tenant-shared", second.job().jobId()).orElseThrow().status())
+                    .isEqualTo(IngestJobStatus.QUEUED);
+            Thread.sleep(20);
+        }
 
         releaseFirst.countDown();
         awaitStatus("tenant-shared", first.job().jobId(), IngestJobStatus.SUCCEEDED);
@@ -561,6 +619,170 @@ class IngestJobServiceTest {
         var submission = service.submit("tenant-permitfail", "doc-pf", "notes.md", "text/markdown",
                 "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
         awaitStatus("tenant-permitfail", submission.job().jobId(), IngestJobStatus.FAILED);
+        assertThat(guard.tryAcquire()).isTrue();
+        guard.release();
+    }
+
+    /** Repository that injects a bounded number of failures per method. */
+    private static final class FaultyRepository extends IngestJobRepository {
+        final AtomicInteger countQueuedFailures = new AtomicInteger();
+        final AtomicInteger findOldestFailures = new AtomicInteger();
+        final AtomicInteger markRunningFailures = new AtomicInteger();
+        final AtomicBoolean markSucceededFailOnce = new AtomicBoolean(false);
+        final AtomicBoolean markFailedFailOnce = new AtomicBoolean(false);
+        final CountDownLatch terminalFaultSeen = new CountDownLatch(1);
+
+        FaultyRepository(JdbcClient jdbc) {
+            super(jdbc);
+        }
+
+        @Override
+        public int countQueued() {
+            if (countQueuedFailures.getAndDecrement() > 0) {
+                throw new IllegalStateException("countQueued db down");
+            }
+            return super.countQueued();
+        }
+
+        @Override
+        public java.util.Optional<com.ragv2.gateway.model.IngestJobRecord> findOldestQueued() {
+            if (findOldestFailures.getAndDecrement() > 0) {
+                throw new IllegalStateException("findOldest db down");
+            }
+            return super.findOldestQueued();
+        }
+
+        @Override
+        public boolean markRunning(String tenantId, String jobId, Instant startedAt) {
+            if (markRunningFailures.getAndDecrement() > 0) {
+                throw new IllegalStateException("markRunning db down");
+            }
+            return super.markRunning(tenantId, jobId, startedAt);
+        }
+
+        @Override
+        public void markSucceeded(String tenantId, String jobId, int chunkCount, boolean created, Instant finishedAt) {
+            if (markSucceededFailOnce.getAndSet(false)) {
+                terminalFaultSeen.countDown();
+                throw new IllegalStateException("markSucceeded db down");
+            }
+            super.markSucceeded(tenantId, jobId, chunkCount, created, finishedAt);
+        }
+
+        @Override
+        public void markFailed(String tenantId, String jobId, String errorCode, String errorMessage, Instant finishedAt) {
+            if (markFailedFailOnce.getAndSet(false)) {
+                terminalFaultSeen.countDown();
+                throw new IllegalStateException("markFailed db down");
+            }
+            super.markFailed(tenantId, jobId, errorCode, errorMessage, finishedAt);
+        }
+    }
+
+    private String insertJobDirectly(IngestJobRepository repo, String tenantId, String docId) {
+        String jobId = UUID.randomUUID().toString();
+        repo.insert(jobId, tenantId, null, "hash-" + docId, docId, "notes.md", "text/markdown",
+                1L, "{}", "x".getBytes(StandardCharsets.UTF_8), T0);
+        return jobId;
+    }
+
+    @Test
+    void workerSurvivesCountQueuedFaultsAndDrainsQueue() throws Exception {
+        FaultyRepository faulty = new FaultyRepository(jdbcClient);
+        IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
+        IngestJobService service = newService(faulty,
+                new JobProperties(1, 16, 168, 3600000L), guard, Clock.fixed(T0, ZoneOffset.UTC));
+        stubSuccess(1, true);
+        String first = insertJobDirectly(faulty, "tenant-fault-count", "doc-fault-1");
+        String second = insertJobDirectly(faulty, "tenant-fault-count", "doc-fault-2");
+        faulty.countQueuedFailures.set(3);
+
+        service.start();
+
+        awaitStatus("tenant-fault-count", first, IngestJobStatus.SUCCEEDED);
+        awaitStatus("tenant-fault-count", second, IngestJobStatus.SUCCEEDED);
+        assertThat(guard.tryAcquire()).isTrue();
+        guard.release();
+    }
+
+    @Test
+    void workerSurvivesFindOldestQueuedFaultsAndDrainsQueue() throws Exception {
+        FaultyRepository faulty = new FaultyRepository(jdbcClient);
+        IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
+        IngestJobService service = newService(faulty,
+                new JobProperties(1, 16, 168, 3600000L), guard, Clock.fixed(T0, ZoneOffset.UTC));
+        stubSuccess(1, true);
+        String jobId = insertJobDirectly(faulty, "tenant-fault-find", "doc-fault-find");
+        faulty.findOldestFailures.set(2);
+
+        service.start();
+
+        awaitStatus("tenant-fault-find", jobId, IngestJobStatus.SUCCEEDED);
+        assertThat(guard.tryAcquire()).isTrue();
+        guard.release();
+    }
+
+    @Test
+    void workerSurvivesMarkRunningFaultInClaimAndDrainsQueue() throws Exception {
+        FaultyRepository faulty = new FaultyRepository(jdbcClient);
+        IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
+        IngestJobService service = newService(faulty,
+                new JobProperties(1, 16, 168, 3600000L), guard, Clock.fixed(T0, ZoneOffset.UTC));
+        stubSuccess(1, true);
+        String jobId = insertJobDirectly(faulty, "tenant-fault-claim", "doc-fault-claim");
+        faulty.markRunningFailures.set(1);
+
+        service.start();
+
+        awaitStatus("tenant-fault-claim", jobId, IngestJobStatus.SUCCEEDED);
+        assertThat(guard.tryAcquire()).isTrue();
+        guard.release();
+    }
+
+    @Test
+    void workerSurvivesMarkSucceededFaultAndStillDrainsNextJob() throws Exception {
+        FaultyRepository faulty = new FaultyRepository(jdbcClient);
+        faulty.markSucceededFailOnce.set(true);
+        IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
+        IngestJobService service = newService(faulty,
+                new JobProperties(1, 16, 168, 3600000L), guard, Clock.fixed(T0, ZoneOffset.UTC));
+        stubSuccess(1, true);
+        service.start();
+        var first = service.submit("tenant-fault-succ", "doc-fault-succ-1", "notes.md", "text/markdown",
+                "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
+
+        assertThat(faulty.terminalFaultSeen.await(10, TimeUnit.SECONDS)).isTrue();
+        // The recording failure is swallowed: job stays RUNNING, worker lives on.
+        var second = service.submit("tenant-fault-succ", "doc-fault-succ-2", "notes.md", "text/markdown",
+                "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
+        awaitStatus("tenant-fault-succ", second.job().jobId(), IngestJobStatus.SUCCEEDED);
+        assertThat(repository.findById("tenant-fault-succ", first.job().jobId()).orElseThrow().status())
+                .isEqualTo(IngestJobStatus.RUNNING);
+        assertThat(guard.tryAcquire()).isTrue();
+        guard.release();
+    }
+
+    @Test
+    void workerSurvivesMarkFailedFaultAndStillDrainsNextJob() throws Exception {
+        FaultyRepository faulty = new FaultyRepository(jdbcClient);
+        faulty.markFailedFailOnce.set(true);
+        IngestConcurrencyGuard guard = new IngestConcurrencyGuard(limits(1));
+        IngestJobService service = newService(faulty,
+                new JobProperties(1, 16, 168, 3600000L), guard, Clock.fixed(T0, ZoneOffset.UTC));
+        when(orchestrator.ingestWithDocId(anyString(), anyString(), anyString(), anyString(), any(byte[].class), any(), any()))
+                .thenThrow(new IllegalArgumentException("bad input"));
+        service.start();
+        var first = service.submit("tenant-fault-fail", "doc-fault-fail-1", "notes.md", "text/markdown",
+                "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
+
+        assertThat(faulty.terminalFaultSeen.await(10, TimeUnit.SECONDS)).isTrue();
+        Mockito.reset(orchestrator);
+        stubSuccess(1, true);
+        var second = service.submit("tenant-fault-fail", "doc-fault-fail-2", "notes.md", "text/markdown",
+                "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
+        awaitStatus("tenant-fault-fail", second.job().jobId(), IngestJobStatus.SUCCEEDED);
+        assertThat(repository.findById("tenant-fault-fail", first.job().jobId()).orElseThrow().status())
+                .isEqualTo(IngestJobStatus.RUNNING);
         assertThat(guard.tryAcquire()).isTrue();
         guard.release();
     }
@@ -701,9 +923,7 @@ class IngestJobServiceTest {
         // Submitting after stop enqueues but nothing processes it.
         var late = service.submit("tenant-stop", "doc-late", "notes.md", "text/markdown",
                 "x".getBytes(StandardCharsets.UTF_8), Map.of(), null);
-        Thread.sleep(250);
-        assertThat(repository.findById("tenant-stop", late.job().jobId()).orElseThrow().status())
-                .isEqualTo(IngestJobStatus.QUEUED);
+        assertRemainsQueued("tenant-stop", late.job().jobId(), 500);
     }
 
     private static long countAliveWorkerThreads() {
@@ -745,6 +965,23 @@ class IngestJobServiceTest {
         assertThat(IngestJobService.sanitizeErrorMessage("a\nb\rc\u0001d")).isEqualTo("a b c d");
         assertThat(IngestJobService.sanitizeErrorMessage(null)).isEmpty();
         assertThat(IngestJobService.sanitizeErrorMessage("x".repeat(1500))).hasSize(1000);
+    }
+
+    @Test
+    void sanitizeErrorMessageNeverSplitsSurrogatePairAtTruncationBoundary() {
+        String emoji = "\uD83D\uDE00"; // U+1F600, one code point in two UTF-16 units.
+        // 999 ASCII + emoji = 1001 UTF-16 units: truncation must drop the
+        // dangling high surrogate instead of emitting an unpaired surrogate.
+        String truncated = IngestJobService.sanitizeErrorMessage("a".repeat(999) + emoji + "tail");
+        assertThat(truncated).hasSize(999);
+        assertThat(truncated.chars().allMatch(c -> !Character.isSurrogate((char) c))).isTrue();
+        assertThat(truncated.endsWith("a")).isTrue();
+
+        // A pair that fits entirely within 1000 UTF-16 units is preserved intact.
+        String fits = IngestJobService.sanitizeErrorMessage("a".repeat(998) + emoji + "tail");
+        assertThat(fits).hasSize(1000);
+        assertThat(fits.codePoints().anyMatch(cp -> cp == 0x1F600)).isTrue();
+        assertThat(fits.endsWith(emoji)).isTrue();
     }
 
     @Test

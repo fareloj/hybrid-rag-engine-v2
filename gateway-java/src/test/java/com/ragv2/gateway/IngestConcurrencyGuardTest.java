@@ -15,6 +15,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class IngestConcurrencyGuardTest {
 
+    /** Polls until the thread is parked inside semaphore acquisition (no fixed sleeps). */
+    private static void awaitWaiting(Thread thread) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (thread.getState() == Thread.State.WAITING) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError("Thread " + thread.getName() + " never reached WAITING; state=" + thread.getState());
+    }
+
     private static LimitsProperties limits(int maxConcurrent) {
         return new LimitsProperties(4000, 65536, 22020096, 100, maxConcurrent, 60, 10, 30);
     }
@@ -102,10 +114,10 @@ class IngestConcurrencyGuardTest {
 
         first.start();
         assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
-        Thread.sleep(200);
+        awaitWaiting(first);
         second.start();
         assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
-        Thread.sleep(200);
+        awaitWaiting(second);
 
         guard.release();
         // First waiter takes the permit; second still blocked.
@@ -147,7 +159,7 @@ class IngestConcurrencyGuardTest {
         }, "guard-test-interrupted");
         waiter.start();
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-        Thread.sleep(200);
+        awaitWaiting(waiter);
         waiter.interrupt();
         waiter.join(5000);
 
