@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,6 +26,45 @@ class DocumentCursorTest {
         assertThat(cursor).doesNotContain("=", "+", "/", " ");
         assertThat(cursor).isEqualTo(base64Url("v1|" + createdAt + "|" + docId));
         assertThat(Base64.getUrlDecoder().decode(cursor)).hasSizeLessThan(200);
+    }
+
+    @Test
+    void decodeBoundsSupportedYearsAndRejectsOutOfRangeInstantsWithFixedMessage() {
+        DocumentCursor.Cursor minYear = DocumentCursor.decode(base64Url("v1|0000-01-01T00:00:00Z|doc"));
+        assertThat(minYear.createdAt()).isEqualTo(Instant.parse("0000-01-01T00:00:00Z"));
+        assertThat(minYear.docId()).isEqualTo("doc");
+
+        DocumentCursor.Cursor maxYear = DocumentCursor.decode(
+                base64Url("v1|9999-12-31T23:59:59.999999999Z|doc")
+        );
+        assertThat(maxYear.createdAt()).isEqualTo(Instant.parse("9999-12-31T23:59:59.999999999Z"));
+        assertThat(maxYear.docId()).isEqualTo("doc");
+
+        for (Instant boundary : List.of(
+                Instant.parse("0000-01-01T00:00:00Z"),
+                Instant.parse("9999-12-31T23:59:59.999999999Z")
+        )) {
+            DocumentCursor.Cursor roundTrip = DocumentCursor.decode(DocumentCursor.encode(boundary, "doc"));
+            assertThat(roundTrip.createdAt()).isEqualTo(boundary);
+            assertThat(roundTrip.docId()).isEqualTo("doc");
+        }
+
+        String[] outOfRange = {
+                base64Url("v1|-0001-12-31T23:59:59.999999999Z|doc"),
+                base64Url("v1|+10000-01-01T00:00:00Z|doc"),
+                base64Url("v1|+1000000000-01-01T00:00:00Z|doc"),
+                base64Url("v1|-1000000000-01-01T00:00:00Z|doc"),
+                DocumentCursor.encode(Instant.parse("+1000000000-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("-1000000000-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("+10000-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("-0001-01-01T00:00:00Z"), "doc")
+        };
+        for (String raw : outOfRange) {
+            assertThatThrownBy(() -> DocumentCursor.decode(raw))
+                    .as("raw %s", raw)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid pagination cursor.");
+        }
     }
 
     @Test

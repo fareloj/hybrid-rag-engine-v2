@@ -194,5 +194,23 @@ class DocumentRepositoryTest {
         assertThat(repository.findPage("page-c", null, null, 10)).isEmpty();
         assertThat(repository.findPage("page-a", null, null, 1)).hasSize(1)
                 .allSatisfy(doc -> assertThat(doc.metadata()).isEmpty());
+
+        assertThat(repository.findPage(
+                "page-a", Instant.parse("9999-12-31T23:59:59.999999999Z"), "doc", 2
+        )).extracting(Dtos.DocumentRecord::docId).containsExactly("b3", "a3");
+        assertThat(repository.findPage(
+                "page-a", Instant.parse("0000-01-01T00:00:00Z"), "doc", 2
+        )).isEmpty();
+
+        assertThatThrownBy(() -> repository.findPage(
+                "page-a", Instant.parse("+1000000000-01-01T00:00:00Z"), "doc", 2
+        ))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid pagination cursor.");
+        assertThatThrownBy(() -> repository.findPage(
+                "page-a", Instant.parse("+10000-01-01T00:00:00Z"), "doc", 2
+        ))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid pagination cursor.");
     }
 }

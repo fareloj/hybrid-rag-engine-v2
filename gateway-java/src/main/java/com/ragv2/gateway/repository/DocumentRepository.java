@@ -9,11 +9,18 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
 @Repository
 public class DocumentRepository {
+    private static final Instant MIN_CURSOR_INSTANT =
+            LocalDate.of(0, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    private static final Instant MAX_CURSOR_INSTANT_EXCLUSIVE =
+            LocalDate.of(10000, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant();
+
     private final JdbcClient jdbc;
 
     public DocumentRepository(JdbcClient jdbc) {
@@ -139,7 +146,7 @@ public class DocumentRepository {
                     LIMIT :fetchLimit
                     """)
                     .param("tenantId", tenantId)
-                    .param("beforeCreatedAt", Timestamp.from(beforeCreatedAt))
+                    .param("beforeCreatedAt", cursorTimestamp(beforeCreatedAt))
                     .param("beforeDocId", beforeDocId)
                     .param("fetchLimit", fetchLimit)
                     .query(this::mapRow)
@@ -183,6 +190,17 @@ public class DocumentRepository {
                 .param("tenantId", tenantId)
                 .param("docId", docId)
                 .update();
+    }
+
+    private static Timestamp cursorTimestamp(Instant instant) {
+        if (instant.isBefore(MIN_CURSOR_INSTANT) || !instant.isBefore(MAX_CURSOR_INSTANT_EXCLUSIVE)) {
+            throw new IllegalArgumentException("Invalid pagination cursor.");
+        }
+        try {
+            return Timestamp.from(instant);
+        } catch (RuntimeException ex) {
+            throw new IllegalArgumentException("Invalid pagination cursor.");
+        }
     }
 
     private Dtos.DocumentRecord mapRow(ResultSet rs, int rowNum) throws SQLException {

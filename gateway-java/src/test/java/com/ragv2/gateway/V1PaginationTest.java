@@ -234,6 +234,42 @@ class V1PaginationTest {
     }
 
     @Test
+    void outOfRangeYearCursorsReturn400AndBoundaryYearsBindSafely() throws Exception {
+        List<String> outOfRangeCursors = List.of(
+                DocumentCursor.encode(Instant.parse("+1000000000-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("+10000-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("-0001-01-01T00:00:00Z"), "doc"),
+                DocumentCursor.encode(Instant.parse("-1000000000-01-01T00:00:00Z"), "doc")
+        );
+        for (String cursor : outOfRangeCursors) {
+            mockMvc.perform(get("/v1/documents?limit=2&cursor=" + cursor)
+                            .header("Authorization", "Bearer " + READ_A))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"))
+                    .andExpect(jsonPath("$.detail").value("Invalid pagination cursor."));
+        }
+
+        String maxYearCursor = DocumentCursor.encode(
+                Instant.parse("9999-12-31T23:59:59.999999999Z"), "doc"
+        );
+        MockHttpServletResponse maxPage = getOk(
+                "/v1/documents?limit=2&cursor=" + maxYearCursor, READ_A
+        );
+        assertThat(maxPage.getHeader("X-Total-Count")).isEqualTo("5");
+        assertThat(ids(json(maxPage))).containsExactly("d5", "d4");
+        assertThat(maxPage.getHeader("Link")).matches(LINK_PATTERN);
+
+        String minYearCursor = DocumentCursor.encode(Instant.parse("0000-01-01T00:00:00Z"), "doc");
+        MockHttpServletResponse minPage = getOk(
+                "/v1/documents?limit=2&cursor=" + minYearCursor, READ_A
+        );
+        assertThat(minPage.getHeader("X-Total-Count")).isEqualTo("5");
+        assertThat(minPage.getHeader("Link")).isNull();
+        assertThat(json(minPage)).isEmpty();
+    }
+
+    @Test
     void legacyApiDocumentsRemainsUnpaginatedFullList() throws Exception {
         MvcResult result = mockMvc.perform(get("/api/documents?limit=1")
                         .header("Authorization", "Bearer " + READ_A))

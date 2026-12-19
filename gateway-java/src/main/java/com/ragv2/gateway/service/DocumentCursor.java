@@ -3,6 +3,8 @@ package com.ragv2.gateway.service;
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.regex.Pattern;
 
@@ -11,6 +13,10 @@ public final class DocumentCursor {
     private static final String PREFIX = "v1";
     private static final Pattern DOC_ID_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final String INVALID_MESSAGE = "Invalid pagination cursor.";
+    private static final Instant MIN_CURSOR_INSTANT =
+            LocalDate.of(0, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant();
+    private static final Instant MAX_CURSOR_INSTANT_EXCLUSIVE =
+            LocalDate.of(10000, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant();
 
     private DocumentCursor() {
     }
@@ -48,6 +54,9 @@ public final class DocumentCursor {
         }
         String docId = parts[2];
         if (!DOC_ID_PATTERN.matcher(docId).matches()) {
+            throw new IllegalArgumentException(INVALID_MESSAGE);
+        }
+        if (createdAt.isBefore(MIN_CURSOR_INSTANT) || !createdAt.isBefore(MAX_CURSOR_INSTANT_EXCLUSIVE)) {
             throw new IllegalArgumentException(INVALID_MESSAGE);
         }
         return new Cursor(createdAt, docId);
