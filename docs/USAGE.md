@@ -440,10 +440,10 @@ Public endpoints: `GET /healthz`, `GET /v1/health`, `GET /v1/openapi.yaml`, `GET
 
 ### Request and response conventions
 
-- `POST /v1/ingest`, `POST /v1/query`, and document endpoints accept optional auth via `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`.
-- `X-Request-Id` is accepted when it matches `[A-Za-z0-9._-]{1,64}`; otherwise the gateway generates a UUID. It is echoed in responses and included in Problem Details and logs.
-- API responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. No CORS headers are sent.
-- Errors use RFC 9457 `application/problem+json`:
+- `POST /v1/ingest`, `POST /v1/ingest/jobs`, `POST /v1/query`, the OpenAI-compatible endpoints (`POST /v1/embeddings`, `POST /v1/chat/completions`, `GET /v1/models`), and document endpoints accept optional auth via `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`.
+- `X-Request-Id` is accepted when it matches `[A-Za-z0-9._-]{1,64}`; otherwise the gateway generates a UUID. It is echoed in responses and included in Problem Details and logs; AiPythonClient/EngineRustClient propagate it to upstream calls when present.
+- API responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. CORS is configurable and disabled by default (empty `RAG_CORS_ALLOWED_ORIGINS` sends no CORS headers); see [CORS and streaming](#cors-and-streaming).
+- Errors on non-OpenAI paths use RFC 9457 `application/problem+json`:
 
 ```json
 {
@@ -459,6 +459,14 @@ Public endpoints: `GET /healthz`, `GET /v1/health`, `GET /v1/openapi.yaml`, `GET
 
 Provider errors, stack traces, SQL, internal hosts/URLs, and keys are never exposed on `/v1`.
 
+Errors on OpenAI-compatible paths (`/v1/embeddings`, `/v1/chat/completions`, `/v1/models` and unknown `/v1/models/...` subpaths) use the OpenAI error envelope with `Content-Type: application/json` for every error status, including filter errors (401/403/413/429) and CORS rejections:
+
+```json
+{"error":{"message":"Validation failed.","type":"invalid_request_error","param":null,"code":"validation_error"}}
+```
+
+`type` is `rate_limit_error` for 429, `server_error` for 5xx, and `invalid_request_error` otherwise; `param` is always null and `code` is the Problem Details code. Response headers (including `X-Request-Id`, security headers and CORS when configured) are preserved.
+
 ### Endpoints
 
 | Method and path | Purpose |
@@ -468,7 +476,10 @@ Provider errors, stack traces, SQL, internal hosts/URLs, and keys are never expo
 | `POST /v1/ingest` | Ingest text via JSON or a file via multipart with optional flat metadata; creates (`201`) or replaces (`200`) by `doc_id`. |
 | `POST /v1/ingest/jobs` | Submit the same ingest asynchronously; `202` + `Location` for a new job, `200` + `Idempotent-Replayed: true` for an idempotent replay, `409` for `Idempotency-Key` reuse with a different request, `503` when the queue is full. |
 | `GET /v1/ingest/jobs/{job_id}` | Poll an async ingest job (tenant-scoped; canonical UUID only, other tenants' jobs are `404`). |
-| `POST /v1/query` | Synchronous retrieval-augmented answer with cited sources. |
+| `POST /v1/query` | Synchronous retrieval-augmented answer with cited sources; optional `"stream": true` returns SSE events instead. |
+| `POST /v1/embeddings` | OpenAI-compatible embeddings (permission `query`); batched via `ai-python` with optional token usage. |
+| `POST /v1/chat/completions` | OpenAI-compatible RAG-backed chat completions (permission `query`); JSON or SSE streaming via `"stream": true`. |
+| `GET /v1/models` | OpenAI-compatible model list (permission `read`); always includes `ragv2`, plus best-effort health models. |
 | `GET /v1/documents` | List tenant-scoped document metadata including flat `metadata` (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`; always sets `X-Total-Count`; optional `limit`/`cursor` pagination with `Link` next header (bare JSON array body). |
 | `GET /v1/documents/{doc_id}` | Get one document including `metadata` (always an object, `{}` by default); `404` when missing. |
 | `DELETE /v1/documents/{doc_id}` | Delete a document and its chunks; `204` on success, `404` when missing. |
@@ -626,6 +637,110 @@ Response:
 
 With zero hits, `/v1/query` returns `200` with the fallback answer, `model: null`, and `sources: []`. Provider errors on `/v1` are sanitized into `502 upstream_unavailable` (or `503 service_unavailable` with `Retry-After: 1` for upstream rate limiting/availability issues).
 
+#### Streaming `/v1/query`
+
+Add `"stream": true` (optional boolean, default false; JSON `null`/missing means false; non-boolean returns `400 validation_error` with detail `Field 'stream' must be a boolean.`). With `stream` false or absent, the synchronous JSON response and status are unchanged. With `stream: true`, validation, embedding, search and zero-hit detection run synchronously before the response starts, so retrieval errors remain normal HTTP status/Problem Details responses. The successful response is `200` `text/event-stream` with `X-Accel-Buffering: no` and the existing `X-Request-Id`/`Cache-Control: no-store` headers, emitting in order:
+
+- `event: sources\ndata: {"mode":"hybrid","sources":[...]}\n\n` (`sources` uses the V1 `Source` shape and may be empty);
+- `event: delta\ndata: {"text":"..."}\n\n` for each non-empty generated chunk (zero hits emit one delta containing the fixed fallback answer);
+- `event: done\ndata: {"model":"...","mode":"hybrid","usage":{...}}\n\n` (nullable fields; zero-hit fallback uses `model: null` and `usage: null`).
+
+If generation fails after the stream has started, the gateway emits `event: error\ndata: {"code":"upstream_unavailable","detail":"Upstream generation failed."}\n\n` and closes without a `done` event (upstream details are logged without secrets or bodies). A client disconnect stops silently without an error/done event. The streaming lambda restores MDC `request_id` and removes it afterwards; async streaming timeout is `RAG_STREAM_TIMEOUT_MS` (default 180000 ms). Legacy `/api/query` remains synchronous and unchanged.
+
+```bash
+curl -N http://localhost:8080/v1/query \
+  -H "Content-Type: application/json" \
+  -d '{"question":"What is the warranty period?","stream":true}'
+```
+
+### OpenAI-compatible endpoints
+
+The gateway exposes a deliberately scoped OpenAI-compatible subset for demos and integrations; requests still run through the tenant-scoped RAG pipeline and fixed gateway/auth/limit/error contracts. All error statuses (including 400 validation, 401 auth, 403 RBAC/CORS, 413 body limit, 429 rate limit, 5xx upstream) on these paths use the `application/json` error envelope described above.
+
+#### `POST /v1/embeddings`
+
+Permission: `query` (uses the query rate-limit bucket; JSON body limit 64 KiB). Request:
+
+```json
+{"model":"text-embedding-alias","input":["hello world"],"encoding_format":"float","user":"demo"}
+```
+
+- `input` is required: a non-empty/non-blank string or an array of 1..256 non-empty/non-blank strings. Empty/blank values, non-string items, empty arrays, and arrays over 256 items return `400 validation_error` (detail `Too many embedding inputs. Maximum is 256.` for the limit).
+- `model` is optional: a non-blank string of 1..128 chars, accepted and ignored for compatibility; ai-python's resolved model is returned (falling back to the requested model when ai-python's model is blank, else `ragv2`).
+- `encoding_format` is optional; only `"float"` is supported. Non-strings return `400 validation_error` (`Field 'encoding_format' must be a string.`); other strings return `400` with detail `encoding_format '<safe>' is not supported; use 'float'.` where `<safe>` strips ISO control characters and truncates to 32 characters.
+- `dimensions` must be absent or JSON `null`; any non-null value returns `400 validation_error` with detail `dimensions is not supported by this embedding model.`.
+- `user` is optional: a string up to 256 chars, validated and ignored.
+- JSON `null` for optional fields is treated as absent; unknown fields return `400 validation_error` with safe field names.
+- Response `data` preserves input order/index with `object: "embedding"`; `usage` (`prompt_tokens`/`total_tokens` summed from ai-python batches) is included only when ai-python reports non-null/non-empty usage and omitted otherwise (including demo mode and missing/malformed upstream usage). Upstream vector count/shape mismatches return sanitized `502 upstream_unavailable`.
+
+```bash
+curl -s http://localhost:8080/v1/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{"input":["hello world"]}'
+```
+
+```json
+{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"model":"demo-embedding-384"}
+```
+
+#### `POST /v1/chat/completions`
+
+Permission: `query` (uses the query rate-limit bucket; JSON body limit 64 KiB). This is a compatibility subset, not a full OpenAI chat server:
+
+- `messages` is required: an array of 1..32 objects with exactly `role` (`system`, `user`, or `assistant`) and `content` (string up to 32000 chars). At least one non-blank user message is required; the **last** user message content is the RAG question and must satisfy `RAG_MAX_QUERY_CHARS` (default 4000). Earlier messages are ignored (no chat memory, no tools/multimodal/content arrays/tool roles).
+- Optional fields: `model` (non-blank string 1..128 chars), `stream` (boolean, default false), `stream_options` (JSON object accepted/ignored; non-object 400), `temperature`/`top_p`/`presence_penalty`/`frequency_penalty` (finite JSON numbers), `max_tokens`/`max_completion_tokens` (positive integers), `seed` (integral JSON number fitting signed 64-bit; negative allowed), `stop` (string up to 256 chars or non-empty array of 1..4 strings each up to 256 chars), `user` (string up to 256 chars), `n` (must be integer `1` if present; `400` detail `Field 'n' must be 1.` otherwise). JSON `null` for optional fields is treated as absent.
+- Explicitly unsupported fields `tools`, `functions`, `response_format`, `logprobs`, `modalities`, and `audio` return `400 validation_error` with detail `Field '<name>' is not supported.` (even when null); other unknown fields return `Unknown field '<safe>' is not allowed.`.
+- Accepted sampling/generation parameters are validated for type and bounds but **do not change generation**: the engine uses its fixed RAG prompt/settings (hybrid retrieval, `top_k` 5, no metadata/document filters, no MMR). Requests embed the last user question, search the tenant's documents, and generate an answer grounded in them; an empty knowledge base returns the existing fallback answer.
+- Non-stream response (`200 application/json`): `id` is `chatcmpl-<uuid>`, `created` Unix epoch seconds, `object: "chat.completion"`, one assistant choice with `finish_reason: "stop"`, model resolved as generated model when non-blank else requested model when non-blank else `ragv2`, and `usage` included only when ai-python returns non-null/non-empty usage (omitted otherwise).
+
+```bash
+curl -s http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"rag-chat","messages":[{"role":"user","content":"What is the warranty?"}]}'
+```
+
+```json
+{"id":"chatcmpl-550e8400-e29b-41d4-a716-446655440000","object":"chat.completion","created":1780000000,"model":"demo-extractive","choices":[{"index":0,"message":{"role":"assistant","content":"Warranty is 12 months [1]."},"finish_reason":"stop"}]}
+```
+
+- Streaming (`"stream": true`): `200 text/event-stream` with `X-Accel-Buffering: no`. Compact `data: <json>` lines (no `event:` names) emit: an initial `chat.completion.chunk` with `choices[0].delta:{"role":"assistant"}` and `finish_reason:null`; one chunk per non-empty upstream delta with `delta:{"content":"..."}` and `finish_reason:null`; then a final chunk with `delta:{}`, `finish_reason:"stop"` and `usage` when available; then `data: [DONE]`. All chunks share the same `id`, `created`, and `model`; the streaming `model` is the requested model when non-blank else `ragv2` (the upstream model arrives only in the final internal done event and is not used for streaming chunks). With zero hits, one content chunk carries the fallback answer and no upstream generation is called. On upstream error after streaming starts, the gateway writes `data: {"error":{"message":"Upstream generation failed.","type":"server_error","code":"upstream_unavailable"}}` followed by `data: [DONE]` (no finish chunk; secrets/bodies are never logged); client disconnects stop silently without error/finish/`[DONE]`. Retrieval/validation errors before streaming return normal HTTP status with the OpenAI JSON error envelope. Streaming restores MDC `request_id` and is bounded by `RAG_STREAM_TIMEOUT_MS` (default 180000 ms).
+
+```bash
+curl -N http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"rag-chat","messages":[{"role":"user","content":"What is the warranty?"}],"stream":true}'
+```
+
+#### `GET /v1/models`
+
+Permission: `read` (`read`, `query`, `ingest`, and `admin` roles are allowed). Returns `{"object":"list","data":[...]}` with entries `{"id":"...","object":"model","created":0,"owned_by":"hybrid-rag-engine-v2"}`. Ordering is deterministic: `ragv2` first, then ai-python health `embedding_model`, then `text_model` when non-blank, distinct, not `ragv2`, and health is not unreachable. Discovery is best-effort: if ai-python is unreachable or health fails, the endpoint still returns `200` with at least `ragv2`. Unknown subpaths such as `/v1/models/foo` return a `404` OpenAI error envelope after permission checks.
+
+```bash
+curl -s http://localhost:8080/v1/models
+```
+
+```json
+{"object":"list","data":[{"id":"ragv2","object":"model","created":0,"owned_by":"hybrid-rag-engine-v2"}]}
+```
+
+#### CORS and streaming
+
+- `RAG_CORS_ALLOWED_ORIGINS` (gateway only, default empty): comma-separated exact `http`/`https` origins (`scheme://host[:port]`). Bracketed IPv6 literals such as `http://[::1]:3000` are supported; wildcards, missing hosts, non-http(s) schemes, paths (including trailing `/`), queries, fragments, userinfo, whitespace/control characters, empty list items, and invalid ports fail startup. Stored origins are normalized lowercase and deduplicated; explicit ports are preserved. Empty/unset keeps CORS disabled (no CORS headers).
+- `RAG_CORS_MAX_AGE_SECONDS` (default 600): preflight cache seconds, integer `0..86400`; `0` is valid and disables caching; out-of-range or non-numeric values fail startup (no silent fallback).
+- When enabled, a gateway CORS filter runs before body-limit, local-exposure, auth and rate-limit filters. Preflight `OPTIONS` from an allowed origin is answered without auth/body-limit checks. Allowed methods: `GET, POST, DELETE, OPTIONS`; allowed request headers: `Authorization, X-API-Key, Content-Type, Idempotency-Key, X-Request-Id`; exposed response headers: `X-Request-Id, Retry-After, Idempotent-Replayed, Location, X-Total-Count, Link`; credentials are not allowed. Allowed actual responses (including 401/403/413/429 filter errors) carry CORS headers. Disallowed origins, methods, or headers return `403 forbidden_origin` detail `Origin is not allowed.` without CORS headers (RFC 9457 Problem Details on non-OpenAI paths; OpenAI JSON envelope on OpenAI paths).
+- Local-exposure Origin checks also accept an `Origin` present in the configured CORS allowlist (in addition to same-origin); the `Host` allowlist is unchanged. Malformed or unlisted hosts/origins are still rejected.
+- `RAG_STREAM_TIMEOUT_MS` (default 180000): async timeout for SSE streaming responses (`/v1/query` and `/v1/chat/completions`).
+
+```bash
+# Preflight from an allowed origin (RAG_CORS_ALLOWED_ORIGINS=http://localhost:3000)
+curl -i -X OPTIONS http://localhost:8080/v1/query \
+  -H "Origin: http://localhost:3000" \
+  -H "Access-Control-Request-Method: POST" \
+  -H "Access-Control-Request-Headers: Authorization,Content-Type"
+```
+
+Compatibility subset summary: no `tools`/`functions`/`response_format`/`logprobs`/`modalities`/`audio`, no multimodal/content-array messages or tool roles, no conversation memory (only the last user message is used), `n` must be 1, and embedding `dimensions`/non-`float` encodings are rejected. Accepted sampling parameters are validated but ignored by generation. Signed webhooks/callbacks are explicitly deferred and not supported.
+
 ### Document listing and cursor pagination
 
 `GET /v1/documents` always returns a bare JSON array of the authenticated tenant's documents ordered by `created_at DESC, doc_id DESC` (the `doc_id` tie-breaker makes equal timestamps deterministic), and always includes `X-Total-Count` with the tenant-scoped total document count.
@@ -665,6 +780,8 @@ curl -i "http://localhost:8080/v1/documents?limit=2&cursor=djF8MjAyNi0wNC0wMVQwM
 | `500` | `internal_error` | Unexpected error (sanitized detail only). |
 | `502` | `upstream_unavailable` | An upstream service failed (sanitized). |
 | `503` | `service_unavailable` | Ingest concurrency busy or upstream temporarily unavailable; includes `Retry-After`. |
+
+`POST /v1/embeddings`, `POST /v1/chat/completions`, and `GET /v1/models` (including unknown `/v1/models/...` subpaths) return the same codes inside the `application/json` OpenAI error envelope (`{"error":{"message","type","param","code"}}`) rather than RFC 9457 Problem Details, including for filter errors and CORS rejections.
 
 ## 8. Legacy `/api` and UI compatibility
 
@@ -740,7 +857,7 @@ Beyond the single legacy key, the gateway accepts a static multi-key registry (g
 
 Additional guards and hardening:
 
-- In local exposure, `Host` must match `RAG_ALLOWED_HOSTS` (default `localhost,127.0.0.1,[::1],gateway-java,host.docker.internal`); otherwise `403 forbidden_host`. If an `Origin` header is present, it must equal the request's same `scheme://Host`; otherwise `403 forbidden_origin`. No CORS headers are emitted.
+- In local exposure, `Host` must match `RAG_ALLOWED_HOSTS` (default `localhost,127.0.0.1,[::1],gateway-java,host.docker.internal`); otherwise `403 forbidden_host`. If an `Origin` header is present, it must equal the request's same `scheme://Host` or appear in the configured `RAG_CORS_ALLOWED_ORIGINS` allowlist; otherwise `403 forbidden_origin`. CORS is disabled by default and emits no CORS headers until origins are configured (see [CORS and streaming](#cors-and-streaming)).
 - Public exposure should sit behind a TLS reverse proxy that forwards the API key or terminates TLS and restricts access. The gateway itself does not terminate TLS.
 - `/api/health` and `/healthz` are public for container health checks and are sanitized.
 - Error bodies and health responses never include stack traces, SQL, internal URLs/hosts, class names, models, or provider billing messages on `/v1`.
@@ -767,8 +884,12 @@ Default limits (configurable in `.env` / Compose):
 | Query rate limit | 60/min per client | `RAG_RATE_LIMIT_QUERY_PER_MINUTE` |
 | Ingest rate limit | 10/min per client | `RAG_RATE_LIMIT_INGEST_PER_MINUTE` |
 | Failed auth limit | 30/min per client | `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` |
+| CORS preflight max-age | 600 seconds (`0..86400`; empty origins = disabled) | `RAG_CORS_MAX_AGE_SECONDS`, `RAG_CORS_ALLOWED_ORIGINS` |
+| Streaming async timeout | 180000 ms | `RAG_STREAM_TIMEOUT_MS` |
+| Embedding inputs | 1..256 non-empty items (string or array); encoding_format `float` only | `POST /v1/embeddings` |
+| Chat messages/content | 1..32 messages; 32000 chars per message; last user message ≤ query max | `POST /v1/chat/completions`, `RAG_MAX_QUERY_CHARS` |
 
-Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and the future `POST /v1/embeddings` / `POST /v1/chat/completions` (query).
+Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket).
 
 Validation highlights:
 
@@ -776,7 +897,9 @@ Validation highlights:
 - JSON ingest filename: `.md`/`.txt` only, default `notes.md`, ≤255 characters, no path separators/NUL/control characters.
 - Multipart filenames: path components stripped/sanitized; extension allowlist `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`; magic bytes verified for PDF/PNG/JPEG/WebP; text validated as UTF-8 without NUL.
 - Query `top_k` is clamped to `1..20` (not an error); invalid `mode` is `400`.
-- Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
+- Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion and webhooks/signed callbacks remain deferred/unsupported; configurable CORS is available (disabled by default) as documented above.
+- `POST /v1/embeddings` accepts `model`, `input` (non-empty string or 1..256 non-empty strings), `encoding_format` (`float` only), `dimensions` (must be absent/null) and `user`; unknown fields and invalid values return `400 validation_error` in the OpenAI error envelope. `POST /v1/chat/completions` accepts `messages` (1..32 strict role/content objects; last non-blank user message is the RAG question), optional `model`, `stream`, `stream_options`, `temperature`, `top_p`, `max_tokens`, `max_completion_tokens`, `presence_penalty`, `frequency_penalty`, `seed` (signed 64-bit integral), `stop` (string or 1..4 strings, each ≤256), `user`, and `n` (must be 1); unsupported `tools`/`functions`/`response_format`/`logprobs`/`modalities`/`audio` return `400` with `Field '<name>' is not supported.` and other unknown fields return `Unknown field '<safe>' is not allowed.`. Accepted generation parameters are validated but ignored by the fixed RAG generation settings, history is ignored except the last user message, and empty knowledge bases return the existing fallback answer.
+- CORS: `RAG_CORS_ALLOWED_ORIGINS` accepts comma-separated exact `http`/`https` origins with bracketed IPv6 support, no wildcard/path/query/fragment/userinfo/control characters/empty items; `RAG_CORS_MAX_AGE_SECONDS` must be `0..86400` (default 600). Invalid values fail gateway startup. Empty origins disable CORS and emit no CORS headers; when enabled, rejected origins/methods/headers return `403 forbidden_origin` detail `Origin is not allowed.` without CORS headers, and preflight handling runs before auth/body limits. `RAG_STREAM_TIMEOUT_MS` defaults to 180000 ms for SSE streaming.
 - Document metadata is optional flat string key/value data: at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, values strings up to 256 characters without ISO control characters, and compact serialized JSON at most 4096 UTF-8 bytes. Omitted or JSON `null` metadata means `{}`. Metadata is tenant-scoped and never visible to other tenants; replacing a document replaces its metadata.
 - Query `metadata_filters` uses the same count/key/value/serialized-size limits; every key/value pair must match (AND). JSON `null` or `{}` means no filter, and a missing key in a document's metadata excludes it. Filters only narrow results within the authenticated tenant.
 - Query `vector_weight`/`bm25_weight` default to `1.0` each, accept finite JSON numbers in `0..100` with a positive effective sum, and are ignored in `vector`/`bm25` modes. Strings, booleans, negative values, values above `100`, non-finite results (for example `1e999`), or a zero sum return `400 validation_error`.
@@ -804,6 +927,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 - `GATEWAY_BIND=127.0.0.1`, `GATEWAY_PORT=8080`; Compose maps `GATEWAY_BIND` to `RAG_EXPOSURE`.
 - `RAG_AUTH_MODE=auto`, `RAG_API_KEY`, `RAG_API_KEY_PREVIOUS`, `RAG_ALLOWED_HOSTS`.
+- `RAG_CORS_ALLOWED_ORIGINS` (comma-separated exact http/https origins; default empty = CORS disabled, no CORS headers; invalid values fail startup), `RAG_CORS_MAX_AGE_SECONDS` (`0..86400`, default 600; invalid values fail startup), `RAG_STREAM_TIMEOUT_MS` (SSE async timeout ms, default 180000).
 - `RAG_API_KEYS` (JSON array, gateway only), `RAG_API_KEYS_FILE` (UTF-8 JSON file path, mode `600`/restricted permissions; mutually exclusive with `RAG_API_KEYS`) — see section 9.
 - `RAG_MAX_FILE_BYTES`, `RAG_MAX_CHUNKS_PER_DOC`, `RAG_MAX_QUERY_CHARS`, `RAG_MAX_JSON_BYTES`, `RAG_MAX_INGEST_JSON_BYTES`, `RAG_MAX_DOC_IDS`, `RAG_MAX_CONCURRENT_INGESTS`.
 - `RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`.
@@ -947,7 +1071,7 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 
 - **Gateway not ready:** check `docker compose ps` and `docker compose logs gateway-java ai-python engine-rust`; wait for health checks (gateway `start_period` is 30s).
 - **`401 unauthorized`:** set `RAG_API_KEY` as `Authorization: Bearer <key>` or `X-API-Key: <key>`; never append it to the URL. In the UI, enter it in the API key field.
-- **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add it to `RAG_ALLOWED_HOSTS` or use `GATEWAY_BIND=0.0.0.0` with a valid key for non-loopback access.
+- **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add a hostname to `RAG_ALLOWED_HOSTS`, add an allowed cross-origin frontend to `RAG_CORS_ALLOWED_ORIGINS` (exact `scheme://host[:port]`; empty keeps CORS disabled), or use `GATEWAY_BIND=0.0.0.0` with a valid key for non-loopback access. Invalid `RAG_CORS_MAX_AGE_SECONDS`/origins fail startup with a configuration error.
 - **`409 conflict` / `Embedding dimension mismatch`:** you switched demo ↔ external, changed providers with a different embedding dimension, or changed Ollama embedding tier on existing volumes. Back up if needed, run `docker compose down -v` (with all overlays used, including `compose.ollama.yaml` and `compose.dev.yaml`), and start again. Remember `-v` also deletes the `ollama_data` model cache, so re-pull the model locally; see [Switching providers, reset, and dimension 409](#switching-providers-reset-and-dimension-409).
 - **Images fail in demo mode:** image parsing requires an external vision-capable provider; demo returns `501` from `ai-python` and `/v1/ingest` maps it to `502 upstream_unavailable`.
 - **`502 upstream_unavailable` / `503 service_unavailable`:** check service logs and provider credentials/URLs; `/v1` intentionally hides provider details. For `503` with `Retry-After: 1`, an ingest is already running (default concurrency is 1) or an upstream is rate limited/unavailable.

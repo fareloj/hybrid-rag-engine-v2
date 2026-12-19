@@ -101,7 +101,7 @@ GATEWAY_BIND=0.0.0.0 RAG_API_KEY=$(openssl rand -hex 32) docker compose up -d --
 curl -H "Authorization: Bearer $RAG_API_KEY" http://localhost:8080/v1/documents
 ```
 
-Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement, `RAG_API_KEY_PREVIOUS` supports rotation, and local exposure enforces a `Host`/`Origin` allowlist with no CORS headers. Put public deployments behind a TLS reverse proxy.
+Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement and `RAG_API_KEY_PREVIOUS` supports rotation. Local exposure enforces a `Host`/`Origin` allowlist; cross-origin browser clients can opt in to a configurable CORS origin allowlist (`RAG_CORS_ALLOWED_ORIGINS`, disabled by default with no CORS headers). OpenAI-compatible `/v1/embeddings`, `/v1/chat/completions` (sync and SSE), and `/v1/models` endpoints plus `/v1/query` SSE streaming are available. Put public deployments behind a TLS reverse proxy.
 
 ## Benchmarks
 

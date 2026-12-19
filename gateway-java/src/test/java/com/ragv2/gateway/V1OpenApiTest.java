@@ -109,7 +109,10 @@ class V1OpenApiTest {
                 "/v1/query",
                 "/v1/documents",
                 "/v1/documents/{doc_id}",
-                "/v1/openapi.yaml"
+                "/v1/openapi.yaml",
+                "/v1/embeddings",
+                "/v1/chat/completions",
+                "/v1/models"
         );
 
         // --- public health ---
@@ -251,8 +254,24 @@ class V1OpenApiTest {
         Map<String, Object> queryProps = asMap(queryRequest.get("properties"));
         assertThat(queryProps).containsOnlyKeys(
                 "question", "top_k", "mode", "doc_ids", "metadata_filters",
-                "vector_weight", "bm25_weight", "rerank", "rerank_lambda"
+                "vector_weight", "bm25_weight", "rerank", "rerank_lambda", "stream"
         );
+        Map<String, Object> streamProps = asMap(queryProps.get("stream"));
+        assertThat(streamProps.get("type")).isEqualTo("boolean");
+        assertThat(streamProps.get("default")).isEqualTo(false);
+        assertThat(String.valueOf(streamProps.get("description")).toLowerCase())
+                .contains("sse")
+                .contains("event");
+        Map<String, Object> query200 = asMap(asMap(asMap(
+                mapAt(root, "paths", "/v1/query").get("post")).get("responses")).get("200"));
+        Map<String, Object> query200Content = asMap(query200.get("content"));
+        assertThat(query200Content).containsKeys("application/json", "text/event-stream");
+        assertThat(String.valueOf(query200.get("description")).toLowerCase())
+                .contains("stream")
+                .contains("sources")
+                .contains("delta")
+                .contains("done")
+                .contains("error");
         assertThat(asMap(queryProps.get("question")).get("maxLength")).isEqualTo(4000);
         assertThat(asMap(queryProps.get("question")).get("minLength")).isEqualTo(1);
         assertThat(asMap(queryProps.get("top_k")).get("default")).isEqualTo(5);
@@ -336,10 +355,18 @@ class V1OpenApiTest {
         for (Map.Entry<String, Object> entry : sharedResponses.entrySet()) {
             Map<String, Object> response = asMap(entry.getValue());
             assertThat(response.get("description")).as("response %s description", entry.getKey()).isNotNull();
-            assertProblemContent(response, entry.getKey());
+            if (entry.getKey().startsWith("OpenAi")) {
+                assertOpenAiErrorContent(response, entry.getKey());
+            } else {
+                assertProblemContent(response, entry.getKey());
+            }
         }
         for (Map.Entry<String, Object> pathEntry : paths.entrySet()) {
             Map<String, Object> pathItem = asMap(pathEntry.getValue());
+            boolean openAiPath = "/v1/embeddings".equals(pathEntry.getKey())
+                    || "/v1/chat/completions".equals(pathEntry.getKey())
+                    || "/v1/models".equals(pathEntry.getKey())
+                    || pathEntry.getKey().startsWith("/v1/models/");
             for (String method : List.of("get", "post", "put", "patch", "delete")) {
                 Object operationValue = pathItem.get(method);
                 if (operationValue == null) {
@@ -361,9 +388,17 @@ class V1OpenApiTest {
                         if (responseValue instanceof Map<?, ?> map && map.containsKey("$ref")) {
                             String ref = String.valueOf(map.get("$ref"));
                             assertThat(ref).startsWith("#/components/responses/");
-                            assertProblemContent(asMap(resolveRef(root, ref)), responseEntry.getKey());
+                            if (openAiPath) {
+                                assertOpenAiErrorContent(asMap(resolveRef(root, ref)), responseEntry.getKey());
+                            } else {
+                                assertProblemContent(asMap(resolveRef(root, ref)), responseEntry.getKey());
+                            }
                         } else {
-                            assertProblemContent(asMap(responseValue), responseEntry.getKey());
+                            if (openAiPath) {
+                                assertOpenAiErrorContent(asMap(responseValue), responseEntry.getKey());
+                            } else {
+                                assertProblemContent(asMap(responseValue), responseEntry.getKey());
+                            }
                         }
                     }
                 }
@@ -380,7 +415,13 @@ class V1OpenApiTest {
                 .contains("4000")
                 .contains("1000 chunks")
                 .contains("rfc 9457")
-                .contains("no cors")
+                .contains("cors")
+                .contains("rag_cors_allowed_origins")
+                .contains("rag_cors_max_age_seconds")
+                .contains("rag_stream_timeout_ms")
+                .contains("disabled by default")
+                .contains("webhooks")
+                .doesNotContain("no cors headers are sent")
                 .contains("rag_api_keys")
                 .contains("tenant")
                 .contains("lacks required permission")
@@ -479,6 +520,146 @@ class V1OpenApiTest {
         assertThat(asList(jobError.get("required"))).containsExactlyInAnyOrder("code", "message");
     }
 
+    @Test
+    void specCoversOpenAiCompatibilityCorsAndStreaming() throws Exception {
+        String raw = fetchSpec();
+        Map<String, Object> root = asMap(new Yaml().load(raw));
+        assertRefsResolve(root, root);
+        Map<String, Object> paths = asMap(root.get("paths"));
+        Map<String, Object> schemas = mapAt(root, "components", "schemas");
+
+        // --- embeddings ---
+        Map<String, Object> embeddingsPath = mapAt(root, "paths", "/v1/embeddings");
+        Map<String, Object> embeddingsOp = asMap(embeddingsPath.get("post"));
+        assertProtectedOptionalAuth(embeddingsOp);
+        assertThat(String.valueOf(embeddingsOp.get("description")))
+                .contains("Permission: query")
+                .contains("encoding_format")
+                .contains("dimensions");
+        Map<String, Object> embeddingsRequestBody = asMap(embeddingsOp.get("requestBody"));
+        Map<String, Object> embeddingsRequestContent = asMap(embeddingsRequestBody.get("content"));
+        assertRefSchema(asMap(asMap(embeddingsRequestContent.get("application/json")).get("schema")),
+                "EmbeddingRequest");
+        assertThat(asMap(embeddingsOp.get("responses"))).containsKeys(
+                "200", "400", "401", "403", "405", "413", "415", "429", "500", "502", "503"
+        );
+        assertJsonRefSchema(embeddingsPath, "post", "200", "EmbeddingResponse");
+        Map<String, Object> embeddingRequest = mapAt(root, "components", "schemas", "EmbeddingRequest");
+        assertThat(embeddingRequest.get("additionalProperties")).isEqualTo(false);
+        assertThat(asList(embeddingRequest.get("required"))).containsExactly("input");
+        Map<String, Object> embeddingReqProps = asMap(embeddingRequest.get("properties"));
+        assertThat(embeddingReqProps).containsOnlyKeys("model", "input", "encoding_format", "dimensions", "user");
+        assertThat(asList(asMap(embeddingReqProps.get("input")).get("oneOf"))).hasSize(2);
+        assertThat(asList(asMap(embeddingReqProps.get("encoding_format")).get("enum"))).containsExactly("float");
+        Map<String, Object> embeddingResponse = mapAt(root, "components", "schemas", "EmbeddingResponse");
+        assertThat(asList(embeddingResponse.get("required"))).containsExactly("object", "data", "model");
+        assertThat(asMap(embeddingResponse.get("properties"))).containsKeys("object", "data", "model", "usage");
+        assertThat(asMap(embeddingResponse.get("properties")).get("usage")).isNotNull();
+
+        // --- chat completions ---
+        Map<String, Object> chatPath = mapAt(root, "paths", "/v1/chat/completions");
+        Map<String, Object> chatOp = asMap(chatPath.get("post"));
+        assertProtectedOptionalAuth(chatOp);
+        assertThat(String.valueOf(chatOp.get("description")))
+                .contains("Permission: query")
+                .contains("ignored")
+                .contains("chat.completion.chunk")
+                .contains("[DONE]")
+                .contains("upstream_unavailable")
+                .contains("ragv2");
+        assertThat(asMap(chatOp.get("responses"))).containsKeys(
+                "200", "400", "401", "403", "405", "413", "415", "429", "500", "502", "503"
+        );
+        Map<String, Object> chat200 = asMap(asMap(chatOp.get("responses")).get("200"));
+        assertThat(asMap(chat200.get("headers"))).containsKey("X-Accel-Buffering");
+        Map<String, Object> chat200Content = asMap(chat200.get("content"));
+        assertThat(chat200Content).containsKeys("application/json", "text/event-stream");
+        assertRefSchema(asMap(asMap(chat200Content.get("application/json")).get("schema")), "ChatCompletionResponse");
+        assertThat(asMap(asMap(chat200Content.get("text/event-stream")).get("schema")).get("type"))
+                .isEqualTo("string");
+
+        Map<String, Object> chatRequest = mapAt(root, "components", "schemas", "ChatCompletionRequest");
+        assertThat(chatRequest.get("additionalProperties")).isEqualTo(false);
+        assertThat(asList(chatRequest.get("required"))).containsExactly("messages");
+        Map<String, Object> chatReqProps = asMap(chatRequest.get("properties"));
+        assertThat(chatReqProps).containsOnlyKeys(
+                "model", "messages", "stream", "stream_options", "temperature", "top_p",
+                "max_tokens", "max_completion_tokens", "presence_penalty", "frequency_penalty",
+                "seed", "stop", "user", "n"
+        );
+        assertThat(asMap(chatReqProps.get("messages")).get("minItems")).isEqualTo(1);
+        assertThat(asMap(chatReqProps.get("messages")).get("maxItems")).isEqualTo(32);
+        assertThat(asMap(chatReqProps.get("stream")).get("default")).isEqualTo(false);
+        assertThat(asList(asMap(chatReqProps.get("n")).get("enum"))).containsExactly(1);
+        assertThat(String.valueOf(asMap(chatReqProps.get("seed")).get("minimum"))).isEqualTo("-9223372036854775808");
+        assertThat(String.valueOf(asMap(chatReqProps.get("seed")).get("maximum"))).isEqualTo("9223372036854775807");
+        assertThat(String.valueOf(chatRequest.get("description"))).contains("tools").contains("History");
+
+        Map<String, Object> chatMessage = mapAt(root, "components", "schemas", "ChatMessage");
+        assertThat(asMap(chatMessage.get("properties"))).containsOnlyKeys("role", "content");
+        assertThat(asList(chatMessage.get("required"))).containsExactly("role", "content");
+        assertThat(asList(asMap(asMap(chatMessage.get("properties")).get("role")).get("enum")))
+                .containsExactly("system", "user", "assistant");
+        assertThat(asMap(asMap(chatMessage.get("properties")).get("content")).get("maxLength")).isEqualTo(32000);
+
+        Map<String, Object> chatResponse = mapAt(root, "components", "schemas", "ChatCompletionResponse");
+        assertThat(asList(chatResponse.get("required")))
+                .containsExactly("id", "object", "created", "model", "choices");
+        assertThat(asMap(chatResponse.get("properties"))).containsKeys("id", "object", "created", "model", "choices", "usage");
+        Map<String, Object> chatChunk = mapAt(root, "components", "schemas", "ChatCompletionChunk");
+        assertThat(asList(chatChunk.get("required")))
+                .containsExactly("id", "object", "created", "model", "choices");
+        assertThat(String.valueOf(asMap(chatChunk.get("properties")).get("model")).toLowerCase())
+                .contains("requested")
+                .contains("ragv2");
+        Map<String, Object> chatDelta = mapAt(root, "components", "schemas", "ChatDelta");
+        assertThat(chatDelta.containsKey("required")).isFalse();
+        Map<String, Object> chunkChoice = mapAt(root, "components", "schemas", "ChatChunkChoice");
+        Map<String, Object> finishReason = asMap(asMap(chunkChoice.get("properties")).get("finish_reason"));
+        assertThat(asList(finishReason.get("type"))).containsExactly("string", "null");
+
+        // --- models ---
+        Map<String, Object> modelsPath = mapAt(root, "paths", "/v1/models");
+        Map<String, Object> modelsOp = asMap(modelsPath.get("get"));
+        assertProtectedOptionalAuth(modelsOp);
+        assertThat(String.valueOf(modelsOp.get("description")))
+                .contains("Permission: read")
+                .contains("ragv2")
+                .contains("unreachable");
+        assertThat(asMap(modelsOp.get("responses"))).containsKeys("200", "401", "403", "405", "429", "500", "503");
+        assertJsonRefSchema(modelsPath, "get", "200", "ModelList");
+        Map<String, Object> modelList = mapAt(root, "components", "schemas", "ModelList");
+        assertThat(asList(modelList.get("required"))).containsExactly("object", "data");
+        Map<String, Object> modelEntry = mapAt(root, "components", "schemas", "ModelEntry");
+        assertThat(asList(modelEntry.get("required")))
+                .containsExactly("id", "object", "created", "owned_by");
+        assertThat(asList(asMap(asMap(modelEntry.get("properties")).get("owned_by")).get("enum")))
+                .containsExactly("hybrid-rag-engine-v2");
+
+        // --- error envelope ---
+        Map<String, Object> openAiError = mapAt(root, "components", "schemas", "OpenAiError");
+        assertThat(asList(openAiError.get("required"))).containsExactly("error");
+        Map<String, Object> errorObj = asMap(asMap(openAiError.get("properties")).get("error"));
+        assertThat(asList(errorObj.get("required")))
+                .containsExactly("message", "type", "param", "code");
+        assertThat(asList(asMap(asMap(errorObj.get("properties")).get("type")).get("enum")))
+                .containsExactly("invalid_request_error", "rate_limit_error", "server_error");
+        assertThat(asMap(asMap(errorObj.get("properties")).get("param")).get("type")).isEqualTo("null");
+
+        // --- CORS/streaming metadata ---
+        Map<String, Object> info = asMap(root.get("info"));
+        String infoDescription = String.valueOf(info.get("description"));
+        assertThat(infoDescription)
+                .contains("RAG_CORS_ALLOWED_ORIGINS")
+                .contains("RAG_CORS_MAX_AGE_SECONDS")
+                .contains("RAG_STREAM_TIMEOUT_MS")
+                .contains("disabled by default")
+                .contains("forbidden_origin")
+                .contains("OpenAI-compatible endpoints");
+        Map<String, Object> openAiBadRequest = mapAt(root, "components", "responses", "OpenAiBadRequest");
+        assertOpenAiErrorContent(openAiBadRequest, "OpenAiBadRequest");
+    }
+
     private static void assertProtectedOptionalAuth(Map<String, Object> operation) {
         List<Object> security = asList(operation.get("security"));
         boolean bearer = false;
@@ -524,6 +705,15 @@ class V1OpenApiTest {
         Map<String, Object> content = asMap(response.get("content"));
         Map<String, Object> problem = asMap(content.get("application/problem+json"));
         assertRefSchema(asMap(problem.get("schema")), "Problem");
+        assertThat(response.get("description")).isNotNull();
+        assertThat(status).isNotBlank();
+    }
+
+    private static void assertOpenAiErrorContent(Map<String, Object> response, String status) {
+        Map<String, Object> content = asMap(response.get("content"));
+        Map<String, Object> json = asMap(content.get("application/json"));
+        assertThat(content).doesNotContainKey("application/problem+json");
+        assertRefSchema(asMap(json.get("schema")), "OpenAiError");
         assertThat(response.get("description")).isNotNull();
         assertThat(status).isNotBlank();
     }

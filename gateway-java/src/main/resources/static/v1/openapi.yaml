@@ -3,9 +3,9 @@ info:
   title: Hybrid RAG Engine v2 API
   version: "0.2.0"
   description: |
-    Synchronous /v1 HTTP facade for Hybrid RAG Engine v2. Ingestion and queries run through the
-    gateway pipeline (ai-python parse/embed/generate + engine-rust chunk/index/search + H2),
-    with gateway authentication.
+    HTTP facade for Hybrid RAG Engine v2. Ingestion and queries run through the gateway
+    pipeline (ai-python parse/embed/generate/stream + engine-rust chunk/index/search + H2),
+    with gateway authentication, tenant isolation and RBAC.
 
     Limits: query/control JSON body <= 64 KiB; ingest JSON body <= 21 MiB; file/text <= 20 MiB
     UTF-8; multipart request <= 25 MiB; question up to 4000 characters; doc_ids up to 100 items
@@ -18,20 +18,51 @@ info:
     Asynchronous ingest jobs (POST /v1/ingest/jobs, GET /v1/ingest/jobs/{job_id}) persist payloads
     in the gateway database, support Idempotency-Key replay/conflict semantics, resume QUEUED jobs
     after restart, and expire terminal jobs after RAG_JOB_RETENTION_HOURS.
-    No CORS headers are sent. Authentication uses static keys configured at the gateway only
-    (legacy RAG_API_KEY / RAG_API_KEY_PREVIOUS, or RAG_API_KEYS / RAG_API_KEYS_FILE entries with
-    name, key, tenant and roles). Each key belongs to exactly one tenant; the tenant is the
-    isolation boundary for all document operations, and the same doc_id may exist independently
-    in different tenants. Roles grant permissions: admin (all: read, ingest, query, delete),
-    ingest (ingest, read), query (query, read) and read (read). A valid key without the required
-    permission returns 403 forbidden; unknown protected paths require the admin role. Health
-    document and chunk counts are deployment-wide aggregate counts across all tenants and expose
-    no tenant or document data. Auth is optional only when running locally without any configured
-    key; when any key is configured (or exposure is public), protected endpoints require a valid key.
 
-    Errors use RFC 9457 application/problem+json envelopes with type, title, status, detail,
-    code, request_id and instance. Responses include X-Request-Id, Cache-Control: no-store,
-    X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer.
+    CORS is configurable and disabled by default: set RAG_CORS_ALLOWED_ORIGINS to a
+    comma-separated list of exact http/https origins (scheme://host[:port], bracketed IPv6
+    literals supported; no wildcards, paths, queries, fragments or userinfo) and
+    RAG_CORS_MAX_AGE_SECONDS (integer 0..86400, default 600; 0 disables preflight caching).
+    Empty keeps CORS disabled (no CORS headers). When configured, preflight OPTIONS from
+    allowed origins is answered before body-limit, local-exposure and auth filters, and
+    allowed actual responses (including filter errors such as 401/403/413/429) carry
+    Access-Control-Allow-Origin plus exposed headers. Rejected origins/methods/headers return
+    403 forbidden_origin without CORS headers. Local-exposure Origin checks also accept
+    origins in the configured CORS allowlist; the Host allowlist is unchanged.
+
+    OpenAI-compatible endpoints: POST /v1/embeddings, POST /v1/chat/completions (synchronous
+    JSON and SSE streaming), and GET /v1/models. They are a deliberate compatibility subset:
+    tools/functions, response_format, logprobs, modalities, audio, multimodal/content arrays,
+    tool roles and n>1 are rejected with 400; chat conversation history is ignored except the
+    last user message; requests run through the tenant-scoped RAG pipeline with fixed RAG
+    generation prompt/settings (accepted sampling parameters are validated for type/bounds but
+    do not change generation; empty knowledge bases return the fallback answer). Model aliases
+    in embedding requests are accepted and ignored; chat streaming chunks use the requested
+    model or ragv2 while non-stream chat resolves the generated model or falls back to the
+    requested model or ragv2. Signed webhooks/callbacks are deferred and not supported.
+    Errors on these paths (all statuses including filter errors and CORS rejections) use
+    application/json OpenAI error envelopes {"error":{"message","type","param":null,"code"}}
+    instead of RFC 9457. POST /v1/query supports optional stream=true SSE events
+    (sources, delta, done, error) over text/event-stream with X-Accel-Buffering: no and async
+    timeout RAG_STREAM_TIMEOUT_MS (default 180000 ms); its non-stream JSON response is unchanged.
+
+    Authentication uses static keys configured at the gateway only (legacy RAG_API_KEY /
+    RAG_API_KEY_PREVIOUS, or RAG_API_KEYS / RAG_API_KEYS_FILE entries with name, key, tenant
+    and roles). Each key belongs to exactly one tenant; the tenant is the isolation boundary
+    for all document operations, and the same doc_id may exist independently in different
+    tenants. Roles grant permissions: admin (all: read, ingest, query, delete), ingest
+    (ingest, read), query (query, read) and read (read). Permission mapping: POST
+    /v1/embeddings and POST /v1/chat/completions require query; GET /v1/models requires read
+    (also granted by query/ingest/admin); POST /v1/query requires query. A valid key without
+    the required permission returns 403 forbidden; unknown protected paths require the admin
+    role. Health document and chunk counts are deployment-wide aggregate counts across all
+    tenants and expose no tenant or document data. Auth is optional only when running locally
+    without any configured key (open-local); when any key is configured (or exposure is
+    public), protected endpoints require a valid key.
+
+    Errors on non-OpenAI paths use RFC 9457 application/problem+json envelopes with type,
+    title, status, detail, code, request_id and instance. Responses include X-Request-Id,
+    Cache-Control: no-store, X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer.
 servers:
   - url: http://localhost:8080
     description: Default local gateway
@@ -46,6 +77,8 @@ tags:
     description: Synchronous document ingestion and lifecycle.
   - name: Query
     description: Retrieval-augmented question answering.
+  - name: OpenAI
+    description: OpenAI-compatible embeddings, chat completions and model listing subset.
 paths:
   /v1/health:
     get:
@@ -297,6 +330,21 @@ paths:
         advanced field types fail request-body binding with 400 validation_error detail
         "Malformed request body.". Request body is limited to 64 KiB
         and question to 4000 characters.
+
+        Optional stream (boolean, default false; JSON null/missing means false) selects SSE
+        instead of the synchronous JSON response. With stream=false the JSON response/status is
+        unchanged. With stream=true retrieval (validation, embedding, search and zero-hit
+        detection) runs before the response starts, so retrieval/validation errors remain normal
+        HTTP Problem Details/status; the successful response is text/event-stream with
+        X-Accel-Buffering: no and events in order: event: sources (data {"mode","sources"}),
+        event: delta (data {"text"}) per non-empty generated chunk (one fallback delta with the
+        fixed no-hits answer when there are zero hits), and event: done (data
+        {"model","mode","usage"}, nullable fields). Once streaming has started, upstream
+        generation failures emit event: error (data {"code":"upstream_unavailable","detail":
+        "Upstream generation failed."}) and close without a done event; a client disconnect
+        terminates silently without an error or done event. The streaming lambda restores MDC
+        request_id and async timeout is RAG_STREAM_TIMEOUT_MS (default 180000 ms). Legacy
+        /api/query remains synchronous and unchanged.
       security:
         - bearerAuth: []
         - apiKeyAuth: []
@@ -309,11 +357,15 @@ paths:
               $ref: "#/components/schemas/QueryRequest"
       responses:
         "200":
-          description: Query answered (possibly with zero sources and model null).
+          description: "Query answered (possibly with zero sources and model null). Content is application/json QueryResponse when stream is false/absent, or text/event-stream SSE (sources, delta, done, error events) when stream=true."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/QueryResponse"
+            text/event-stream:
+              schema:
+                type: string
+                description: "SSE stream: event: sources, event: delta (per chunk), event: done, or event: error on mid-stream upstream failure; no done after error and silent client disconnect. Events use compact JSON data lines."
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -334,6 +386,199 @@ paths:
           $ref: "#/components/responses/BadGateway"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /v1/embeddings:
+    post:
+      tags: [OpenAI]
+      operationId: createEmbedding
+      summary: Create embeddings (OpenAI-compatible subset)
+      description: |
+        OpenAI-compatible embeddings endpoint. Permission: query (POST /v1/embeddings uses
+        the query rate-limit bucket). Request fields: model (optional string 1..128 chars,
+        accepted/ignored for compatibility), input (required non-empty string or array of
+        1..256 non-empty/non-blank strings), encoding_format (optional; only "float" is
+        supported; non-string returns 400 field type error and other strings return 400
+        "encoding_format '<safe>' is not supported; use 'float'." with ISO control characters
+        stripped and the value truncated to 32 chars in the message), dimensions (must be
+        absent or JSON null; any non-null value returns 400 "dimensions is not supported by
+        this embedding model.") and user (optional string up to 256 chars, ignored). Unknown
+        fields and JSON null for optional fields are handled as described: null optional
+        fields are absent; unknown fields return 400 validation_error with safe field names.
+        Delegates to ai-python batched embeddings. Response data preserves input order/index
+        (object "embedding"); model is ai-python's resolved model when non-blank, else the
+        requested model when non-blank, else "ragv2". usage (prompt_tokens/total_tokens from
+        ai-python batches) is included only when non-null/non-empty and omitted otherwise
+        (demo and malformed/missing upstream usage omit it). Errors (including validation,
+        auth, RBAC, body limit, CORS rejection, rate limit and upstream failures) always use
+        the OpenAI error envelope with Content-Type application/json.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmbeddingRequest"
+      responses:
+        "200":
+          description: Embeddings response.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmbeddingResponse"
+        "400":
+          $ref: "#/components/responses/OpenAiBadRequest"
+        "401":
+          $ref: "#/components/responses/OpenAiUnauthorized"
+        "403":
+          $ref: "#/components/responses/OpenAiForbidden"
+        "405":
+          $ref: "#/components/responses/OpenAiMethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/OpenAiPayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/OpenAiUnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/OpenAiRateLimited"
+        "500":
+          $ref: "#/components/responses/OpenAiInternalServerError"
+        "502":
+          $ref: "#/components/responses/OpenAiBadGateway"
+        "503":
+          $ref: "#/components/responses/OpenAiServiceUnavailable"
+  /v1/chat/completions:
+    post:
+      tags: [OpenAI]
+      operationId: createChatCompletion
+      summary: Create a RAG-backed chat completion (OpenAI-compatible subset)
+      description: |
+        OpenAI-compatible chat completions endpoint (sync JSON or SSE stream). Permission: query
+        (uses the query rate-limit bucket). Request fields: messages required array of
+        1..32 objects with exactly role (system|user|assistant) and content (string up to
+        32000 chars); at least one non-blank user message is required and the last user message
+        content is the RAG question (earlier messages/history are ignored; no chat memory) and
+        must be at most max query characters (RAG_MAX_QUERY_CHARS, default 4000). Message
+        objects with unknown fields, non-string/array content, missing role/content or tool/
+        multimodal roles are rejected with 400 validation_error. Optional fields: model string
+        1..128 chars; stream boolean default false; stream_options object accepted/ignored;
+        temperature/top_p/presence_penalty/frequency_penalty finite JSON numbers;
+        max_tokens/max_completion_tokens positive integers; seed integral JSON number fitting
+        signed 64-bit (-9223372036854775808..9223372036854775807); stop string up to 256 chars
+        or non-empty array of 1..4 strings each up to 256 chars; user string up to 256 chars;
+        n must be 1 if present. JSON null for optional fields is treated as absent. Accepted
+        sampling/generation parameters are validated for type and bounds but generation uses
+        the engine's fixed RAG generation prompt/settings. Explicitly unsupported fields
+        tools, functions, response_format, logprobs, modalities and audio return 400
+        validation_error "Field '<name>' is not supported."; other unknown fields return
+        "Unknown field '<safe>' is not allowed.". Requests run tenant-scoped retrieval
+        (hybrid, top_k 5, no metadata/doc filters, no MMR) and grounded generation over the
+        tenant's documents; an empty knowledge base returns the existing fallback answer.
+
+        Non-stream response is application/json chat.completion with id "chatcmpl-<uuid>",
+        created epoch seconds, assistant message with finish_reason "stop", model resolved as
+        generated model when non-blank else requested model when non-blank else "ragv2", and
+        usage included only when ai-python returns non-null/non-empty usage (omitted otherwise).
+
+        Streaming (stream=true) returns text/event-stream with X-Accel-Buffering: no and
+        compact data: <json> lines (no event: names): an initial chat.completion.chunk with
+        delta {"role":"assistant"} and finish_reason null; one chunk per non-empty upstream
+        delta with delta {"content":"..."} and finish_reason null; a final chunk with delta {}
+        and finish_reason "stop" plus usage when available; then data: [DONE]. All chunks share
+        the same id, created and model; the streaming model is the requested model when
+        non-blank else "ragv2" (upstream model arrives only in the internal done event and is
+        not used for chunk models). On upstream error after streaming started the server emits
+        data: {"error":{"message":"Upstream generation failed.","type":"server_error","code":
+        "upstream_unavailable"}} followed by data: [DONE] (no finish chunk; details are logged
+        without secrets) and a client disconnect stops silently without error data, finish
+        chunk or [DONE]. Retrieval/validation errors before streaming return normal HTTP error
+        status with an application/json OpenAI error envelope. Streaming MDC request_id is
+        restored and cleaned up; async timeout is RAG_STREAM_TIMEOUT_MS (default 180000 ms).
+        All errors on this path (including filters/CORS) use the OpenAI error envelope.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+      responses:
+        "200":
+          description: "Chat completion. Content is application/json ChatCompletionResponse when stream is false/absent; with stream=true it is text/event-stream chat.completion.chunk data lines ending in data: [DONE] (or a mid-stream error event followed by [DONE])."
+          headers:
+            X-Accel-Buffering:
+              description: "no on streaming responses."
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletionResponse"
+            text/event-stream:
+              schema:
+                type: string
+                description: "SSE data: lines containing chat.completion.chunk JSON objects (role chunk, content chunks, final finish chunk with optional usage) and final data: [DONE]; mid-stream errors emit data: error JSON then data: [DONE]."
+        "400":
+          $ref: "#/components/responses/OpenAiBadRequest"
+        "401":
+          $ref: "#/components/responses/OpenAiUnauthorized"
+        "403":
+          $ref: "#/components/responses/OpenAiForbidden"
+        "405":
+          $ref: "#/components/responses/OpenAiMethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/OpenAiPayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/OpenAiUnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/OpenAiRateLimited"
+        "500":
+          $ref: "#/components/responses/OpenAiInternalServerError"
+        "502":
+          $ref: "#/components/responses/OpenAiBadGateway"
+        "503":
+          $ref: "#/components/responses/OpenAiServiceUnavailable"
+  /v1/models:
+    get:
+      tags: [OpenAI]
+      operationId: listModels
+      summary: List available models (OpenAI-compatible subset)
+      description: |
+        Permission: read (query/ingest/admin roles also include read). Returns OpenAI list
+        object {"object":"list","data":[...]} with entries {"id","object":"model",
+        "created":0,"owned_by":"hybrid-rag-engine-v2"}. Deterministic ordering: "ragv2" first,
+        then ai-python health embedding_model, then text_model when non-blank, distinct, not
+        "ragv2" and health is not unreachable. Best-effort discovery: when ai-python is
+        unreachable or health fails, still returns 200 with at least ragv2. Unknown subpaths
+        under /v1/models/... return 404 (OpenAI error envelope) after permission checks.
+        Errors on this path always use the OpenAI error envelope with Content-Type
+        application/json.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      responses:
+        "200":
+          description: Model list (always includes ragv2).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "401":
+          $ref: "#/components/responses/OpenAiUnauthorized"
+        "403":
+          $ref: "#/components/responses/OpenAiForbidden"
+        "405":
+          $ref: "#/components/responses/OpenAiMethodNotAllowed"
+        "429":
+          $ref: "#/components/responses/OpenAiRateLimited"
+        "500":
+          $ref: "#/components/responses/OpenAiInternalServerError"
+        "503":
+          $ref: "#/components/responses/OpenAiServiceUnavailable"
   /v1/documents:
     get:
       tags: [Documents]
@@ -591,6 +836,88 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    OpenAiBadRequest:
+      description: "400 validation_error (OpenAI envelope) - malformed JSON, unknown/unsupported field, invalid input/messages, field type/range errors or invalid query/embedding/chat parameters on OpenAI paths."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiUnauthorized:
+      description: "401 unauthorized (OpenAI envelope) - missing or invalid API key; generic message, never echoes the key."
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiForbidden:
+      description: "403 forbidden / forbidden_origin (OpenAI envelope) - API key lacks required permission, local-exposure Host/Origin guard failed, or CORS rejected origin/method/header."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiMethodNotAllowed:
+      description: "405 method_not_allowed (OpenAI envelope) - method not supported for this route; includes Allow header."
+      headers:
+        Allow:
+          description: Supported methods.
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiPayloadTooLarge:
+      description: "413 payload_too_large (OpenAI envelope) - request body exceeds RAG_MAX_JSON_BYTES (default 64 KiB)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiUnsupportedMediaType:
+      description: "415 unsupported_media_type (OpenAI envelope) - unsupported HTTP Content-Type."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiRateLimited:
+      description: "429 rate_limited (OpenAI envelope, type rate_limit_error) - in-memory token bucket exceeded; includes Retry-After."
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiInternalServerError:
+      description: "500 internal_error (OpenAI envelope, type server_error) - unexpected error; sanitized detail only."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiBadGateway:
+      description: "502 upstream_unavailable (OpenAI envelope, type server_error) - ai-python/engine-rust failure; provider details are never exposed."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiServiceUnavailable:
+      description: "503 service_unavailable (OpenAI envelope, type server_error) - upstream temporarily unavailable/rate limited; includes Retry-After."
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
   schemas:
     IngestJsonRequest:
       type: object
@@ -724,7 +1051,7 @@ components:
           type: string
     QueryRequest:
       type: object
-      description: Query body. Unknown fields (including url and callback_url) are rejected with 400. Request body max 64 KiB.
+      description: Query body. Unknown fields (including url and callback_url) are rejected with 400. Request body max 64 KiB. Optional JSON null fields are treated as absent/defaults (stream false included).
       additionalProperties: false
       required:
         - question
@@ -780,6 +1107,10 @@ components:
           maximum: 1
           default: 0.7
           description: "Optional MMR lambda tradeoff in [0,1] (default 0.7 when rerank=mmr). Valid only with rerank=mmr (otherwise 400 rerank_lambda requires rerank=mmr). JSON null means absent. Lambda 1.0 is pure relevance; 0.0 maximizes diversity after the first hit."
+        stream:
+          type: boolean
+          default: false
+          description: "Optional SSE streaming selector (default false; JSON null/missing means false; non-boolean returns 400 validation_error \"Field 'stream' must be a boolean.\"). false returns the unchanged synchronous JSON QueryResponse; true returns text/event-stream with sources/delta/done events (and error on mid-stream upstream failure)."
     QueryResponse:
       type: object
       additionalProperties: false
@@ -903,3 +1234,363 @@ components:
           type: string
         instance:
           type: string
+    EmbeddingRequest:
+      type: object
+      description: "OpenAI-compatible embeddings request subset. Unknown fields and JSON null for optional fields: null is absent; unknown fields return 400 validation_error. Body max 64 KiB."
+      additionalProperties: false
+      required:
+        - input
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: "Optional model alias accepted and ignored for compatibility; must be a non-blank string 1..128 chars when present."
+        input:
+          oneOf:
+            - type: string
+              minLength: 1
+            - type: array
+              minItems: 1
+              maxItems: 256
+              items:
+                type: string
+                minLength: 1
+          description: "Required non-empty/non-blank string or non-empty array (1..256) of non-empty/non-blank strings. Arrays exceeding 256 items return 400 \"Too many embedding inputs. Maximum is 256.\""
+        encoding_format:
+          type: string
+          enum: [float]
+          default: float
+          description: "Optional encoding format; only \"float\" is supported. Non-string returns 400 field type error; other strings return 400 \"encoding_format '<safe>' is not supported; use 'float'.\" where <safe> strips ISO control chars and truncates to 32 chars."
+        dimensions:
+          type: "null"
+          description: "Must be absent or JSON null; any non-null value returns 400 \"dimensions is not supported by this embedding model.\""
+        user:
+          type: string
+          maxLength: 256
+          description: "Optional caller identifier up to 256 chars; validated for type/length and ignored."
+    EmbeddingData:
+      type: object
+      additionalProperties: false
+      required:
+        - object
+        - index
+        - embedding
+      properties:
+        object:
+          type: string
+          enum: [embedding]
+        index:
+          type: integer
+          minimum: 0
+          description: Input order index (data preserves request input order).
+        embedding:
+          type: array
+          minItems: 1
+          items:
+            type: number
+    EmbeddingUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - prompt_tokens
+        - total_tokens
+      properties:
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        total_tokens:
+          type: integer
+          minimum: 0
+    EmbeddingResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - object
+        - data
+        - model
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/EmbeddingData"
+        model:
+          type: string
+          description: "ai-python resolved model when non-blank, else requested model when non-blank, else ragv2."
+        usage:
+          $ref: "#/components/schemas/EmbeddingUsage"
+          description: "Included only when ai-python reports non-null/non-empty usage; omitted otherwise (demo/missing/malformed usage)."
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      description: "Chat message object with exactly role and content. Systems/assistant/user roles only; tool/multimodal/content-array messages are rejected with 400 validation_error."
+      required:
+        - role
+        - content
+      properties:
+        role:
+          type: string
+          enum: [system, user, assistant]
+        content:
+          type: string
+          maxLength: 32000
+          description: "Message text up to 32000 characters. At least one user message must be non-blank; the last user message is the RAG question (must satisfy RAG_MAX_QUERY_CHARS, default 4000)."
+    ChatCompletionRequest:
+      type: object
+      additionalProperties: false
+      description: "OpenAI-compatible chat completions request subset. History is ignored except the last user message; RAG retrieval/generation uses fixed settings. Explicit unsupported fields tools/functions/response_format/logprobs/modalities/audio return 400 \"Field '<name>' is not supported.\"; other unknown fields return \"Unknown field '<safe>' is not allowed.\"; JSON null for optional fields is absent. Accepted sampling params are validated for type/bounds but do not alter generation. Body max 64 KiB."
+      required:
+        - messages
+      properties:
+        model:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: "Optional model string 1..128 chars. Used as a compatibility alias/response fallback; non-stream model prefers the generated model, streaming chunks use requested model else ragv2."
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+          description: "1..32 message objects; at least one non-blank user message; the last user content is the question (max RAG_MAX_QUERY_CHARS)."
+        stream:
+          type: boolean
+          default: false
+          description: "Optional boolean (default false; null absent; non-boolean 400). true returns SSE chat.completion.chunk data lines and data: [DONE]."
+        stream_options:
+          type: object
+          description: "Optional JSON object accepted and ignored; non-object returns 400 validation_error."
+        temperature:
+          type: number
+          description: "Optional finite JSON number; validated only (generation settings are fixed)."
+        top_p:
+          type: number
+          description: "Optional finite JSON number; validated only."
+        max_tokens:
+          type: integer
+          minimum: 1
+          description: "Optional positive integer; validated only."
+        max_completion_tokens:
+          type: integer
+          minimum: 1
+          description: "Optional positive integer; validated only."
+        presence_penalty:
+          type: number
+          description: "Optional finite JSON number; validated only."
+        frequency_penalty:
+          type: number
+          description: "Optional finite JSON number; validated only."
+        seed:
+          type: integer
+          format: int64
+          minimum: -9223372036854775808
+          maximum: 9223372036854775807
+          description: "Optional integral JSON number fitting signed 64-bit (negative allowed); non-integral/boolean/string/out-of-range rejected."
+        stop:
+          oneOf:
+            - type: string
+              maxLength: 256
+            - type: array
+              minItems: 1
+              maxItems: 4
+              items:
+                type: string
+                maxLength: 256
+          description: "Optional string up to 256 chars or non-empty array of 1..4 strings each up to 256 chars; validated only."
+        user:
+          type: string
+          maxLength: 256
+          description: "Optional caller identifier up to 256 chars; validated only."
+        n:
+          type: integer
+          enum: [1]
+          default: 1
+          description: "Optional; must be integer 1 when present (otherwise 400 \"Field 'n' must be 1.\")."
+    ChatChoice:
+      type: object
+      additionalProperties: false
+      required:
+        - index
+        - message
+        - finish_reason
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        message:
+          $ref: "#/components/schemas/ChatMessage"
+        finish_reason:
+          type: string
+          enum: [stop]
+    ChatCompletionUsage:
+      type: object
+      additionalProperties: false
+      required:
+        - prompt_tokens
+        - completion_tokens
+        - total_tokens
+      properties:
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        total_tokens:
+          type: integer
+          minimum: 0
+    ChatCompletionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: "chatcmpl-<uuid>"
+        object:
+          type: string
+          enum: [chat.completion]
+        created:
+          type: integer
+          description: Unix epoch seconds.
+        model:
+          type: string
+          description: "Generated model when non-blank, else requested model when non-blank, else ragv2."
+        choices:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            $ref: "#/components/schemas/ChatChoice"
+        usage:
+          $ref: "#/components/schemas/ChatCompletionUsage"
+          description: "Included only when ai-python reports non-null/non-empty usage; omitted otherwise."
+    ChatDelta:
+      type: object
+      additionalProperties: false
+      description: "Streaming delta; null role/content fields are omitted (role-only initial chunk, content-only delta chunks, or {} final chunk)."
+      properties:
+        role:
+          type: string
+          enum: [assistant]
+        content:
+          type: string
+    ChatChunkChoice:
+      type: object
+      additionalProperties: false
+      required:
+        - index
+        - delta
+        - finish_reason
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        delta:
+          $ref: "#/components/schemas/ChatDelta"
+        finish_reason:
+          type: ["string", "null"]
+          enum: [stop, null]
+          description: "null on role/content chunks; \"stop\" on the final chunk."
+    ChatCompletionChunk:
+      type: object
+      additionalProperties: false
+      description: "Streaming chat.completion.chunk. All chunks share the same id/created/model; streaming model is the requested model when non-blank else ragv2 (upstream model is not used for chunk models)."
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: "chatcmpl-<uuid>"
+        object:
+          type: string
+          enum: [chat.completion.chunk]
+        created:
+          type: integer
+          description: Unix epoch seconds.
+        model:
+          type: string
+          description: "Requested model when non-blank, else ragv2."
+        choices:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items:
+            $ref: "#/components/schemas/ChatChunkChoice"
+        usage:
+          $ref: "#/components/schemas/ChatCompletionUsage"
+          description: "Included on the final finish chunk only when ai-python reported usage; omitted otherwise."
+    ModelEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - object
+        - created
+        - owned_by
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          enum: [model]
+        created:
+          type: integer
+          description: Always 0 for gateway model entries.
+        owned_by:
+          type: string
+          enum: [hybrid-rag-engine-v2]
+    ModelList:
+      type: object
+      additionalProperties: false
+      required:
+        - object
+        - data
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModelEntry"
+          description: "Deterministic order: ragv2 first, then ai-python health embedding_model, then text_model when non-blank/distinct/not ragv2; ai-python unreachable still yields at least ragv2."
+    OpenAiError:
+      type: object
+      additionalProperties: false
+      description: "OpenAI-style error envelope returned with Content-Type application/json and no HTTP Problem Details fields for all error statuses on /v1/embeddings, /v1/chat/completions and /v1/models (including filter errors and CORS rejections). Types: rate_limit_error (429), server_error (5xx), invalid_request_error otherwise. Response headers (X-Request-Id, security headers, CORS when configured) are preserved."
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required:
+            - message
+            - type
+            - param
+            - code
+          properties:
+            message:
+              type: string
+            type:
+              type: string
+              enum: [invalid_request_error, rate_limit_error, server_error]
+            param:
+              type: "null"
+              description: Always null.
+            code:
+              type: string
