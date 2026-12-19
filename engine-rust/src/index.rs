@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::models::{default_tenant, IndexChunkInput, IndexRequest, SearchHit, SearchMode, SearchRequest};
+use crate::models::{
+    default_tenant, IndexChunkInput, IndexRequest, SearchHit, SearchMode, SearchRequest,
+};
 
 const BM25_K1: f64 = 1.5;
 const BM25_B: f64 = 0.75;
@@ -70,7 +72,9 @@ pub fn is_valid_tenant_id(tenant_id: &str) -> bool {
         _ => return false,
     }
     tenant_id.len() <= 32
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-')
+        && chars.all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-'
+        })
 }
 
 fn validate_tenant_id(tenant_id: &str) -> Result<(), IndexError> {
@@ -266,7 +270,9 @@ impl HybridIndex {
             .enumerate()
             .filter(|(_, c)| {
                 c.tenant_id == tenant_id
-                    && filter.as_ref().is_none_or(|set| set.contains(c.doc_id.as_str()))
+                    && filter
+                        .as_ref()
+                        .is_none_or(|set| set.contains(c.doc_id.as_str()))
             })
             .map(|(i, _)| i)
             .collect();
@@ -343,9 +349,8 @@ impl HybridIndex {
                     vec_rank[cand_pos] = pos + 1;
                 }
 
-                let mut bm25_order: Vec<usize> = (0..n)
-                    .filter(|&pos| bm25_scores[pos] > 0.0)
-                    .collect();
+                let mut bm25_order: Vec<usize> =
+                    (0..n).filter(|&pos| bm25_scores[pos] > 0.0).collect();
                 bm25_order.sort_by(|&a, &b| bm25_scores[b].total_cmp(&bm25_scores[a]));
                 let mut bm25_rank = vec![0usize; n];
                 for (pos, &cand_pos) in bm25_order.iter().enumerate() {
@@ -361,12 +366,7 @@ impl HybridIndex {
                         if bm25_rank[pos] != 0 {
                             rrf += 1.0 / (RRF_K + bm25_rank[pos] as f64);
                         }
-                        (
-                            pos,
-                            rrf,
-                            vector_scores[pos],
-                            bm25_scores[pos],
-                        )
+                        (pos, rrf, vector_scores[pos], bm25_scores[pos])
                     })
                     .collect()
             }
@@ -396,7 +396,10 @@ impl HybridIndex {
     fn rebuild_bm25_stats(&mut self) {
         self.tenant_stats.clear();
         for chunk in &self.chunks {
-            let stats = self.tenant_stats.entry(chunk.tenant_id.clone()).or_default();
+            let stats = self
+                .tenant_stats
+                .entry(chunk.tenant_id.clone())
+                .or_default();
             stats.chunk_count += 1;
             stats.avg_doc_len += chunk.token_len as f64;
             for term in chunk.term_freqs.keys() {
@@ -435,9 +438,8 @@ impl HybridIndex {
             chunks: chunks.into_iter().collect(),
         };
         let tmp_path = temp_path_for(path);
-        let file = fs::File::create(&tmp_path).map_err(|e| {
-            IndexError::Persistence(format!("Failed writing temp snapshot: {e}"))
-        })?;
+        let file = fs::File::create(&tmp_path)
+            .map_err(|e| IndexError::Persistence(format!("Failed writing temp snapshot: {e}")))?;
         let mut writer = std::io::BufWriter::new(file);
         if let Err(e) = serde_json::to_writer(&mut writer, &snapshot) {
             let _ = fs::remove_file(&tmp_path);
@@ -559,7 +561,10 @@ fn build_stored_chunk(
 }
 
 fn l2_norm(v: &[f32]) -> f64 {
-    v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt()
+    v.iter()
+        .map(|&x| (x as f64) * (x as f64))
+        .sum::<f64>()
+        .sqrt()
 }
 
 fn cosine_similarity(a: &[f32], a_norm: f64, b: &[f32], b_norm: f64) -> f64 {
@@ -699,8 +704,18 @@ mod tests {
             filename: "rust.md".into(),
             dim: 2,
             chunks: vec![
-                sample_chunk("c1", 0, "Rust builds fast vector search with BM25", vec![1.0, 0.0]),
-                sample_chunk("c2", 1, "Java orchestrates REST APIs and metadata", vec![0.0, 1.0]),
+                sample_chunk(
+                    "c1",
+                    0,
+                    "Rust builds fast vector search with BM25",
+                    vec![1.0, 0.0],
+                ),
+                sample_chunk(
+                    "c2",
+                    1,
+                    "Java orchestrates REST APIs and metadata",
+                    vec![0.0, 1.0],
+                ),
             ],
             ..Default::default()
         })
@@ -792,7 +807,12 @@ mod tests {
                 doc_id: "d1".into(),
                 filename: "persisted.md".into(),
                 dim: 2,
-                chunks: vec![sample_chunk("c1", 0, "Persistence to disk in Rust", vec![0.6, 0.8])],
+                chunks: vec![sample_chunk(
+                    "c1",
+                    0,
+                    "Persistence to disk in Rust",
+                    vec![0.6, 0.8],
+                )],
                 ..Default::default()
             })
             .unwrap();
@@ -834,7 +854,12 @@ mod tests {
             doc_id: "d1".into(),
             filename: "fail.md".into(),
             dim: 2,
-            chunks: vec![sample_chunk("c1", 0, "Should not remain in memory", vec![1.0, 0.0])],
+            chunks: vec![sample_chunk(
+                "c1",
+                0,
+                "Should not remain in memory",
+                vec![1.0, 0.0],
+            )],
             ..Default::default()
         });
         assert!(matches!(res, Err(IndexError::Persistence(_))));
@@ -850,7 +875,12 @@ mod tests {
             doc_id: "dup".into(),
             filename: "default.md".into(),
             dim: 2,
-            chunks: vec![sample_chunk("dc", 0, "default tenant apples", vec![1.0, 0.0])],
+            chunks: vec![sample_chunk(
+                "dc",
+                0,
+                "default tenant apples",
+                vec![1.0, 0.0],
+            )],
             ..Default::default()
         })
         .unwrap();
@@ -1083,7 +1113,10 @@ mod tests {
         });
         assert_eq!(
             err,
-            Err(IndexError::DimensionMismatch { expected: 2, got: 3 })
+            Err(IndexError::DimensionMismatch {
+                expected: 2,
+                got: 3
+            })
         );
     }
 }

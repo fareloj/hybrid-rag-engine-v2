@@ -12,16 +12,33 @@ fn chunk(id: &str, idx: usize, text: &str, vector: Vec<f32>) -> IndexChunkInput 
 
 fn build_index() -> HybridIndex {
     let mut idx = HybridIndex::new(None).unwrap();
-    idx.upsert_document(IndexRequest { doc_id: "d1".into(), filename: "a.md".into(), dim: 3, chunks: vec![
+    idx.upsert_document(IndexRequest {
+        doc_id: "d1".into(),
+        filename: "a.md".into(),
+        dim: 3,
+        chunks: vec![
             chunk("a1", 0, "rust vector search engine", vec![1.0, 0.0, 0.0]),
             chunk("a2", 1, "java gateway http service", vec![0.0, 1.0, 0.0]),
-        ], ..Default::default() })
+        ],
+        ..Default::default()
+    })
     .unwrap();
-    idx.upsert_document(IndexRequest { doc_id: "d2".into(), filename: "b.md".into(), dim: 3, chunks: vec![
+    idx.upsert_document(IndexRequest {
+        doc_id: "d2".into(),
+        filename: "b.md".into(),
+        dim: 3,
+        chunks: vec![
             chunk("b1", 0, "hybrid bm25 search ranking", vec![0.8, 0.2, 0.0]),
-            chunk("b2", 1, "vector search and rust tokens", vec![0.6, 0.0, 0.8]),
+            chunk(
+                "b2",
+                1,
+                "vector search and rust tokens",
+                vec![0.6, 0.0, 0.8],
+            ),
             chunk("b3", 2, "unrelated cooking recipe", vec![0.0, 0.0, 1.0]),
-        ], ..Default::default() })
+        ],
+        ..Default::default()
+    })
     .unwrap();
     idx
 }
@@ -30,10 +47,24 @@ fn build_index() -> HybridIndex {
 fn bm25_scores_ignore_duplicate_query_terms_and_match_formula() {
     let idx = build_index();
     let single = idx
-        .search(&SearchRequest { query_text: ("rust search").to_string(), query_vector: None, top_k: Some(10), mode: SearchMode::Bm25, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust search").to_string(),
+            query_vector: None,
+            top_k: Some(10),
+            mode: SearchMode::Bm25,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     let repeated = idx
-        .search(&SearchRequest { query_text: ("rust rust search SEARCH search").to_string(), query_vector: None, top_k: Some(10), mode: SearchMode::Bm25, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust rust search SEARCH search").to_string(),
+            query_vector: None,
+            top_k: Some(10),
+            mode: SearchMode::Bm25,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     assert_eq!(single.len(), repeated.len());
     for (a, b) in single.iter().zip(repeated.iter()) {
@@ -83,7 +114,10 @@ fn bm25_scores_ignore_duplicate_query_terms_and_match_formula() {
     got.sort_by(|a, b| b.1.total_cmp(&a.1));
     assert_eq!(got.len(), expected.len());
     for ((gid, gscore), (eid, escore)) in got.iter().zip(expected.iter()) {
-        assert!((gscore - escore).abs() < 1e-12, "score mismatch for {gid} vs {eid}");
+        assert!(
+            (gscore - escore).abs() < 1e-12,
+            "score mismatch for {gid} vs {eid}"
+        );
     }
     for pair in got.windows(2) {
         assert!(pair[0].1 >= pair[1].1);
@@ -99,13 +133,34 @@ fn hybrid_rrf_matches_vector_and_bm25_rank_positions() {
     let idx = build_index();
     let qv = [0.7f32, 0.3, 0.5];
     let vec_hits = idx
-        .search(&SearchRequest { query_text: ("").to_string(), query_vector: Some(&qv).map(|v| v.to_vec()), top_k: Some(50), mode: SearchMode::Vector, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("").to_string(),
+            query_vector: Some(&qv).map(|v| v.to_vec()),
+            top_k: Some(50),
+            mode: SearchMode::Vector,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     let bm25_hits = idx
-        .search(&SearchRequest { query_text: ("rust search vector").to_string(), query_vector: None, top_k: Some(50), mode: SearchMode::Bm25, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust search vector").to_string(),
+            query_vector: None,
+            top_k: Some(50),
+            mode: SearchMode::Bm25,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     let hybrid_hits = idx
-        .search(&SearchRequest { query_text: ("rust search vector").to_string(), query_vector: Some(&qv).map(|v| v.to_vec()), top_k: Some(50), mode: SearchMode::Hybrid, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust search vector").to_string(),
+            query_vector: Some(&qv).map(|v| v.to_vec()),
+            top_k: Some(50),
+            mode: SearchMode::Hybrid,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     assert_eq!(hybrid_hits.len(), 5);
 
@@ -124,7 +179,11 @@ fn hybrid_rrf_matches_vector_and_bm25_rank_positions() {
     }
     for hit in &hybrid_hits {
         let exp = expected_score.get(&hit.chunk_id).copied().unwrap();
-        assert!((hit.score - exp).abs() < 1e-12, "rrf mismatch for {}", hit.chunk_id);
+        assert!(
+            (hit.score - exp).abs() < 1e-12,
+            "rrf mismatch for {}",
+            hit.chunk_id
+        );
         assert!((hit.vector_score - *expected_vs.get(&hit.chunk_id).unwrap()).abs() < 1e-12);
         let exp_bs = expected_bs.get(&hit.chunk_id).copied().unwrap_or(0.0);
         assert!((hit.bm25_score - exp_bs).abs() < 1e-12);
@@ -139,20 +198,41 @@ fn filtered_search_respects_doc_subset_and_empty_filter() {
     let idx = build_index();
     let only_d2 = vec!["d2".to_string()];
     let hits = idx
-        .search(&SearchRequest { query_text: ("rust search").to_string(), query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()), top_k: Some(10), mode: SearchMode::Hybrid, doc_ids: Some(&only_d2).map(|v| v.to_vec()), ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust search").to_string(),
+            query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()),
+            top_k: Some(10),
+            mode: SearchMode::Hybrid,
+            doc_ids: Some(&only_d2).map(|v| v.to_vec()),
+            ..Default::default()
+        })
         .unwrap();
     assert!(!hits.is_empty());
     assert!(hits.iter().all(|h| h.doc_id == "d2"));
 
     let only_missing = vec!["missing".to_string()];
     assert!(idx
-        .search(&SearchRequest { query_text: ("rust").to_string(), query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()), top_k: Some(10), mode: SearchMode::Hybrid, doc_ids: Some(&only_missing).map(|v| v.to_vec()), ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust").to_string(),
+            query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()),
+            top_k: Some(10),
+            mode: SearchMode::Hybrid,
+            doc_ids: Some(&only_missing).map(|v| v.to_vec()),
+            ..Default::default()
+        })
         .unwrap()
         .is_empty());
 
     let empty_filter: Vec<String> = Vec::new();
     assert!(idx
-        .search(&SearchRequest { query_text: ("rust").to_string(), query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()), top_k: Some(10), mode: SearchMode::Hybrid, doc_ids: Some(&empty_filter).map(|v| v.to_vec()), ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("rust").to_string(),
+            query_vector: Some(&[1.0, 0.0, 0.0]).map(|v| v.to_vec()),
+            top_k: Some(10),
+            mode: SearchMode::Hybrid,
+            doc_ids: Some(&empty_filter).map(|v| v.to_vec()),
+            ..Default::default()
+        })
         .unwrap()
         .is_empty());
 }
@@ -160,35 +240,79 @@ fn filtered_search_respects_doc_subset_and_empty_filter() {
 #[test]
 fn vector_ties_keep_candidate_order_and_errors_are_preserved() {
     let mut idx = HybridIndex::new(None).unwrap();
-    idx.upsert_document(IndexRequest { doc_id: "d".into(), filename: "t.md".into(), dim: 2, chunks: vec![
+    idx.upsert_document(IndexRequest {
+        doc_id: "d".into(),
+        filename: "t.md".into(),
+        dim: 2,
+        chunks: vec![
             chunk("c1", 0, "one", vec![1.0, 0.0]),
             chunk("c2", 1, "two", vec![1.0, 0.0]),
             chunk("c3", 2, "three", vec![1.0, 0.0]),
-        ], ..Default::default() })
+        ],
+        ..Default::default()
+    })
     .unwrap();
     let hits = idx
-        .search(&SearchRequest { query_text: ("").to_string(), query_vector: Some(&[1.0, 0.0]).map(|v| v.to_vec()), top_k: Some(2), mode: SearchMode::Vector, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("").to_string(),
+            query_vector: Some(&[1.0, 0.0]).map(|v| v.to_vec()),
+            top_k: Some(2),
+            mode: SearchMode::Vector,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap();
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].chunk_id, "c1");
     assert_eq!(hits[1].chunk_id, "c2");
 
     assert!(matches!(
-        idx.search(&SearchRequest { query_text: ("x").to_string(), query_vector: None, top_k: Some(5), mode: SearchMode::Hybrid, doc_ids: None, ..Default::default() }),
+        idx.search(&SearchRequest {
+            query_text: ("x").to_string(),
+            query_vector: None,
+            top_k: Some(5),
+            mode: SearchMode::Hybrid,
+            doc_ids: None,
+            ..Default::default()
+        }),
         Err(IndexError::BadRequest(_))
     ));
     assert!(matches!(
-        idx.search(&SearchRequest { query_text: ("x").to_string(), query_vector: Some(&[1.0]).map(|v| v.to_vec()), top_k: Some(5), mode: SearchMode::Vector, doc_ids: None, ..Default::default() }),
-        Err(IndexError::DimensionMismatch { expected: 2, got: 1 })
+        idx.search(&SearchRequest {
+            query_text: ("x").to_string(),
+            query_vector: Some(&[1.0]).map(|v| v.to_vec()),
+            top_k: Some(5),
+            mode: SearchMode::Vector,
+            doc_ids: None,
+            ..Default::default()
+        }),
+        Err(IndexError::DimensionMismatch {
+            expected: 2,
+            got: 1
+        })
     ));
     assert!(matches!(
-        idx.search(&SearchRequest { query_text: ("x").to_string(), query_vector: Some(&[f32::NAN, 0.0]).map(|v| v.to_vec()), top_k: Some(5), mode: SearchMode::Hybrid, doc_ids: None, ..Default::default() }),
+        idx.search(&SearchRequest {
+            query_text: ("x").to_string(),
+            query_vector: Some(&[f32::NAN, 0.0]).map(|v| v.to_vec()),
+            top_k: Some(5),
+            mode: SearchMode::Hybrid,
+            doc_ids: None,
+            ..Default::default()
+        }),
         Err(IndexError::BadRequest(_))
     ));
 
     let empty = HybridIndex::new(None).unwrap();
     assert!(empty
-        .search(&SearchRequest { query_text: ("x").to_string(), query_vector: Some(&[f32::NAN]).map(|v| v.to_vec()), top_k: Some(5), mode: SearchMode::Hybrid, doc_ids: None, ..Default::default() })
+        .search(&SearchRequest {
+            query_text: ("x").to_string(),
+            query_vector: Some(&[f32::NAN]).map(|v| v.to_vec()),
+            top_k: Some(5),
+            mode: SearchMode::Hybrid,
+            doc_ids: None,
+            ..Default::default()
+        })
         .unwrap()
         .is_empty());
 }

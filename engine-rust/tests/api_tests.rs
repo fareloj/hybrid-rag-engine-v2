@@ -16,9 +16,7 @@ async fn send_json(
     let mut builder = Request::builder().method(method).uri(uri);
     let req = if let Some(json_body) = body {
         builder = builder.header("content-type", "application/json");
-        builder
-            .body(Body::from(json_body.to_string()))
-            .unwrap()
+        builder.body(Body::from(json_body.to_string())).unwrap()
     } else {
         builder.body(Body::empty()).unwrap()
     };
@@ -129,4 +127,132 @@ async fn full_chunk_index_search_delete_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health_val["document_count"], 1);
     assert_eq!(health_val["chunk_count"], 1);
+}
+
+#[tokio::test]
+async fn tenant_routes_isolate_tenants_and_reject_invalid_tenant() {
+    let app = build_app(None).unwrap();
+
+    // Same doc_id indexed in the default tenant and tenant-a.
+    for (tenant, filename, text, vector) in [
+        (
+            None,
+            "default.md",
+            "default tenant apples",
+            json!([1.0, 0.0]),
+        ),
+        (
+            Some("tenant-a"),
+            "a.md",
+            "tenant a oranges",
+            json!([0.0, 1.0]),
+        ),
+    ] {
+        let mut body = json!({
+            "doc_id": "shared",
+            "filename": filename,
+            "dim": 2,
+            "chunks": [
+                {"chunk_id": "c0", "index": 0, "text": text, "vector": vector}
+            ]
+        });
+        if let Some(tenant) = tenant {
+            body["tenant_id"] = json!(tenant);
+        }
+        let (status, _) = send_json(&app, Method::POST, "/index", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "index tenant={tenant:?}");
+    }
+
+    // Search in tenant-a returns only tenant-a's chunk.
+    let (status, search_val) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({
+            "tenant_id": "tenant-a",
+            "query_text": "oranges",
+            "query_vector": [0.0, 1.0],
+            "top_k": 5,
+            "mode": "hybrid"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hits: SearchResponse = serde_json::from_value(search_val).unwrap();
+    assert_eq!(hits.results.len(), 1);
+    assert_eq!(hits.results[0].filename, "a.md");
+
+    // Search without tenant_id uses the default tenant.
+    let (status, search_val) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({
+            "query_text": "apples",
+            "query_vector": [1.0, 0.0],
+            "top_k": 5,
+            "mode": "hybrid"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hits: SearchResponse = serde_json::from_value(search_val).unwrap();
+    assert_eq!(hits.results.len(), 1);
+    assert_eq!(hits.results[0].filename, "default.md");
+
+    // Invalid tenant is rejected with 400 on index, search, and delete.
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/index",
+        Some(json!({
+            "tenant_id": "Bad Tenant",
+            "doc_id": "x",
+            "filename": "x.md",
+            "dim": 2,
+            "chunks": [{"chunk_id": "c0", "index": 0, "text": "x", "vector": [1.0, 0.0]}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["detail"], "Invalid tenant_id.");
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({
+            "tenant_id": "Bad Tenant",
+            "query_text": "x",
+            "mode": "bm25"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["detail"], "Invalid tenant_id.");
+
+    let (status, err) = send_json(
+        &app,
+        Method::DELETE,
+        "/documents/shared?tenant_id=Bad%20Tenant",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["detail"], "Invalid tenant_id.");
+
+    // Deleting tenant-a's copy leaves the default tenant untouched.
+    let (status, del_val) = send_json(
+        &app,
+        Method::DELETE,
+        "/documents/shared?tenant_id=tenant-a",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(del_val["removed_chunks"], 1);
+
+    let (status, health_val) = send_json(&app, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health_val["document_count"], 1);
 }
