@@ -226,12 +226,14 @@ class ProblemDetailsHandlingTest {
                 .andExpect(header().exists("Retry-After"))
                 .andExpect(jsonPath("$.code").value("service_unavailable"));
 
-        mockMvc.perform(get("/v1/test/upstream409"))
+        // Assert the exact safe detail instead of a whole-body substring check:
+        // a random UUID request_id can legitimately contain "384".
+        mockMvc.perform(get("/v1/test/upstream409").header("X-Request-Id", "req-upstream409"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("conflict"))
-                .andExpect(jsonPath("$.service").doesNotExist())
-                .andExpect(content().string(org.hamcrest.Matchers.not(
-                        org.hamcrest.Matchers.containsString("384"))));
+                .andExpect(jsonPath("$.detail").value("Embedding dimension mismatch."))
+                .andExpect(jsonPath("$.request_id").value("req-upstream409"))
+                .andExpect(jsonPath("$.service").doesNotExist());
     }
 
     @Test
