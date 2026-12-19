@@ -560,9 +560,23 @@ docker run --rm -v "$PWD/engine-rust:/app" -w /app rust:1.85-slim cargo test --l
 docker run --rm -v "${PWD}\engine-rust:/app" -w /app rust:1.85-slim cargo test --locked
 ```
 
+Benchmark the running stack (public `/v1` path, demo mode, standard library only):
+
+```bash
+# Harness tests
+python -m unittest discover -s scripts -p "test_benchmark.py" -v
+
+# Benchmark against a running gateway; see docs/BENCHMARKS.md for rate-limit overrides and environment details
+python scripts/benchmark.py --base-url http://localhost:8080 \
+  --docs 24 --requests 200 --concurrency 1,8,32 \
+  --json-out docs/benchmarks/v0.1.0-demo-local.json
+```
+
+The default gateway limits (60 queries/min, 10 ingests/min) will return `429` under benchmark load; use the benchmark-only overrides documented in [BENCHMARKS.md](BENCHMARKS.md).
+
 CI and release:
 
-- `.github/workflows/ci.yml` runs all three test suites, validates `compose.yaml`/`compose.dev.yaml` without `.env`, and executes a demo-mode Docker smoke test with the local-build overlay.
+- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml` without `.env`, and executes a demo-mode Docker smoke test with the local-build overlay.
 - `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags.
 
 Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.yaml` when building locally; `docker compose config` works without a `.env` file.

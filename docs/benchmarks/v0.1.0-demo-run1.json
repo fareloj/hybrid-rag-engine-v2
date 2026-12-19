@@ -1,0 +1,290 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "generated_at_utc": "2026-12-19T03:54:39Z",
+    "base_url": "http://127.0.0.1:8080",
+    "python_version": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "stack_mode": "demo",
+    "health_before": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    },
+    "params": {
+      "docs": 24,
+      "requests_per_scenario": 200,
+      "concurrency": [
+        1,
+        8,
+        32
+      ],
+      "modes": [
+        "bm25",
+        "vector",
+        "hybrid"
+      ],
+      "warmup_per_mode": 5,
+      "timeout_s": 30.0,
+      "top_k": 5
+    },
+    "health_after": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    }
+  },
+  "ingest": {
+    "kind": "ingest",
+    "documents": 24,
+    "success": 24,
+    "http_errors": 0,
+    "validation_errors": 0,
+    "chunks_ingested": 72,
+    "elapsed_s": 1.6235,
+    "docs_per_sec": 14.78,
+    "chunks_per_sec": 44.35,
+    "latency_ms": {
+      "count": 24,
+      "min_ms": 20.752,
+      "mean_ms": 67.636,
+      "p50_ms": 66.487,
+      "p95_ms": 123.338,
+      "p99_ms": 314.373,
+      "max_ms": 314.373
+    },
+    "error_samples": [],
+    "ingested_doc_ids": [
+      "bench-1797652479-9d5305e0-00",
+      "bench-1797652479-9d5305e0-01",
+      "bench-1797652479-9d5305e0-02",
+      "bench-1797652479-9d5305e0-03",
+      "bench-1797652479-9d5305e0-04",
+      "bench-1797652479-9d5305e0-05",
+      "bench-1797652479-9d5305e0-06",
+      "bench-1797652479-9d5305e0-07",
+      "bench-1797652479-9d5305e0-08",
+      "bench-1797652479-9d5305e0-09",
+      "bench-1797652479-9d5305e0-10",
+      "bench-1797652479-9d5305e0-11",
+      "bench-1797652479-9d5305e0-12",
+      "bench-1797652479-9d5305e0-13",
+      "bench-1797652479-9d5305e0-14",
+      "bench-1797652479-9d5305e0-15",
+      "bench-1797652479-9d5305e0-16",
+      "bench-1797652479-9d5305e0-17",
+      "bench-1797652479-9d5305e0-18",
+      "bench-1797652479-9d5305e0-19",
+      "bench-1797652479-9d5305e0-20",
+      "bench-1797652479-9d5305e0-21",
+      "bench-1797652479-9d5305e0-22",
+      "bench-1797652479-9d5305e0-23"
+    ]
+  },
+  "warmup_queries": 15,
+  "query": [
+    {
+      "kind": "query",
+      "mode": "bm25",
+      "concurrency": 1,
+      "workers": 1,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.9998,
+      "rps": 66.67,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 7.057,
+        "mean_ms": 14.95,
+        "p50_ms": 8.524,
+        "p95_ms": 57.55,
+        "p99_ms": 67.716,
+        "max_ms": 73.04
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "bm25",
+      "concurrency": 8,
+      "workers": 8,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.4149,
+      "rps": 82.82,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 7.727,
+        "mean_ms": 95.268,
+        "p50_ms": 98.575,
+        "p95_ms": 183.779,
+        "p99_ms": 196.944,
+        "max_ms": 197.924
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "bm25",
+      "concurrency": 32,
+      "workers": 32,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.2837,
+      "rps": 87.58,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 87.867,
+        "mean_ms": 327.239,
+        "p50_ms": 302.994,
+        "p95_ms": 506.55,
+        "p99_ms": 590.824,
+        "max_ms": 693.761
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "vector",
+      "concurrency": 1,
+      "workers": 1,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 4.1421,
+      "rps": 48.28,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 7.75,
+        "mean_ms": 20.701,
+        "p50_ms": 10.98,
+        "p95_ms": 64.353,
+        "p99_ms": 70.559,
+        "max_ms": 76.575
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "vector",
+      "concurrency": 8,
+      "workers": 8,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.3688,
+      "rps": 84.43,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 9.717,
+        "mean_ms": 93.43,
+        "p50_ms": 97.907,
+        "p95_ms": 107.053,
+        "p99_ms": 178.627,
+        "max_ms": 186.563
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "vector",
+      "concurrency": 32,
+      "workers": 32,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.7086,
+      "rps": 73.84,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 13.662,
+        "mean_ms": 414.441,
+        "p50_ms": 399.205,
+        "p95_ms": 711.377,
+        "p99_ms": 895.029,
+        "max_ms": 993.31
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 1,
+      "workers": 1,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.9143,
+      "rps": 68.63,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 7.321,
+        "mean_ms": 14.562,
+        "p50_ms": 9.615,
+        "p95_ms": 55.452,
+        "p99_ms": 57.404,
+        "max_ms": 72.436
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 8,
+      "workers": 8,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.5651,
+      "rps": 77.97,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 12.561,
+        "mean_ms": 98.918,
+        "p50_ms": 98.444,
+        "p95_ms": 172.961,
+        "p99_ms": 194.518,
+        "max_ms": 203.104
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 32,
+      "workers": 32,
+      "requests": 200,
+      "success": 200,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 2.5008,
+      "rps": 79.97,
+      "latency_ms": {
+        "count": 200,
+        "min_ms": 99.339,
+        "mean_ms": 367.713,
+        "p50_ms": 391.14,
+        "p95_ms": 593.495,
+        "p99_ms": 685.07,
+        "max_ms": 700.779
+      },
+      "error_samples": []
+    }
+  ],
+  "cleanup": {
+    "deleted": 24,
+    "failed": 0,
+    "error_samples": []
+  }
+}

@@ -104,7 +104,8 @@ Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. K
 ## Documentation and development
 
 - **[docs/USAGE.md](docs/USAGE.md)** — full guide: deployment, demo vs external AI, `/v1` and legacy `/api` references, auth/security, limits, backup/restore, tests, and troubleshooting.
-- **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`).
+- **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — reproducible `/v1` benchmark harness and v0.1.0 demo-mode results.
+- **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`), benchmark harness (`python -m unittest discover -s scripts -p "test_benchmark.py" -v`).
 - **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all three test suites, validates Compose without `.env`, and runs a demo-mode Docker smoke test. Tags `v*` trigger the GHCR release workflow.
 
 | Path | Role |
@@ -113,8 +114,8 @@ Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. K
 | `ai-python/` | Parsing, embeddings, grounded generation, offline demo mode |
 | `engine-rust/` | Unicode chunker, hybrid cosine + BM25 + RRF index, persistence |
 | `compose.yaml`, `compose.dev.yaml` | Release stack and local-build overlay |
-| `scripts/` | Smoke tests and load-test utility |
-| `docs/USAGE.md` | Detailed usage guide |
+| `scripts/` | Smoke tests, `/v1` benchmark harness, and test utilities |
+| `docs/` | Detailed usage guide and benchmark report |
 
 ## License
 
