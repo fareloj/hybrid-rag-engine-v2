@@ -182,30 +182,29 @@ jobs:
           compose=(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml)
           "${compose[@]}" ps
 
-          if ! gateway_port="$("${compose[@]}" port gateway-java 8080 2>/dev/null)"; then
-            echo "FAIL: unable to query gateway-java published port" >&2
+          gateway_id="$("${compose[@]}" ps -q gateway-java)"
+          if [ -z "$gateway_id" ]; then
+            echo "FAIL: gateway-java container not found" >&2
             exit 1
           fi
-          gateway_port="${gateway_port//$'\r'/}"
-          case "$gateway_port" in
-            ""|":0")
-              echo "FAIL: gateway-java publishes no host port" >&2
-              exit 1
-              ;;
-          esac
+          gateway_port="$(docker port "$gateway_id" 8080/tcp 2>/dev/null | tr -d '\r' || true)"
+          if [ -z "$gateway_port" ]; then
+            echo "FAIL: gateway-java publishes no host port" >&2
+            exit 1
+          fi
           echo "gateway-java published on $gateway_port"
 
           for entry in "ai-python:8001" "engine-rust:8002" "ollama:11434"; do
             service="${entry%%:*}"
             port="${entry##*:}"
-            if output="$("${compose[@]}" port "$service" "$port" 2>/dev/null)"; then
-              rc=0
-            else
-              rc=$?
+            container_id="$("${compose[@]}" ps -q "$service")"
+            if [ -z "$container_id" ]; then
+              echo "FAIL: $service container not found" >&2
+              exit 1
             fi
-            output="${output//$'\r'/}"
-            if [ "$rc" -eq 0 ] && [ -n "$output" ] && [ "$output" != ":0" ]; then
-              echo "FAIL: $service unexpectedly publishes host port: $output" >&2
+            mapped="$(docker port "$container_id" "${port}/tcp" 2>/dev/null | tr -d '\r' || true)"
+            if [ -n "$mapped" ]; then
+              echo "FAIL: $service unexpectedly publishes host port: $mapped" >&2
               exit 1
             fi
             echo "$service publishes no host port"
