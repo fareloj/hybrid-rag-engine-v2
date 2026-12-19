@@ -77,8 +77,9 @@ def _scrape(client: TestClient) -> str:
 
 def test_metrics_endpoint_content_type_and_names():
     client = TestClient(create_app(_settings()))
-    resp = client.get("/metrics")
+    resp = client.get("/metrics", headers={"X-Request-Id": "req-metrics-content"})
     assert resp.status_code == 200
+    assert resp.headers["x-request-id"] == "req-metrics-content"
     assert resp.headers["content-type"].startswith("text/plain")
     assert "rag_http_requests_total" in resp.text
     assert "rag_http_request_duration_seconds" in resp.text
@@ -98,8 +99,12 @@ def test_http_metrics_count_health_and_normalize_unknown_routes():
         _scrape(client), "rag_http_requests_total",
         method="GET", route="other", status="404")
 
-    assert client.get("/health").status_code == 200
-    assert client.get("/no-such-path").status_code == 404
+    health = client.get("/health", headers={"X-Request-Id": "req-health-metrics"})
+    assert health.status_code == 200
+    assert health.headers["x-request-id"] == "req-health-metrics"
+    missing = client.get("/no-such-path")
+    assert missing.status_code == 404
+    assert missing.headers["x-request-id"]
 
     after = _scrape(client)
     assert _metric_value(after, "rag_http_requests_total",

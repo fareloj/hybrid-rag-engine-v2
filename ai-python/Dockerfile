@@ -30,4 +30,4 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 EXPOSE 8001
 
 USER 10001:10001
-CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]

@@ -347,11 +347,17 @@ def test_generate_stream_endpoint_demo_joins_non_stream_and_sets_headers():
     assert non_stream.status_code == 200
     answer = non_stream.json()["answer"]
 
-    with client.stream("POST", "/generate/stream", json=body) as resp:
+    with client.stream(
+        "POST",
+        "/generate/stream",
+        json=body,
+        headers={"X-Request-Id": "req-stream-endpoint"},
+    ) as resp:
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
         assert resp.headers["cache-control"] == "no-cache"
         assert resp.headers["x-accel-buffering"] == "no"
+        assert resp.headers["x-request-id"] == "req-stream-endpoint"
         raw_lines = list(resp.iter_lines())
 
     events = _parse_sse_lines(raw_lines)

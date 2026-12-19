@@ -116,6 +116,7 @@ jobs:
               "8001",
               "--workers",
               "4",
+              "--no-access-log",
           ]
           assert command == expected, command
           print("benchmark ai-python command:", " ".join(command))

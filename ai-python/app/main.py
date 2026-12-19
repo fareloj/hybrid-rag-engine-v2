@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings, load_settings
+from app.logging_config import RequestContextMiddleware, configure_logging
 from app.metrics import MetricsMiddleware, observe_stream_request, render_metrics
 from app.llm_client import (
     ChunkInput,
@@ -58,6 +59,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    configure_logging()
     cfg = settings or load_settings()
     client = LlmClient(cfg)
 
@@ -68,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Hybrid RAG Engine v2 — Python AI Service", version="0.2.0", lifespan=lifespan)
     app.add_middleware(MetricsMiddleware)
+    app.add_middleware(RequestContextMiddleware)
 
     @app.get("/metrics")
     async def metrics_endpoint() -> Response:
