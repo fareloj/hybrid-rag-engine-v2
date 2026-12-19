@@ -135,26 +135,31 @@ public class AiPythonClient {
     }
 
     public void streamGenerate(String question, List<Dtos.GenerateChunk> chunks, StreamHandler handler) {
-        withRequestId(restClient.post()
-                .uri("/generate/stream")
-                .contentType(MediaType.APPLICATION_JSON)
-                .accept(MediaType.TEXT_EVENT_STREAM))
-                .body(new Dtos.GenerateRequest(question, chunks))
-                .exchange((request, response) -> {
-                    if (response.getStatusCode().is2xxSuccessful()) {
-                        parseEventStream(response.getBody(), handler);
-                        return null;
-                    }
-                    int status = response.getStatusCode().value();
-                    String raw;
-                    try (InputStream body = response.getBody()) {
-                        raw = readBoundedUtf8(body, MAX_STREAM_ERROR_BODY_BYTES);
-                    } catch (IOException ex) {
-                        throw new UpstreamServiceException(
-                                502, SERVICE, "Streaming generation service is unavailable.");
-                    }
-                    throw translateStatus(status, raw, response.getStatusText());
-                });
+        try {
+            withRequestId(restClient.post()
+                    .uri("/generate/stream")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.TEXT_EVENT_STREAM))
+                    .body(new Dtos.GenerateRequest(question, chunks))
+                    .exchange((request, response) -> {
+                        if (response.getStatusCode().is2xxSuccessful()) {
+                            parseEventStream(response.getBody(), handler);
+                            return null;
+                        }
+                        int status = response.getStatusCode().value();
+                        String raw;
+                        try (InputStream body = response.getBody()) {
+                            raw = readBoundedUtf8(body, MAX_STREAM_ERROR_BODY_BYTES);
+                        } catch (IOException ex) {
+                            throw new UpstreamServiceException(
+                                    502, SERVICE, "Streaming generation service is unavailable.");
+                        }
+                        throw translateStatus(status, raw, response.getStatusText());
+                    });
+        } catch (RestClientException ex) {
+            throw new UpstreamServiceException(
+                    502, SERVICE, "Streaming generation service is unavailable.");
+        }
     }
 
     private static RestClient.RequestBodySpec withRequestId(RestClient.RequestBodySpec spec) {
@@ -249,6 +254,10 @@ public class AiPythonClient {
                 }
             }
         } catch (IOException ex) {
+            if (doneSeen) {
+                // The done callback already completed; a close failure must not turn success into 502.
+                return;
+            }
             throw new UpstreamServiceException(502, SERVICE, "Streaming generation service is unavailable.");
         }
         if (!doneSeen) {

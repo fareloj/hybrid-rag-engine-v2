@@ -269,6 +269,116 @@ class AiPythonClientStreamTest {
     }
 
     @Test
+    void connectRefusedIsTranslatedToSanitized502UpstreamError() throws Exception {
+        MockWebServer dead = new MockWebServer();
+        dead.start();
+        String baseUrl = dead.url("/").toString();
+        dead.shutdown();
+        AiPythonClient deadClient =
+                new AiPythonClient(RestClient.builder().baseUrl(baseUrl).build());
+        RecordingHandler handler = new RecordingHandler();
+
+        assertThatThrownBy(() -> deadClient.streamGenerate("q", chunks(), handler))
+                .isInstanceOf(UpstreamServiceException.class)
+                .satisfies(ex -> {
+                    UpstreamServiceException upstream = (UpstreamServiceException) ex;
+                    assertThat(upstream.getStatusCode()).isEqualTo(502);
+                    assertThat(upstream.getDetail())
+                            .isEqualTo("Streaming generation service is unavailable.");
+                    assertThat(upstream.getMessage())
+                            .doesNotContain("http://")
+                            .doesNotContain("127.0.0.1")
+                            .doesNotContain("Connection refused");
+                });
+        assertThat(handler.doneModels).isEmpty();
+    }
+
+    @Test
+    void closeFailureAfterDoneStillCompletesSuccessfully() {
+        byte[] sse = ("data: {\"type\":\"delta\",\"text\":\"A\"}\n\n"
+                + "data: {\"type\":\"done\",\"model\":\"m\",\"usage\":null}\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        org.springframework.http.client.ClientHttpRequestFactory factory = (uri, httpMethod) ->
+                new org.springframework.http.client.ClientHttpRequest() {
+                    private final org.springframework.http.HttpHeaders headers =
+                            new org.springframework.http.HttpHeaders();
+                    private final java.io.ByteArrayOutputStream body =
+                            new java.io.ByteArrayOutputStream();
+
+                    @Override
+                    public org.springframework.http.HttpMethod getMethod() {
+                        return httpMethod;
+                    }
+
+                    @Override
+                    public java.net.URI getURI() {
+                        return uri;
+                    }
+
+                    @Override
+                    public java.util.Map<String, Object> getAttributes() {
+                        return new LinkedHashMap<>();
+                    }
+
+                    @Override
+                    public org.springframework.http.HttpHeaders getHeaders() {
+                        return headers;
+                    }
+
+                    @Override
+                    public java.io.OutputStream getBody() {
+                        return body;
+                    }
+
+                    @Override
+                    public org.springframework.http.client.ClientHttpResponse execute() {
+                        return new org.springframework.http.client.ClientHttpResponse() {
+                            @Override
+                            public org.springframework.http.HttpStatusCode getStatusCode() {
+                                return org.springframework.http.HttpStatus.OK;
+                            }
+
+                            @Override
+                            public String getStatusText() {
+                                return "OK";
+                            }
+
+                            @Override
+                            public org.springframework.http.HttpHeaders getHeaders() {
+                                org.springframework.http.HttpHeaders responseHeaders =
+                                        new org.springframework.http.HttpHeaders();
+                                responseHeaders.setContentType(
+                                        org.springframework.http.MediaType.TEXT_EVENT_STREAM);
+                                return responseHeaders;
+                            }
+
+                            @Override
+                            public java.io.InputStream getBody() {
+                                return new java.io.ByteArrayInputStream(sse) {
+                                    @Override
+                                    public void close() throws java.io.IOException {
+                                        throw new java.io.IOException("close failed");
+                                    }
+                                };
+                            }
+
+                            @Override
+                            public void close() {
+                            }
+                        };
+                    }
+                };
+        AiPythonClient closingClient = new AiPythonClient(
+                RestClient.builder().requestFactory(factory).build());
+        RecordingHandler handler = new RecordingHandler();
+        closingClient.streamGenerate("q", chunks(), handler);
+
+        assertThat(handler.deltas).containsExactly("A");
+        assertThat(handler.doneModels).containsExactly("m");
+        assertThat(handler.doneUsages).containsExactly((Map<String, Object>) null);
+    }
+
+    @Test
     void handlerDisconnectAndRuntimeExceptionsPropagateUnchanged() {
         StreamClientDisconnectedException disconnect = new StreamClientDisconnectedException("client closed");
         server.enqueue(sse("data: {\"type\":\"delta\",\"text\":\"A\"}\n\n"));

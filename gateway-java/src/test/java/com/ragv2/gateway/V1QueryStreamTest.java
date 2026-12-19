@@ -65,6 +65,12 @@ class V1QueryStreamTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private V1Controller v1Controller;
+
+    @Autowired
+    private org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerAdapter handlerAdapter;
+
     @MockitoBean
     private RagOrchestrator orchestrator;
 
@@ -240,9 +246,6 @@ class V1QueryStreamTest {
                 .doesNotContain("event: done");
     }
 
-    @Autowired
-    private V1Controller v1Controller;
-
     private static final class FailingOutputStream extends OutputStream {
         int writes;
 
@@ -318,6 +321,26 @@ class V1QueryStreamTest {
                 .andExpect(jsonPath("$.code").value("service_unavailable"))
                 .andExpect(jsonPath("$.detail").value("Upstream service is temporarily unavailable."))
                 .andExpect(jsonPath("$.request_id").value("req-retrieve-error"));
+    }
+
+    @Test
+    void syncQueryRejectsUnsupportedAcceptWith406() throws Exception {
+        when(orchestrator.query(eq("default"), any())).thenReturn(new Dtos.QueryResponse(
+                "Answer", "demo-extractive", "hybrid", List.of(),
+                new Dtos.QueryTimings(1, 1, 1, 3)));
+
+        mockMvc.perform(post("/v1/query")
+                        .header("Accept", "text/plain")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"q\"}"))
+                .andExpect(status().isNotAcceptable());
+    }
+
+    @Test
+    void asyncTimeoutConfigurationRemainsWired() {
+        Object timeout = org.springframework.test.util.ReflectionTestUtils.getField(
+                handlerAdapter, "asyncRequestTimeout");
+        assertThat(timeout).isEqualTo(180000L);
     }
 
     @Test

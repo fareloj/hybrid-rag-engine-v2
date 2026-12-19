@@ -508,6 +508,22 @@ class V1ChatCompletionsTest {
     }
 
     @Test
+    void nonStreamChatRejectsUnsupportedAcceptWith406() throws Exception {
+        Dtos.QueryResponse response = new Dtos.QueryResponse(
+                "Answer", "generated-model", "hybrid", List.of(),
+                new Dtos.QueryTimings(1, 2, 3, 6));
+        when(orchestrator.queryWithUsage(eq("tenant-a"), any()))
+                .thenReturn(new RagOrchestrator.QueryOutcome(response, null));
+
+        mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .header("Accept", "text/plain")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody("")))
+                .andExpect(status().isNotAcceptable());
+    }
+
+    @Test
     void streamingChatRetrievalErrorReturnsNormalJsonErrorBeforeStream() throws Exception {
         when(orchestrator.retrieve(eq("tenant-a"), any()))
                 .thenThrow(new UpstreamServiceException(503, "ai-python", "wrong generation should be 503"));
