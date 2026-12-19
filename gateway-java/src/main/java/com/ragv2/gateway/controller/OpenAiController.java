@@ -141,11 +141,13 @@ public class OpenAiController {
         String streamingModel = chat.model() != null && !chat.model().isBlank()
                 ? chat.model()
                 : DEFAULT_MODEL;
+        RequestContextFilter.CompletionContext completion =
+                RequestContextFilter.captureCompletion(request);
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_EVENT_STREAM)
                 .header("X-Accel-Buffering", "no")
                 .body((StreamingResponseBody) output -> writeChatStream(
-                        output, retrieval, requestId, id, created, streamingModel));
+                        output, retrieval, requestId, id, created, streamingModel, completion));
     }
 
     private void writeChatStream(
@@ -154,7 +156,8 @@ public class OpenAiController {
             String requestId,
             String id,
             long created,
-            String model
+            String model,
+            RequestContextFilter.CompletionContext completion
     ) {
         try {
             MDC.put("request_id", requestId);
@@ -219,7 +222,11 @@ public class OpenAiController {
         } catch (StreamClientDisconnectedException ex) {
             // Client disconnected while writing initial/final chunks: stop silently.
         } finally {
-            MDC.remove("request_id");
+            try {
+                completion.logCompleted(200);
+            } finally {
+                MDC.remove("request_id");
+            }
         }
     }
 

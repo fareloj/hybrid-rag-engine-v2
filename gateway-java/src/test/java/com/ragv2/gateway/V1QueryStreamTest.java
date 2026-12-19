@@ -1,10 +1,15 @@
 package com.ragv2.gateway;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.client.AiPythonClient;
 import com.ragv2.gateway.client.EngineRustClient;
 import com.ragv2.gateway.config.LimitsProperties;
+import com.ragv2.gateway.controller.RequestContextFilter;
 import com.ragv2.gateway.controller.StreamClientDisconnectedException;
 import com.ragv2.gateway.controller.V1Controller;
 import com.ragv2.gateway.model.Dtos;
@@ -12,6 +17,7 @@ import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -341,6 +347,93 @@ class V1QueryStreamTest {
         Object timeout = org.springframework.test.util.ReflectionTestUtils.getField(
                 handlerAdapter, "asyncRequestTimeout");
         assertThat(timeout).isEqualTo(180000L);
+    }
+
+    private static ListAppender<ILoggingEvent> attachCompletionAppender() {
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestContextFilter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
+    }
+
+    private static void detachCompletionAppender(ListAppender<ILoggingEvent> appender) {
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestContextFilter.class);
+        logger.detachAppender(appender);
+        appender.stop();
+    }
+
+    @Test
+    void streamingQueryEmitsExactlyOneCompletionLogOnlyAfterStreamCompletes() throws Exception {
+        RagOrchestrator.RetrievalResult retrieval = resultWithHit();
+        when(orchestrator.retrieve(anyString(), any())).thenReturn(retrieval);
+        doAnswer(invocation -> {
+            AiPythonClient.StreamHandler handler = invocation.getArgument(1);
+            handler.onDelta("Complete answer");
+            handler.onDone("demo-extractive", null);
+            return null;
+        }).when(orchestrator).streamAnswer(eq(retrieval), any());
+
+        ListAppender<ILoggingEvent> completionLogs = attachCompletionAppender();
+        try {
+            MvcResult asyncResult = mockMvc.perform(post("/v1/query")
+                            .header("X-Request-Id", "req-stream-completion")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"question\":\"q\",\"stream\":true}"))
+                    .andExpect(request().asyncStarted())
+                    .andReturn();
+            assertThat(completionLogs.list).isEmpty();
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .asyncDispatch(asyncResult))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            assertThat(completionLogs.list).hasSize(1);
+            ILoggingEvent event = completionLogs.list.get(0);
+            assertThat(event.getLevel()).isEqualTo(Level.INFO);
+            assertThat(event.getMDCPropertyMap()).containsEntry("request_id", "req-stream-completion");
+            assertThat(event.getFormattedMessage())
+                    .startsWith("request completed method=POST path=/v1/query status=200 duration_ms=");
+            assertThat(MDC.get("request_id")).isNull();
+        } finally {
+            detachCompletionAppender(completionLogs);
+        }
+    }
+
+    @Test
+    void streamingQueryMidStreamErrorStillEmitsExactlyOneCompletionLog() throws Exception {
+        RagOrchestrator.RetrievalResult retrieval = resultWithHit();
+        when(orchestrator.retrieve(anyString(), any())).thenReturn(retrieval);
+        doAnswer(invocation -> {
+            AiPythonClient.StreamHandler handler = invocation.getArgument(1);
+            handler.onDelta("partial");
+            throw new UpstreamServiceException(502, "ai-python", "secret provider detail");
+        }).when(orchestrator).streamAnswer(eq(retrieval), any());
+
+        ListAppender<ILoggingEvent> completionLogs = attachCompletionAppender();
+        try {
+            MvcResult asyncResult = mockMvc.perform(post("/v1/query")
+                            .header("X-Request-Id", "req-stream-error-log")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"question\":\"q\",\"stream\":true}"))
+                    .andExpect(request().asyncStarted())
+                    .andReturn();
+            assertThat(completionLogs.list).isEmpty();
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .asyncDispatch(asyncResult))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            assertThat(completionLogs.list).hasSize(1);
+            ILoggingEvent event = completionLogs.list.get(0);
+            assertThat(event.getMDCPropertyMap()).containsEntry("request_id", "req-stream-error-log");
+            assertThat(event.getFormattedMessage())
+                    .startsWith("request completed method=POST path=/v1/query status=200 duration_ms=");
+        } finally {
+            detachCompletionAppender(completionLogs);
+        }
     }
 
     @Test

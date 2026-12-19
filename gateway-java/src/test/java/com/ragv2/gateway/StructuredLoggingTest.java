@@ -58,12 +58,20 @@ class StructuredLoggingTest {
             }
         }
 
-        JsonNode completion = parsedLines.stream()
-                .filter(node -> node.path("message").asText().contains("request completed"))
-                .filter(node -> "req-log-test".equals(node.path("request_id").asText()))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError(
-                        "No completion JSON log with request_id req-log-test in captured stdout"));
+        int completionIndex = -1;
+        for (int i = 0; i < parsedLines.size(); i++) {
+            JsonNode node = parsedLines.get(i);
+            if (node.path("message").asText().contains("request completed")
+                    && "req-log-test".equals(node.path("request_id").asText())) {
+                completionIndex = i;
+                break;
+            }
+        }
+        assertThat(completionIndex)
+                .as("No completion JSON log with request_id req-log-test in captured stdout")
+                .isGreaterThanOrEqualTo(0);
+        JsonNode completion = parsedLines.get(completionIndex);
+        String rawCompletionLine = lines.get(completionIndex);
 
         assertThat(completion.path("level").asText()).isEqualTo("INFO");
         String timestamp = completion.hasNonNull("@timestamp")
@@ -84,8 +92,14 @@ class StructuredLoggingTest {
                 .containsPattern("duration_ms=\\d+")
                 .doesNotContain("query-secret-123");
 
-        String rawLine = MAPPER.writeValueAsString(completion);
-        assertThat(rawLine).doesNotContain(SECRET).doesNotContain("query-secret-123");
-        assertThat(output.getOut()).doesNotContain(SECRET).doesNotContain("query-secret-123");
+        assertThat(rawCompletionLine)
+                .contains("\"request_id\":\"req-log-test\"")
+                .doesNotContain(SECRET)
+                .doesNotContain("Bearer")
+                .doesNotContain("query-secret-123");
+        assertThat(output.getOut())
+                .doesNotContain(SECRET)
+                .doesNotContain("Bearer")
+                .doesNotContain("query-secret-123");
     }
 }

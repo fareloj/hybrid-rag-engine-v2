@@ -108,6 +108,49 @@ class RequestContextFilterTest {
     }
 
     @Test
+    void skipsCompletionLogWhenRequestIsAsyncStartedAndStillClearsMdc() throws Exception {
+        RequestContextFilter filter = new RequestContextFilter();
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/query") {
+            @Override
+            public boolean isAsyncStarted() {
+                return true;
+            }
+        };
+        request.addHeader("X-Request-Id", "req-async-skip");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (req, res) ->
+                assertThat(MDC.get("request_id")).isEqualTo("req-async-skip"));
+
+        assertThat(appender.list).isEmpty();
+        assertThat(MDC.get("request_id")).isNull();
+        assertThat(response.getHeader("X-Request-Id")).isEqualTo("req-async-skip");
+    }
+
+    @Test
+    void completionContextCapturesStartTimeAndLogsWithRequestId() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/chat/completions");
+        request.addHeader("X-Request-Id", "req-helper");
+        request.setAttribute(
+                RequestContextFilter.REQUEST_START_ATTRIBUTE,
+                System.nanoTime() - 250_000_000L);
+
+        RequestContextFilter.CompletionContext context =
+                RequestContextFilter.captureCompletion(request);
+        context.logCompleted(200);
+
+        assertThat(MDC.get("request_id")).isNull();
+        assertThat(appender.list).hasSize(1);
+        ILoggingEvent event = appender.list.get(0);
+        assertThat(event.getMDCPropertyMap()).containsEntry("request_id", "req-helper");
+        String message = event.getFormattedMessage();
+        assertThat(message)
+                .startsWith("request completed method=POST path=/v1/chat/completions status=200 duration_ms=");
+        long durationMs = Long.parseLong(message.substring(message.indexOf("duration_ms=") + 12));
+        assertThat(durationMs).isGreaterThanOrEqualTo(200L);
+    }
+
+    @Test
     void completionLogUsesGeneratedRequestIdWhenIncomingHeaderIsInvalid() throws Exception {
         RequestContextFilter filter = new RequestContextFilter();
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/healthz");

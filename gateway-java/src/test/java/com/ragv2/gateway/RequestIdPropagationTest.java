@@ -19,7 +19,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RequestIdPropagationTest {
-    private static final String SENTINEL_KEY = "sk-gateway-key-never-to-engine-1234567890";
+    private static final String SENSITIVE_MDC_VALUE = "sk-gateway-secret-never-forwarded-1234567890";
     private MockWebServer aiServer;
     private MockWebServer engineServer;
     private AiPythonClient aiClient;
@@ -51,7 +51,7 @@ class RequestIdPropagationTest {
                 .setBody(body);
     }
 
-    private static void enqueueAiPython(AiPythonClient client, MockWebServer server) {
+    private static void enqueueAiPython(MockWebServer server) {
         server.enqueue(json("{\"status\":\"ok\"}"));
         server.enqueue(json("{\"filename\":\"a.txt\",\"text\":\"hello\",\"char_count\":5,\"page_count\":null}"));
         server.enqueue(json("{\"vectors\":[[0.1,0.2]],\"model\":\"m\",\"dim\":2}"));
@@ -100,53 +100,68 @@ class RequestIdPropagationTest {
                 .containsExactly(expected);
     }
 
+    private static void assertNoSensitiveHeadersOrValues(RecordedRequest request) {
+        assertThat(request.getHeader("Authorization")).isNull();
+        assertThat(request.getHeader("X-API-Key")).isNull();
+        assertThat(request.getHeader("Api-Key")).isNull();
+        String headers = request.getHeaders().toString();
+        assertThat(headers)
+                .doesNotContain(SENSITIVE_MDC_VALUE)
+                .doesNotContain("Bearer");
+        String body = request.getBody().readString(StandardCharsets.UTF_8);
+        assertThat(body).doesNotContain(SENSITIVE_MDC_VALUE).doesNotContain("Bearer");
+    }
+
     @Test
-    void aiPythonClientPropagatesMdcRequestIdOnEveryCallIncludingStreaming() throws Exception {
+    void aiPythonClientPropagatesOnlyRequestIdAndNeverSensitiveMdcOrHeaders() throws Exception {
         MDC.put("request_id", "req-123");
-        enqueueAiPython(aiClient, aiServer);
+        MDC.put("api_key", SENSITIVE_MDC_VALUE);
+        MDC.put("authorization", "Bearer " + SENSITIVE_MDC_VALUE);
+        enqueueAiPython(aiServer);
         callAllAiPython();
 
         for (int i = 0; i < 5; i++) {
             RecordedRequest request = aiServer.takeRequest();
             assertSingleRequestIdHeader(request, "req-123");
+            assertNoSensitiveHeadersOrValues(request);
         }
     }
 
     @Test
-    void engineRustClientPropagatesMdcRequestIdOnEveryCallAndNeverSendsGatewayKeys() throws Exception {
+    void engineRustClientPropagatesOnlyRequestIdAndNeverSensitiveMdcOrHeaders() throws Exception {
         MDC.put("request_id", "req-123");
+        MDC.put("api_key", SENSITIVE_MDC_VALUE);
+        MDC.put("authorization", "Bearer " + SENSITIVE_MDC_VALUE);
         enqueueEngineRust(engineServer);
         callAllEngineRust();
 
         for (int i = 0; i < 5; i++) {
             RecordedRequest request = engineServer.takeRequest();
             assertSingleRequestIdHeader(request, "req-123");
-            assertThat(request.getHeader("Authorization")).isNull();
-            assertThat(request.getHeader("X-API-Key")).isNull();
-            assertThat(request.getHeader("api-key")).isNull();
-            String headers = request.getHeaders().toString();
-            assertThat(headers).doesNotContain(SENTINEL_KEY).doesNotContain("Bearer");
-            String body = request.getBody().readString(StandardCharsets.UTF_8);
-            assertThat(body).doesNotContain(SENTINEL_KEY);
+            assertNoSensitiveHeadersOrValues(request);
         }
     }
 
     @Test
     void clientsOmitRequestIdHeaderWhenMdcIsMissingOrBlank() throws Exception {
-        enqueueAiPython(aiClient, aiServer);
+        enqueueAiPython(aiServer);
         callAllAiPython();
         for (int i = 0; i < 5; i++) {
-            assertThat(aiServer.takeRequest().getHeader("X-Request-Id")).isNull();
+            RecordedRequest request = aiServer.takeRequest();
+            assertThat(request.getHeader("X-Request-Id")).isNull();
+            assertNoSensitiveHeadersOrValues(request);
         }
 
         enqueueEngineRust(engineServer);
         callAllEngineRust();
         for (int i = 0; i < 5; i++) {
-            assertThat(engineServer.takeRequest().getHeader("X-Request-Id")).isNull();
+            RecordedRequest request = engineServer.takeRequest();
+            assertThat(request.getHeader("X-Request-Id")).isNull();
+            assertNoSensitiveHeadersOrValues(request);
         }
 
         MDC.put("request_id", "   ");
-        enqueueAiPython(aiClient, aiServer);
+        enqueueAiPython(aiServer);
         enqueueEngineRust(engineServer);
         aiClient.health();
         engineClient.health();

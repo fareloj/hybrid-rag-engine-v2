@@ -324,11 +324,13 @@ public class V1Controller {
         // write, so an early client disconnect cannot lose these stages.
         orchestrator.recordRetrievalStages(retrieval);
         String requestId = ProblemDetails.requestId(httpRequest);
+        RequestContextFilter.CompletionContext completion =
+                RequestContextFilter.captureCompletion(httpRequest);
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_EVENT_STREAM)
                 .header("X-Accel-Buffering", "no")
                 .body((StreamingResponseBody) output ->
-                        writeQueryStream(output, retrieval, requestId));
+                        writeQueryStream(output, retrieval, requestId, completion));
     }
 
     private static List<V1Dtos.Source> toV1Sources(List<Dtos.SourceCitation> sources) {
@@ -351,7 +353,8 @@ public class V1Controller {
     private void writeQueryStream(
             OutputStream output,
             RagOrchestrator.RetrievalResult retrieval,
-            String requestId
+            String requestId,
+            RequestContextFilter.CompletionContext completion
     ) {
         try {
             MDC.put("request_id", requestId);
@@ -413,7 +416,11 @@ public class V1Controller {
         } catch (StreamClientDisconnectedException ex) {
             // Client disconnected while writing initial events: stop silently.
         } finally {
-            MDC.remove("request_id");
+            try {
+                completion.logCompleted(200);
+            } finally {
+                MDC.remove("request_id");
+            }
         }
     }
 

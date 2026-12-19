@@ -1,17 +1,23 @@
 package com.ragv2.gateway;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.client.AiPythonClient;
 import com.ragv2.gateway.client.EngineRustClient;
 import com.ragv2.gateway.controller.OpenAiController;
 import com.ragv2.gateway.controller.ProblemDetails;
+import com.ragv2.gateway.controller.RequestContextFilter;
 import com.ragv2.gateway.controller.StreamClientDisconnectedException;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -358,6 +364,49 @@ class V1ChatCompletionsTest {
         verify(orchestrator).retrieve(eq("tenant-a"), captor.capture());
         assertThat(captor.getValue().question()).isEqualTo("What is the warranty?");
         verify(orchestrator, never()).queryWithUsage(anyString(), any());
+    }
+
+    @Test
+    void streamingChatEmitsExactlyOneCompletionLogOnlyAfterStreamCompletes() throws Exception {
+        RagOrchestrator.RetrievalResult retrieval = retrievalWithHit();
+        when(orchestrator.retrieve(eq("tenant-a"), any())).thenReturn(retrieval);
+        doAnswer(invocation -> {
+            AiPythonClient.StreamHandler handler = invocation.getArgument(1);
+            handler.onDelta("Answer");
+            handler.onDone("upstream-model", usage());
+            return null;
+        }).when(orchestrator).streamAnswer(eq(retrieval), any());
+
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestContextFilter.class);
+        ListAppender<ILoggingEvent> completionLogs = new ListAppender<>();
+        completionLogs.start();
+        logger.addAppender(completionLogs);
+        try {
+            MvcResult asyncResult = mockMvc.perform(post("/v1/chat/completions")
+                            .header("Authorization", "Bearer " + QUERY)
+                            .header("X-Request-Id", "req-chat-completion")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(chatBody(",\"model\":\"requested-model\",\"stream\":true")))
+                    .andExpect(request().asyncStarted())
+                    .andReturn();
+            assertThat(completionLogs.list).isEmpty();
+
+            mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .asyncDispatch(asyncResult))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            assertThat(completionLogs.list).hasSize(1);
+            ILoggingEvent event = completionLogs.list.get(0);
+            assertThat(event.getLevel()).isEqualTo(Level.INFO);
+            assertThat(event.getMDCPropertyMap()).containsEntry("request_id", "req-chat-completion");
+            assertThat(event.getFormattedMessage())
+                    .startsWith("request completed method=POST path=/v1/chat/completions status=200 duration_ms=");
+            assertThat(MDC.get("request_id")).isNull();
+        } finally {
+            logger.detachAppender(completionLogs);
+            completionLogs.stop();
+        }
     }
 
     @Test
