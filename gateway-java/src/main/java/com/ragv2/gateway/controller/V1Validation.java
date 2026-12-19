@@ -146,7 +146,7 @@ public final class V1Validation {
                 );
             }
             String value = valueNode.textValue();
-            if (value.length() > MAX_METADATA_VALUE_LENGTH) {
+            if (value.codePointCount(0, value.length()) > MAX_METADATA_VALUE_LENGTH) {
                 throw new IllegalArgumentException(
                         "Field '" + fieldName + "' values must be at most " + MAX_METADATA_VALUE_LENGTH + " characters."
                 );

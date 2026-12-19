@@ -185,6 +185,40 @@ class MetadataValidationTest {
     }
 
     @Test
+    void metadataValueLengthCountsUnicodeCodePointsMatchingRustChars() {
+        String emoji = "\uD83D\uDE00";
+        String astral256 = emoji.repeat(256);
+        String astral257 = emoji.repeat(257);
+        assertThat(astral256.length()).isEqualTo(512);
+        assertThat(astral256.codePointCount(0, astral256.length())).isEqualTo(256);
+
+        ObjectNode acceptedMetadata = MAPPER.createObjectNode();
+        acceptedMetadata.put("emoji", astral256);
+        assertThat(V1Validation.parseMetadata(acceptedMetadata)).containsEntry("emoji", astral256);
+        assertThat(V1Validation.parseMetadataString("{\"emoji\":\"" + astral256 + "\"}"))
+                .containsEntry("emoji", astral256);
+
+        ObjectNode acceptedFilter = MAPPER.createObjectNode();
+        acceptedFilter.put("emoji", astral256);
+        assertThat(V1Validation.validateMetadataFilter(acceptedFilter)).containsEntry("emoji", astral256);
+
+        ObjectNode rejectedMetadata = MAPPER.createObjectNode();
+        rejectedMetadata.put("emoji", astral257);
+        assertThatThrownBy(() -> V1Validation.parseMetadata(rejectedMetadata))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("256");
+        assertThatThrownBy(() -> V1Validation.parseMetadataString("{\"emoji\":\"" + astral257 + "\"}"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("256");
+
+        ObjectNode rejectedFilter = MAPPER.createObjectNode();
+        rejectedFilter.put("emoji", astral257);
+        assertThatThrownBy(() -> V1Validation.validateMetadataFilter(rejectedFilter))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("256");
+    }
+
+    @Test
     void parseMetadataStringParsesJsonStringWithSameRules() {
         assertThat(V1Validation.parseMetadataString(null)).isEmpty();
         assertThat(V1Validation.parseMetadataString("null")).isEmpty();
