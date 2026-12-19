@@ -959,6 +959,35 @@ docker volume ls --filter name=ragv2
 
 If your project name differs (for example due to the folder name or `-p` / `COMPOSE_PROJECT_NAME`), substitute the names in the commands below. `docker compose config --volumes` lists only logical names, without the prefix.
 
+### Validated backup/restore scripts (recommended)
+
+The cross-platform scripts automate the manual procedure below with checksum/manifest validation, stop/restart of only the previously running stateful services, and `10001:10001` ownership restoration. They never archive `.env` by default and never run `docker compose down -v`:
+
+```bash
+# Bash (Linux/macOS/Git Bash; requires Python 3 for manifest JSON)
+bash scripts/backup.sh --output ./backups --yes
+bash scripts/backup.sh --output ./backups --yes --project myproject --include-ollama
+bash scripts/restore.sh --from ./backups/ragv2-backup-<timestamp> --yes
+bash scripts/backup.sh --dry-run   # validate/discover and print the plan only
+```
+
+```powershell
+# PowerShell 5.1+ / pwsh (native JSON; no Python needed)
+pwsh -File scripts/backup.ps1 -Output .\backups -Yes
+pwsh -File scripts/restore.ps1 -From .\backups\ragv2-backup-<timestamp> -Yes
+```
+
+Notes:
+
+- Backup creates `ragv2-backup-<UTC timestamp>/` with `gateway-data.tar.gz`, `rust-index-data.tar.gz` (plus `ollama-data.tar.gz` only with `--include-ollama`/`-IncludeOllama`) and `manifest.json` (`format_version: 1`, volumes, per-file `bytes`/`sha256`, `include_ollama`, `services_running`). Default output is `./backups`.
+- `--project NAME`/`-Project NAME` (or a non-empty `COMPOSE_PROJECT_NAME`) selects a non-default Compose project. Without `--yes`/`-Yes` the scripts prompt interactively; non-interactive runs without `--yes` fail instead of hanging.
+- Restore validates the manifest format, byte sizes and SHA-256 checksums, tar integrity, and that manifest volume names equal the currently discovered volumes **before** stopping anything; any mismatch aborts with a clear error. `--dry-run`/`-DryRun` performs the same validation and prints the plan without stopping or extracting.
+- Bash streams tar archives through the gateway image (no bind-mounted output paths); PowerShell bind-mounts the backup directory with forward-slash host paths (`<host>:/backup`). Bash on Ubuntu + Docker is the reference E2E path (CI smoke); PowerShell real-mount behavior is stub-tested in CI (`scripts/test_backup_restore.ps1`) and manually validated otherwise — see [OPERATIONS.md](OPERATIONS.md).
+- Config (`.env`) is intentionally excluded: back it up separately through your secret store, never commit or print it.
+- Stub tests: `bash scripts/test_backup_restore.sh` and `pwsh -NoProfile -File scripts/test_backup_restore.ps1` (also Windows PowerShell 5.1).
+
+Manual fallback (kept for reference; prefer the scripts above):
+
 Consistent backup (with the stack stopped):
 
 ```bash
