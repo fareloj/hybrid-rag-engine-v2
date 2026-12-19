@@ -1,0 +1,97 @@
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "30 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  trivy:
+    name: Trivy vulnerability, misconfiguration and SBOM checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: gateway-java/pom.xml
+
+      # Trivy resolves pom.xml dependencies from the local Maven repository; populate it first
+      # (also avoids remote Maven rate limits during the scan, matching the local rollout check).
+      - name: Resolve Maven dependencies for Trivy
+        working-directory: gateway-java
+        run: sh ./mvn-retry.sh -q dependency:resolve
+
+      # .trivyignore holds only exact, reviewed finding IDs with inline justification (see the file).
+      - name: Vulnerability scan (filesystem)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-fs.sarif
+          exit-code: "1"
+          hide-progress: true
+          skip-dirs: .cache
+          trivyignores: .trivyignore
+
+      - name: Upload vulnerability SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Misconfiguration scan (Dockerfiles and configs)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig
+          severity: CRITICAL,HIGH
+          format: sarif
+          output: trivy-config.sarif
+          exit-code: "1"
+          hide-progress: true
+          skip-dirs: .cache
+          trivyignores: .trivyignore
+
+      - name: Upload misconfiguration SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Generate CycloneDX SBOM
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: cyclonedx
+          output: ragv2-sbom.cdx.json
+          exit-code: "0"
+          hide-progress: true
+          skip-dirs: .cache
+          trivyignores: .trivyignore
+
+      - name: Upload CycloneDX SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: ragv2-sbom
+          path: ragv2-sbom.cdx.json
+          retention-days: 30

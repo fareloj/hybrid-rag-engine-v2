@@ -1,0 +1,11 @@
+# Narrow, reviewed Trivy exceptions for Hybrid RAG Engine v2.
+# Keep this file limited to exact finding IDs; never ignore whole scanners or severities.
+#
+# CVE-2026-47884: Spring Framework 6.2.19 (managed by Spring Boot 3.5.x) XsltView path limitation.
+#   Fixed only in Spring Framework 7.0.9 (Spring Boot 4.x major upgrade, outside Front 1 scope).
+#   This gateway exposes JSON REST controllers and static UI resources only; it configures no XsltView.
+CVE-2026-47884
+# CVE-2026-47890: Spring Framework 6.2.19 SSE view-fragment stream corruption.
+#   Fixed only in Spring Framework 7.0.9 (Spring Boot 4.x major upgrade, outside Front 1 scope).
+#   This gateway does not render SSE view fragments.
+CVE-2026-47890

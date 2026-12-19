@@ -165,6 +165,20 @@ Other release options:
 - Container resource limits are configurable with `AI_PYTHON_CPUS`, `AI_PYTHON_MEMORY_LIMIT`, `ENGINE_RUST_CPUS`, `ENGINE_RUST_MEMORY_LIMIT`, `GATEWAY_JAVA_CPUS`, and `GATEWAY_JAVA_MEMORY_LIMIT` (defaults: 1.0 CPU / 512m, 1.0 CPU / 512m, 1.0 CPU / 768m).
 - The app containers run as non-root uid/gid `10001` (`ragv2`) with read-only root filesystems, a writable `tmpfs` `/tmp`, dropped Linux capabilities, and `no-new-privileges`; the Ollama overlay applies matching hardening. Existing volumes from older images need a one-time ownership fix before the first start; see [Persistence, backup, and restore](USAGE.md#12-persistence-backup-and-restore).
 
+### Supply chain checks, attestations, and dependency updates
+
+- **CI and security workflows:** `.github/workflows/ci.yml` runs the three test suites, benchmark harness, setup/UI/Maven-retry scripts, Compose validation, and Docker smoke checks on Linux plus a Windows PowerShell setup job. `.github/workflows/security.yml` runs Trivy filesystem vulnerability and misconfiguration scans (`HIGH,CRITICAL`, SARIF uploaded to code scanning, failing on findings) and publishes a CycloneDX SBOM artifact (`ragv2-sbom`, retained 30 days). `.github/workflows/codeql.yml` runs CodeQL for Python, JavaScript/TypeScript, and Java.
+- **Narrow Trivy exceptions:** `.trivyignore` may contain only exact, reviewed finding IDs with inline justification; blanket severity/scanner ignores are not allowed. The current accepted entries are two `spring-webmvc` 6.2.19 advisories fixed only in Spring Framework 7.0.9 (a Spring Boot 4 major migration outside Front 1); the gateway uses JSON REST controllers and static UI resources and does not configure `XsltView` or SSE view fragments. Gateway runtime dependencies are kept on patched Spring Boot 3.5.x with Jackson 2.22.4 and Tomcat 10.1.63 overrides.
+- **Dependabot:** `.github/dependabot.yml` opens weekly Monday grouped minor/patch updates (limit 5 open PRs per ecosystem) for GitHub Actions, Dockerfiles, Maven (`pom.xml`), uv (`uv.lock`/`pyproject.toml`), and Cargo; it assigns no secrets.
+- **Image attestations:** Images built by `.github/workflows/release.yml` for new version tags include Buildx SBOM and max-mode provenance attestations alongside the runnable manifests. Existing tags are immutable and keep whatever attestations they had. Inspect a published image with:
+
+  ```bash
+  docker buildx imagetools inspect ghcr.io/<owner>/hybrid-rag-engine-v2-gateway-java:<version>
+  docker buildx imagetools inspect ghcr.io/<owner>/hybrid-rag-engine-v2-gateway-java:<version> --format '{{json .SBOM}}'
+  ```
+
+  Registry UIs and image lists show attestation manifests as extra `unknown/unknown` platform entries; those entries are metadata and are not runnable container images. Use the `linux/amd64` or `linux/arm64` manifest for the actual service image.
+
 ## 5. Demo mode vs real AI
 
 The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. Copying `.env.example` does not change the image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/fareloj`; define it in the shell or uncomment it in `.env` to use a fork/custom registry.
@@ -768,8 +782,8 @@ uv run --frozen pytest -v
 ```bash
 # Java (gateway-java)
 cd gateway-java
-.\mvnw.cmd test        # Windows
-mvn -B test            # Linux/macOS with Maven installed
+sh ./mvn-retry.sh test    # Linux/macOS/Git Bash; retries transient Maven failures
+mvn -B test               # direct invocation when Maven is available
 ```
 
 ```bash
@@ -806,8 +820,8 @@ The default gateway limits (60 queries/min, 10 ingests/min) will return `429` un
 
 CI and release:
 
-- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env`, tests both setup scripts, executes a demo-mode Docker smoke test with the local-build overlay, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo`, and runs the end-to-end smoke test.
-- `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags.
+- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env`, tests the Maven retry wrapper, Bash/PowerShell setup scripts (including a Windows PowerShell job), and UI status labels, executes a demo-mode Docker smoke test with the local-build overlay that asserts non-root/read-only containers, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, validates hardened `ollama-pull`, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo` and read-only Ollama, and runs the end-to-end smoke test.
+- `.github/workflows/security.yml` and `.github/workflows/codeql.yml` run scheduled Trivy, CodeQL, and SBOM checks; see [Supply chain checks, attestations, and dependency updates](#supply-chain-checks-attestations-and-dependency-updates). `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags plus SBOM/provenance attestations.
 
 Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.yaml` when building locally; `docker compose config` works without a `.env` file.
 
