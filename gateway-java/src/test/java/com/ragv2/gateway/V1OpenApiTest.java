@@ -325,7 +325,18 @@ class V1OpenApiTest {
                 .contains("4000")
                 .contains("1000 chunks")
                 .contains("rfc 9457")
-                .contains("no cors");
+                .contains("no cors")
+                .contains("rag_api_keys")
+                .contains("tenant")
+                .contains("lacks required permission")
+                .contains("aggregate")
+                .contains("admin");
+
+        // 403 Forbidden documents both host/origin guards and RBAC permission denial.
+        Map<String, Object> forbidden = mapAt(root, "components", "responses", "Forbidden");
+        assertThat(String.valueOf(forbidden.get("description")))
+                .contains("forbidden")
+                .contains("permission");
     }
 
     private static void assertProtectedOptionalAuth(Map<String, Object> operation) {

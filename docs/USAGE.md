@@ -632,7 +632,24 @@ Key handling and rotation:
 - `RAG_API_KEY` and optional `RAG_API_KEY_PREVIOUS` must be 32–256 characters with no whitespace/control characters; keys are compared by SHA-256 in constant time.
 - During rotation, set the new key in `RAG_API_KEY` and the old one in `RAG_API_KEY_PREVIOUS`; both work until clients migrate, then remove `RAG_API_KEY_PREVIOUS`.
 - Send `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. If both are sent, Bearer wins. Keys in query strings are ignored/rejected.
-- `RAG_API_KEY` is injected only into `gateway-java`; it is never passed to `ai-python` or `engine-rust`.
+- `RAG_API_KEY`, `RAG_API_KEY_PREVIOUS`, `RAG_API_KEYS`, and `RAG_API_KEYS_FILE` are injected only into `gateway-java`; they are never passed to `ai-python` or `engine-rust`.
+
+### Multiple keys, tenants, and roles
+
+Beyond the single legacy key, the gateway accepts a static multi-key registry (gateway-only; never sent upstream):
+
+- `RAG_API_KEYS`: JSON array (1–256 entries) of objects with exactly `name`, `key`, `tenant`, and `roles`. Example (single-quoted, never commit real keys):
+
+  ```bash
+  RAG_API_KEYS='[{"name":"alpha","key":"replace-with-a-random-key-at-least-32-chars","tenant":"tenant-a","roles":["admin"]},{"name":"reader","key":"replace-with-another-random-key-32plus","tenant":"tenant-a","roles":["read"]}]'
+  ```
+
+- `RAG_API_KEYS_FILE`: path to a UTF-8 JSON file with the same shape, as an alternative to the env var. Setting both is a startup error. The file contains secrets: it must use mode `600`/restricted permissions and must never be committed.
+- `name` and `tenant` must match `^[a-z0-9][a-z0-9._-]{0,31}$`; names and keys must be unique across all entries and the legacy keys. Keys use the same rules as legacy keys (32–256 characters, no whitespace/control characters). `roles` is a non-empty list of lowercase `admin`, `ingest`, `query`, `read`. Invalid configuration fails startup without printing key material; only SHA-256 hashes of keys are retained.
+- Legacy mappings: `RAG_API_KEY` becomes identity `legacy` (tenant `default`, role `admin`) and `RAG_API_KEY_PREVIOUS` becomes `legacy-previous` (tenant `default`, role `admin`), so single-key deployments are unchanged. A multi-key-only configuration also satisfies the public-exposure and `api_key` startup requirements. In `auto` mode with local exposure, configuring any key (legacy or multi-key) switches loopback from open-local to requiring a key.
+- Each key belongs to exactly one tenant, which is the isolation boundary for all document operations (ingest, list, get, delete, query — including legacy `/api/*`): the same `doc_id` may exist independently in different tenants and is never visible across tenants. Health document/chunk counts (`/v1/health`, `/api/health`) stay deployment-wide aggregates across all tenants and expose no tenant or document data.
+- Permissions by role: `admin` grants all (`read`, `ingest`, `query`, `delete`); `ingest` grants `ingest` + `read`; `query` grants `query` + `read`; `read` grants `read`. Endpoint mapping: ingest endpoints require `ingest`, query endpoints require `query`, document reads require `read`, deletes require `delete` (admin only), and any other protected `/api`/`/v1` path requires `admin`. A valid key without the required permission returns `403 forbidden` ("API key lacks required permission '<permission>'.") and does not count as an auth failure; an invalid or missing key returns `401 unauthorized`. Public paths (`/healthz`, `/api/health`, `/v1/health`, `/v1/openapi.yaml`) and UI/static paths stay public for any key or none.
+- Rate limits: authenticated query/ingest requests are bucketed per key name (`key:<name>`), unauthenticated requests per client IP, and failed auth attempts per client IP (see section 10).
 
 Additional guards and hardening:
 
@@ -659,7 +676,7 @@ Default limits (configurable in `.env` / Compose):
 | Ingest rate limit | 10/min per client | `RAG_RATE_LIMIT_INGEST_PER_MINUTE` |
 | Failed auth limit | 30/min per client | `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` |
 
-Rate limits use in-memory token buckets keyed by key hash or client address; they reset when the gateway restarts. Exceeding a limit returns `429 rate_limited` with `Retry-After`.
+Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest) and `POST /v1/embeddings` / `POST /v1/chat/completions` (query) for future endpoints.
 
 Validation highlights:
 
@@ -668,7 +685,7 @@ Validation highlights:
 - Multipart filenames: path components stripped/sanitized; extension allowlist `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`; magic bytes verified for PDF/PNG/JPEG/WebP; text validated as UTF-8 without NUL.
 - Query `top_k` is clamped to `1..20` (not an error); invalid `mode` is `400`.
 - Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
-- Single-tenant deployment: one `RAG_API_KEY` grants access to all documents; `doc_ids` is only a retrieval filter, not per-user authorization.
+- Tenant isolation comes from the authenticated key's tenant (section 9): `doc_ids` is only a retrieval filter within that tenant, not an authorization boundary. With only the legacy key or open-local mode, everything belongs to the `default` tenant, as before.
 
 ## 11. Configuration reference
 
@@ -690,6 +707,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 - `GATEWAY_BIND=127.0.0.1`, `GATEWAY_PORT=8080`; Compose maps `GATEWAY_BIND` to `RAG_EXPOSURE`.
 - `RAG_AUTH_MODE=auto`, `RAG_API_KEY`, `RAG_API_KEY_PREVIOUS`, `RAG_ALLOWED_HOSTS`.
+- `RAG_API_KEYS` (JSON array, gateway only), `RAG_API_KEYS_FILE` (UTF-8 JSON file path, mode `600`/restricted permissions; mutually exclusive with `RAG_API_KEYS`) — see section 9.
 - `RAG_MAX_FILE_BYTES`, `RAG_MAX_CHUNKS_PER_DOC`, `RAG_MAX_QUERY_CHARS`, `RAG_MAX_JSON_BYTES`, `RAG_MAX_INGEST_JSON_BYTES`, `RAG_MAX_DOC_IDS`, `RAG_MAX_CONCURRENT_INGESTS`.
 - `RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`.
 
@@ -702,6 +720,8 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 ## 12. Persistence, backup, and restore
 
 Two named volumes hold all state and must be backed up and restored **together**:
+
+Schema migrations: the gateway H2 schema is managed by Flyway (`db/migration/`). `V1__baseline.sql` recreates the pre-existing (≤0.2.0) `documents` table, and `V2__tenancy.sql` converts it to a composite `(tenant_id, doc_id)` primary key, copying existing rows into the `default` tenant (existing databases are baselined at version 1, so no documents are lost). The Rust index snapshot likewise gained a per-chunk `tenant_id`; snapshots written before this change load as tenant `default`. Back up the two volumes together (below) so gateway metadata and the engine index stay consistent across the migration.
 
 - `gateway_data` → `/data` in `gateway-java` (H2 metadata)
 - `rust_index_data` → `/data` in `engine-rust` (`index.json`)

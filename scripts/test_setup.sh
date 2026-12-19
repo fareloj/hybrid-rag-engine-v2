@@ -593,6 +593,22 @@ check_env_value "9c: OpenCode LLM_MODEL default" "$ENV_FILE" LLM_MODEL "deepseek
 check_env_value "9c: OpenCode EMBEDDING_URL default" "$ENV_FILE" EMBEDDING_URL "https://opencode.ai/inference/go/openai/v1/embeddings"
 check_env_value "9c: OpenCode EMBEDDING_MODEL default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
 
+# 9d. existing RAG_API_KEYS line is preserved untouched by setup updates
+new_case
+cat > "$ENV_FILE" <<'EOF'
+RAG_API_KEY=rag-keep-multikey-case
+RAG_API_KEYS=[{"name":"alpha","key":"multi-key-0123456789abcdef0123456789","tenant":"tenant-a","roles":["admin"]}]
+AI_MODE=auto
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$SETUP" --mode local --yes --env-file "$ENV_FILE" --dry-run || rc=$?
+check_eq "9d: multikey preserve exits 0" "$rc" "0"
+check_env_value "9d: RAG_API_KEYS preserved" "$ENV_FILE" RAG_API_KEYS '[{"name":"alpha","key":"multi-key-0123456789abcdef0123456789","tenant":"tenant-a","roles":["admin"]}]'
+check_env_value "9d: RAG_API_KEY preserved" "$ENV_FILE" RAG_API_KEY "rag-keep-multikey-case"
+check_backup_matches "9d: backup preserves original" "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_secret_in_output "9d: output hides multi-key material" "multi-key-0123456789abcdef0123456789"
+
 # ---------------------------------------------------------------------------
 # 10. Compose plugin preflight fails before touching an existing env file
 # ---------------------------------------------------------------------------

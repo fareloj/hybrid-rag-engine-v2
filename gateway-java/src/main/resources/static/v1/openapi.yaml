@@ -5,14 +5,22 @@ info:
   description: |
     Synchronous /v1 HTTP facade for Hybrid RAG Engine v2. Ingestion and queries run through the
     gateway pipeline (ai-python parse/embed/generate + engine-rust chunk/index/search + H2),
-    with optional single-key authentication at the gateway.
+    with gateway authentication.
 
     Limits: query/control JSON body <= 64 KiB; ingest JSON body <= 21 MiB; file/text <= 20 MiB
     UTF-8; multipart request <= 25 MiB; question up to 4000 characters; doc_ids up to 100 items
     (each up to 64 characters); max 1000 chunks per document (excess rejected with 413).
     Unknown fields, including url and callback_url, are rejected with 400 validation_error.
-    No CORS headers are sent. Auth is optional only when running locally without a key; when
-    RAG_API_KEY is configured (or exposure is public), protected endpoints require it.
+    No CORS headers are sent. Authentication uses static keys configured at the gateway only
+    (legacy RAG_API_KEY / RAG_API_KEY_PREVIOUS, or RAG_API_KEYS / RAG_API_KEYS_FILE entries with
+    name, key, tenant and roles). Each key belongs to exactly one tenant; the tenant is the
+    isolation boundary for all document operations, and the same doc_id may exist independently
+    in different tenants. Roles grant permissions: admin (all: read, ingest, query, delete),
+    ingest (ingest, read), query (query, read) and read (read). A valid key without the required
+    permission returns 403 forbidden; unknown protected paths require the admin role. Health
+    document and chunk counts are deployment-wide aggregate counts across all tenants and expose
+    no tenant or document data. Auth is optional only when running locally without any configured
+    key; when any key is configured (or exposure is public), protected endpoints require a valid key.
 
     Errors use RFC 9457 application/problem+json envelopes with type, title, status, detail,
     code, request_id and instance. Responses include X-Request-Id, Cache-Control: no-store,
@@ -37,7 +45,7 @@ paths:
       tags: [Public]
       operationId: getHealth
       summary: Minimal gateway health
-      description: Public endpoint. Returns 200 with status ok when both upstreams are healthy, otherwise 503 with status degraded. Exposes only status, documents and chunks.
+      description: Public endpoint. Returns 200 with status ok when both upstreams are healthy, otherwise 503 with status degraded. Exposes only status, documents and chunks. Document and chunk counts are deployment-wide aggregate counts across all tenants.
       security: []
       responses:
         "200":
@@ -298,7 +306,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Forbidden:
-      description: "403 forbidden_host or forbidden_origin - local exposure Host allowlist/Origin check failed."
+      description: "403 forbidden - API key lacks required permission '<permission>' (RBAC), or forbidden_host / forbidden_origin - local exposure Host allowlist/Origin check failed."
       content:
         application/problem+json:
           schema:
@@ -345,7 +353,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     RateLimited:
-      description: "429 rate_limited - in-memory token bucket exceeded (query 60/min, ingest 10/min, auth failures 30/min)."
+      description: "429 rate_limited - in-memory token bucket exceeded (query 60/min, ingest 10/min, auth failures 30/min). Authenticated query/ingest requests are bucketed per API key name; failed-auth buckets are per client IP."
       headers:
         Retry-After:
           description: Seconds to wait before retrying.

@@ -850,6 +850,23 @@ function Invoke-AllCases {
   Check-EnvValue '12c: OpenCode EMBEDDING_URL default' $script:EnvFile 'EMBEDDING_URL' 'https://opencode.ai/inference/go/openai/v1/embeddings'
   Check-EnvValue '12c: OpenCode EMBEDDING_MODEL default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
 
+  # 12d. existing RAG_API_KEYS line is preserved untouched by setup updates
+  New-Case
+  $multiKeysLine = 'RAG_API_KEYS=[{"name":"alpha","key":"multi-key-0123456789abcdef0123456789","tenant":"tenant-a","roles":["admin"]}]'
+  $content = @(
+    'RAG_API_KEY=rag-ps-keep-multikey-case',
+    $multiKeysLine,
+    'AI_MODE=auto'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-Mode', 'local', '-Yes', '-EnvFile', $script:EnvFile, '-DryRun')
+  Check-Eq '12d: multikey preserve exits 0' ([string]$rc) '0'
+  Check-EnvValue '12d: RAG_API_KEYS preserved' $script:EnvFile 'RAG_API_KEYS' '[{"name":"alpha","key":"multi-key-0123456789abcdef0123456789","tenant":"tenant-a","roles":["admin"]}]'
+  Check-EnvValue '12d: RAG_API_KEY preserved' $script:EnvFile 'RAG_API_KEY' 'rag-ps-keep-multikey-case'
+  Check-BackupMatches '12d: backup preserves original' $script:OriginalEnv $script:EnvFile
+  Check-NoSecretInOutput '12d: output hides multi-key material' 'multi-key-0123456789abcdef0123456789'
+
   # -------------------------------------------------------------------------
   # 13. Compose plugin preflight fails before touching an existing env file
   # -------------------------------------------------------------------------
