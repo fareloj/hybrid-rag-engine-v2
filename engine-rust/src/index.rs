@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::models::{IndexChunkInput, SearchHit, SearchMode};
+use crate::models::{default_tenant, IndexChunkInput, IndexRequest, SearchHit, SearchMode, SearchRequest};
 
 const BM25_K1: f64 = 1.5;
 const BM25_B: f64 = 0.75;
@@ -20,6 +20,8 @@ pub enum IndexError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredChunk {
+    #[serde(default = "default_tenant")]
+    tenant_id: String,
     chunk_id: String,
     doc_id: String,
     filename: String,
@@ -46,12 +48,37 @@ struct PersistedSnapshotRef<'a> {
     chunks: Vec<&'a StoredChunk>,
 }
 
+#[derive(Debug, Default)]
+struct TenantStats {
+    doc_freqs: HashMap<String, usize>,
+    avg_doc_len: f64,
+    chunk_count: usize,
+}
+
 pub struct HybridIndex {
     chunks: Vec<StoredChunk>,
     embedding_dim: Option<usize>,
-    doc_freqs: HashMap<String, usize>,
-    avg_doc_len: f64,
+    tenant_stats: HashMap<String, TenantStats>,
     storage_path: Option<PathBuf>,
+}
+
+pub fn is_valid_tenant_id(tenant_id: &str) -> bool {
+    // Pattern: ^[a-z0-9][a-z0-9._-]{0,31}$
+    let mut chars = tenant_id.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
+        _ => return false,
+    }
+    tenant_id.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-')
+}
+
+fn validate_tenant_id(tenant_id: &str) -> Result<(), IndexError> {
+    if is_valid_tenant_id(tenant_id) {
+        Ok(())
+    } else {
+        Err(IndexError::BadRequest("Invalid tenant_id.".into()))
+    }
 }
 
 impl HybridIndex {
@@ -59,8 +86,7 @@ impl HybridIndex {
         let mut idx = Self {
             chunks: Vec::new(),
             embedding_dim: None,
-            doc_freqs: HashMap::new(),
-            avg_doc_len: 0.0,
+            tenant_stats: HashMap::new(),
             storage_path,
         };
         idx.load_from_disk()?;
@@ -70,7 +96,7 @@ impl HybridIndex {
     pub fn document_count(&self) -> usize {
         self.chunks
             .iter()
-            .map(|c| c.doc_id.as_str())
+            .map(|c| (c.tenant_id.as_str(), c.doc_id.as_str()))
             .collect::<HashSet<_>>()
             .len()
     }
@@ -83,13 +109,13 @@ impl HybridIndex {
         self.embedding_dim
     }
 
-    pub fn upsert_document(
-        &mut self,
-        doc_id: String,
-        filename: String,
-        dim: usize,
-        inputs: Vec<IndexChunkInput>,
-    ) -> Result<usize, IndexError> {
+    pub fn upsert_document(&mut self, request: IndexRequest) -> Result<usize, IndexError> {
+        validate_tenant_id(&request.tenant_id)?;
+        let tenant_id = request.tenant_id.clone();
+        let doc_id = request.doc_id.clone();
+        let filename = request.filename.clone();
+        let dim = request.dim;
+        let inputs = request.chunks;
         if doc_id.trim().is_empty() {
             return Err(IndexError::BadRequest("doc_id must not be empty".into()));
         }
@@ -100,8 +126,12 @@ impl HybridIndex {
             return Err(IndexError::BadRequest("dim must be greater than 0".into()));
         }
 
-        // Check dimension consistency against remaining chunks (excluding same doc_id being replaced).
-        let has_other_docs = self.chunks.iter().any(|c| c.doc_id != doc_id);
+        // Embedding dimension is global across tenants; replacing this tenant's
+        // document does not count as another document for the dimension check.
+        let has_other_docs = self
+            .chunks
+            .iter()
+            .any(|c| !(c.tenant_id == tenant_id && c.doc_id == doc_id));
         if has_other_docs {
             if let Some(existing_dim) = self.embedding_dim {
                 if existing_dim != dim {
@@ -129,7 +159,12 @@ impl HybridIndex {
                     input.chunk_id
                 )));
             }
-            prepared.push(build_stored_chunk(doc_id.clone(), filename.clone(), input));
+            prepared.push(build_stored_chunk(
+                tenant_id.clone(),
+                doc_id.clone(),
+                filename.clone(),
+                input,
+            ));
         }
 
         let count = prepared.len();
@@ -142,42 +177,25 @@ impl HybridIndex {
             next_dim,
             self.chunks
                 .iter()
-                .filter(|c| c.doc_id != doc_id)
+                .filter(|c| !(c.tenant_id == tenant_id && c.doc_id == doc_id))
                 .chain(prepared.iter()),
         )?;
 
-        for chunk in self.chunks.iter().filter(|c| c.doc_id == doc_id) {
-            for term in chunk.term_freqs.keys() {
-                let remove = if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
-                    *count -= 1;
-                    *count == 0
-                } else {
-                    false
-                };
-                if remove {
-                    self.doc_freqs.remove(term.as_str());
-                }
-            }
-        }
-        for chunk in &prepared {
-            for term in chunk.term_freqs.keys() {
-                if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
-                    *count += 1;
-                } else {
-                    self.doc_freqs.insert(term.clone(), 1);
-                }
-            }
-        }
-
-        self.chunks.retain(|c| c.doc_id != doc_id);
+        self.chunks
+            .retain(|c| !(c.tenant_id == tenant_id && c.doc_id == doc_id));
         self.chunks.extend(prepared);
         self.embedding_dim = next_dim;
-        self.recompute_avg_doc_len();
+        self.rebuild_bm25_stats();
         Ok(count)
     }
 
-    pub fn delete_document(&mut self, doc_id: &str) -> Result<usize, IndexError> {
-        let removed = self.chunks.iter().filter(|c| c.doc_id == doc_id).count();
+    pub fn delete_document(&mut self, tenant_id: &str, doc_id: &str) -> Result<usize, IndexError> {
+        validate_tenant_id(tenant_id)?;
+        let removed = self
+            .chunks
+            .iter()
+            .filter(|c| c.tenant_id == tenant_id && c.doc_id == doc_id)
+            .count();
         if removed == 0 {
             return Ok(0);
         }
@@ -189,37 +207,26 @@ impl HybridIndex {
 
         self.persist_snapshot(
             next_dim,
-            self.chunks.iter().filter(|c| c.doc_id != doc_id),
+            self.chunks
+                .iter()
+                .filter(|c| !(c.tenant_id == tenant_id && c.doc_id == doc_id)),
         )?;
 
-        for chunk in self.chunks.iter().filter(|c| c.doc_id == doc_id) {
-            for term in chunk.term_freqs.keys() {
-                let remove = if let Some(count) = self.doc_freqs.get_mut(term.as_str()) {
-                    *count -= 1;
-                    *count == 0
-                } else {
-                    false
-                };
-                if remove {
-                    self.doc_freqs.remove(term.as_str());
-                }
-            }
-        }
-
-        self.chunks.retain(|c| c.doc_id != doc_id);
+        self.chunks
+            .retain(|c| !(c.tenant_id == tenant_id && c.doc_id == doc_id));
         self.embedding_dim = next_dim;
-        self.recompute_avg_doc_len();
+        self.rebuild_bm25_stats();
         Ok(removed)
     }
 
-    pub fn search(
-        &self,
-        query_text: &str,
-        query_vector: Option<&[f32]>,
-        top_k: usize,
-        mode: SearchMode,
-        doc_ids: Option<&[String]>,
-    ) -> Result<Vec<SearchHit>, IndexError> {
+    pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>, IndexError> {
+        validate_tenant_id(&request.tenant_id)?;
+        let tenant_id = request.tenant_id.as_str();
+        let query_text = request.query_text.as_str();
+        let query_vector = request.query_vector.as_deref();
+        let top_k = request.top_k.unwrap_or(5);
+        let mode = request.mode;
+        let doc_ids = request.doc_ids.as_deref();
         let k = top_k.clamp(1, 50);
         if self.chunks.is_empty() {
             return Ok(Vec::new());
@@ -252,16 +259,17 @@ impl HybridIndex {
 
         let filter: Option<HashSet<&str>> =
             doc_ids.map(|ids| ids.iter().map(|s| s.as_str()).collect());
-        let candidates: Vec<usize> = match &filter {
-            Some(set) => self
-                .chunks
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| set.contains(c.doc_id.as_str()))
-                .map(|(i, _)| i)
-                .collect(),
-            None => (0..self.chunks.len()).collect(),
-        };
+        // Tenant is always the first filter; doc_ids only narrows within the tenant.
+        let candidates: Vec<usize> = self
+            .chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.tenant_id == tenant_id
+                    && filter.as_ref().is_none_or(|set| set.contains(c.doc_id.as_str()))
+            })
+            .map(|(i, _)| i)
+            .collect();
 
         if candidates.is_empty() {
             return Ok(Vec::new());
@@ -289,11 +297,16 @@ impl HybridIndex {
                     unique_terms.push(token.as_str());
                 }
             }
-            let total_docs = self.chunks.len() as f64;
+            let stats = self.tenant_stats.get(tenant_id);
+            let total_docs = stats.map(|s| s.chunk_count).unwrap_or(0) as f64;
+            let avg_doc_len = stats.map(|s| s.avg_doc_len).unwrap_or(0.0);
             let query_terms: Vec<(&str, f64)> = unique_terms
                 .into_iter()
                 .map(|term| {
-                    let df = *self.doc_freqs.get(term).unwrap_or(&0) as f64;
+                    let df = stats
+                        .and_then(|s| s.doc_freqs.get(term))
+                        .copied()
+                        .unwrap_or(0) as f64;
                     let idf = ((total_docs - df + 0.5) / (df + 0.5) + 1.0).ln();
                     (term, idf)
                 })
@@ -301,7 +314,7 @@ impl HybridIndex {
             bm25_scores.reserve_exact(n);
             for &idx in &candidates {
                 let c = &self.chunks[idx];
-                bm25_scores.push(self.score_bm25(c, &query_terms));
+                bm25_scores.push(score_bm25_for(c, &query_terms, avg_doc_len));
             }
         }
 
@@ -380,46 +393,23 @@ impl HybridIndex {
             .collect())
     }
 
-    fn score_bm25(&self, chunk: &StoredChunk, query_terms: &[(&str, f64)]) -> f64 {
-        if query_terms.is_empty() || chunk.token_len == 0 || self.avg_doc_len <= 0.0 {
-            return 0.0;
-        }
-        let dl = chunk.token_len as f64;
-        let mut score = 0.0;
-        for &(term, idf) in query_terms {
-            let tf = match chunk.term_freqs.get(term) {
-                Some(&count) if count > 0 => count as f64,
-                _ => continue,
-            };
-            let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / self.avg_doc_len));
-            score += idf * ((tf * (BM25_K1 + 1.0)) / denom);
-        }
-        score
-    }
-
     fn rebuild_bm25_stats(&mut self) {
-        self.doc_freqs.clear();
-        let mut total_len = 0usize;
+        self.tenant_stats.clear();
         for chunk in &self.chunks {
-            total_len += chunk.token_len;
+            let stats = self.tenant_stats.entry(chunk.tenant_id.clone()).or_default();
+            stats.chunk_count += 1;
+            stats.avg_doc_len += chunk.token_len as f64;
             for term in chunk.term_freqs.keys() {
-                *self.doc_freqs.entry(term.clone()).or_insert(0) += 1;
+                *stats.doc_freqs.entry(term.clone()).or_insert(0) += 1;
             }
         }
-        self.avg_doc_len = if self.chunks.is_empty() {
-            0.0
-        } else {
-            total_len as f64 / self.chunks.len() as f64
-        };
-    }
-
-    fn recompute_avg_doc_len(&mut self) {
-        let total_len: usize = self.chunks.iter().map(|c| c.token_len).sum();
-        self.avg_doc_len = if self.chunks.is_empty() {
-            0.0
-        } else {
-            total_len as f64 / self.chunks.len() as f64
-        };
+        for stats in self.tenant_stats.values_mut() {
+            stats.avg_doc_len = if stats.chunk_count == 0 {
+                0.0
+            } else {
+                stats.avg_doc_len / stats.chunk_count as f64
+            };
+        }
     }
 
     fn persist_snapshot<'a, I>(
@@ -529,10 +519,33 @@ fn temp_path_for(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn build_stored_chunk(doc_id: String, filename: String, input: IndexChunkInput) -> StoredChunk {
+fn score_bm25_for(chunk: &StoredChunk, query_terms: &[(&str, f64)], avg_doc_len: f64) -> f64 {
+    if query_terms.is_empty() || chunk.token_len == 0 || avg_doc_len <= 0.0 {
+        return 0.0;
+    }
+    let dl = chunk.token_len as f64;
+    let mut score = 0.0;
+    for &(term, idf) in query_terms {
+        let tf = match chunk.term_freqs.get(term) {
+            Some(&count) if count > 0 => count as f64,
+            _ => continue,
+        };
+        let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (dl / avg_doc_len));
+        score += idf * ((tf * (BM25_K1 + 1.0)) / denom);
+    }
+    score
+}
+
+fn build_stored_chunk(
+    tenant_id: String,
+    doc_id: String,
+    filename: String,
+    input: IndexChunkInput,
+) -> StoredChunk {
     let norm = l2_norm(&input.vector);
     let (term_freqs, token_len) = compute_term_freqs(&input.text);
     StoredChunk {
+        tenant_id,
         chunk_id: input.chunk_id,
         doc_id,
         filename,
@@ -666,6 +679,7 @@ fn compute_term_freqs_ascii(text: &str) -> (HashMap<String, usize>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{IndexRequest, SearchMode, SearchRequest};
     use tempfile::tempdir;
 
     fn sample_chunk(id: &str, idx: usize, text: &str, vec: Vec<f32>) -> IndexChunkInput {
@@ -680,31 +694,49 @@ mod tests {
     #[test]
     fn hybrid_vector_and_bm25_search_rank_expected_chunk_first() {
         let mut idx = HybridIndex::new(None).unwrap();
-        idx.upsert_document(
-            "d1".into(),
-            "rust.md".into(),
-            2,
-            vec![
+        idx.upsert_document(IndexRequest {
+            doc_id: "d1".into(),
+            filename: "rust.md".into(),
+            dim: 2,
+            chunks: vec![
                 sample_chunk("c1", 0, "Rust builds fast vector search with BM25", vec![1.0, 0.0]),
                 sample_chunk("c2", 1, "Java orchestrates REST APIs and metadata", vec![0.0, 1.0]),
             ],
-        )
+            ..Default::default()
+        })
         .unwrap();
 
         let vec_hits = idx
-            .search("vector", Some(&[0.95, 0.05]), 2, SearchMode::Vector, None)
+            .search(&SearchRequest {
+                query_text: "vector".into(),
+                query_vector: Some(vec![0.95, 0.05]),
+                top_k: Some(2),
+                mode: SearchMode::Vector,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(vec_hits[0].chunk_id, "c1");
         assert!(vec_hits[0].vector_score > 0.99);
 
         let bm25_hits = idx
-            .search("Java metadata", None, 2, SearchMode::Bm25, None)
+            .search(&SearchRequest {
+                query_text: "Java metadata".into(),
+                top_k: Some(2),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(bm25_hits.len(), 1);
         assert_eq!(bm25_hits[0].chunk_id, "c2");
 
         let hybrid_hits = idx
-            .search("Rust BM25", Some(&[1.0, 0.0]), 2, SearchMode::Hybrid, None)
+            .search(&SearchRequest {
+                query_text: "Rust BM25".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(2),
+                mode: SearchMode::Hybrid,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(hybrid_hits[0].chunk_id, "c1");
     }
@@ -712,26 +744,34 @@ mod tests {
     #[test]
     fn zero_vector_returns_zero_without_nan_and_mismatch_returns_error() {
         let mut idx = HybridIndex::new(None).unwrap();
-        idx.upsert_document(
-            "d1".into(),
-            "a.txt".into(),
-            2,
-            vec![sample_chunk("c1", 0, "hello world", vec![0.0, 0.0])],
-        )
+        idx.upsert_document(IndexRequest {
+            doc_id: "d1".into(),
+            filename: "a.txt".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c1", 0, "hello world", vec![0.0, 0.0])],
+            ..Default::default()
+        })
         .unwrap();
 
         let hits = idx
-            .search("hello", Some(&[1.0, 0.0]), 5, SearchMode::Vector, None)
+            .search(&SearchRequest {
+                query_text: "hello".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Vector,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(hits[0].vector_score, 0.0);
         assert!(!hits[0].score.is_nan());
 
-        let mismatch = idx.upsert_document(
-            "d2".into(),
-            "b.txt".into(),
-            3,
-            vec![sample_chunk("c2", 0, "other", vec![1.0, 0.0, 0.0])],
-        );
+        let mismatch = idx.upsert_document(IndexRequest {
+            doc_id: "d2".into(),
+            filename: "b.txt".into(),
+            dim: 3,
+            chunks: vec![sample_chunk("c2", 0, "other", vec![1.0, 0.0, 0.0])],
+            ..Default::default()
+        });
         assert_eq!(
             mismatch,
             Err(IndexError::DimensionMismatch {
@@ -748,12 +788,13 @@ mod tests {
 
         {
             let mut idx = HybridIndex::new(Some(path.clone())).unwrap();
-            idx.upsert_document(
-                "d1".into(),
-                "persisted.md".into(),
-                2,
-                vec![sample_chunk("c1", 0, "Persistence to disk in Rust", vec![0.6, 0.8])],
-            )
+            idx.upsert_document(IndexRequest {
+                doc_id: "d1".into(),
+                filename: "persisted.md".into(),
+                dim: 2,
+                chunks: vec![sample_chunk("c1", 0, "Persistence to disk in Rust", vec![0.6, 0.8])],
+                ..Default::default()
+            })
             .unwrap();
         }
 
@@ -763,7 +804,12 @@ mod tests {
         assert_eq!(reloaded.embedding_dim(), Some(2));
 
         let hits = reloaded
-            .search("persistence", None, 3, SearchMode::Bm25, None)
+            .search(&SearchRequest {
+                query_text: "persistence".into(),
+                top_k: Some(3),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].filename, "persisted.md");
@@ -780,19 +826,264 @@ mod tests {
         let mut idx = HybridIndex {
             chunks: Vec::new(),
             embedding_dim: None,
-            doc_freqs: HashMap::new(),
-            avg_doc_len: 0.0,
+            tenant_stats: HashMap::new(),
             storage_path: Some(blocking_dir),
         };
 
-        let res = idx.upsert_document(
-            "d1".into(),
-            "fail.md".into(),
-            2,
-            vec![sample_chunk("c1", 0, "Should not remain in memory", vec![1.0, 0.0])],
-        );
+        let res = idx.upsert_document(IndexRequest {
+            doc_id: "d1".into(),
+            filename: "fail.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c1", 0, "Should not remain in memory", vec![1.0, 0.0])],
+            ..Default::default()
+        });
         assert!(matches!(res, Err(IndexError::Persistence(_))));
         assert_eq!(idx.chunk_count(), 0);
         assert_eq!(idx.embedding_dim(), None);
+    }
+
+    #[test]
+    fn same_doc_id_in_different_tenants_is_isolated() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "default".into(),
+            doc_id: "dup".into(),
+            filename: "default.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("dc", 0, "default tenant apples", vec![1.0, 0.0])],
+            ..Default::default()
+        })
+        .unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-a".into(),
+            doc_id: "dup".into(),
+            filename: "a.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("ac", 0, "tenant a oranges", vec![0.0, 1.0])],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(idx.document_count(), 2);
+        assert_eq!(idx.chunk_count(), 2);
+
+        let default_hits = idx
+            .search(&SearchRequest {
+                tenant_id: "default".into(),
+                query_text: "apples oranges".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(default_hits.len(), 1);
+        assert_eq!(default_hits[0].chunk_id, "dc");
+
+        let a_hits = idx
+            .search(&SearchRequest {
+                tenant_id: "tenant-a".into(),
+                query_text: "apples oranges".into(),
+                query_vector: Some(vec![0.0, 1.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(a_hits.len(), 1);
+        assert_eq!(a_hits[0].chunk_id, "ac");
+
+        // Empty tenant sees nothing.
+        let b_hits = idx
+            .search(&SearchRequest {
+                tenant_id: "tenant-b".into(),
+                query_text: "apples".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(b_hits.is_empty());
+
+        // Delete in tenant-a leaves default intact.
+        assert_eq!(idx.delete_document("tenant-a", "dup").unwrap(), 1);
+        assert_eq!(idx.document_count(), 1);
+        assert_eq!(idx.chunk_count(), 1);
+        let after = idx
+            .search(&SearchRequest {
+                tenant_id: "default".into(),
+                query_text: "apples".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].chunk_id, "dc");
+
+        assert_eq!(idx.delete_document("default", "dup").unwrap(), 1);
+        assert_eq!(idx.document_count(), 0);
+    }
+
+    #[test]
+    fn legacy_snapshot_without_tenant_id_loads_as_default() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        fs::write(
+            &path,
+            r#"{"embedding_dim":2,"chunks":[{"chunk_id":"c1","doc_id":"old","filename":"old.md","index":0,"text":"legacy rug textile","vector":[1.0,0.0]}]}"#,
+        )
+        .unwrap();
+
+        let idx = HybridIndex::new(Some(path)).unwrap();
+        assert_eq!(idx.document_count(), 1);
+        let hits = idx
+            .search(&SearchRequest {
+                query_text: "legacy textile".into(),
+                top_k: Some(3),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, "old");
+
+        let a_hits = idx
+            .search(&SearchRequest {
+                tenant_id: "tenant-a".into(),
+                query_text: "legacy textile".into(),
+                top_k: Some(3),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(a_hits.is_empty());
+    }
+
+    #[test]
+    fn bm25_stats_are_per_tenant() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-b".into(),
+            doc_id: "shared".into(),
+            filename: "b.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("bc", 0, "alpha beta gamma", vec![1.0, 0.0])],
+            ..Default::default()
+        })
+        .unwrap();
+        let before = idx
+            .search(&SearchRequest {
+                tenant_id: "tenant-b".into(),
+                query_text: "alpha".into(),
+                top_k: Some(5),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        let score_before = before[0].bm25_score;
+        assert!(score_before > 0.0);
+
+        // Flood tenant-a with documents containing alpha; tenant-b scores must not move.
+        for i in 0..8 {
+            idx.upsert_document(IndexRequest {
+                tenant_id: "tenant-a".into(),
+                doc_id: format!("a{i}"),
+                filename: "a.md".into(),
+                dim: 2,
+                chunks: vec![sample_chunk(
+                    &format!("ac{i}"),
+                    0,
+                    "alpha alpha alpha delta epsilon zeta eta theta",
+                    vec![0.0, 1.0],
+                )],
+                ..Default::default()
+            })
+            .unwrap();
+        }
+
+        let after = idx
+            .search(&SearchRequest {
+                tenant_id: "tenant-b".into(),
+                query_text: "alpha".into(),
+                top_k: Some(5),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].chunk_id, "bc");
+        assert!(
+            (after[0].bm25_score - score_before).abs() < 1e-12,
+            "tenant-b BM25 score changed due to tenant-a documents: {} vs {score_before}",
+            after[0].bm25_score
+        );
+    }
+
+    #[test]
+    fn invalid_tenant_id_is_rejected_on_index_search_and_delete() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        for bad in ["Bad Tenant", "-leading", "UPPER", "", "a b"] {
+            let upsert = idx.upsert_document(IndexRequest {
+                tenant_id: bad.into(),
+                doc_id: "d1".into(),
+                filename: "a.md".into(),
+                dim: 2,
+                chunks: vec![sample_chunk("c1", 0, "text", vec![1.0, 0.0])],
+                ..Default::default()
+            });
+            assert_eq!(
+                upsert,
+                Err(IndexError::BadRequest("Invalid tenant_id.".into())),
+                "upsert tenant={bad:?}"
+            );
+
+            let search = idx.search(&SearchRequest {
+                tenant_id: bad.into(),
+                query_text: "x".into(),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            });
+            assert!(
+                matches!(search, Err(IndexError::BadRequest(ref m)) if m == "Invalid tenant_id."),
+                "search tenant={bad:?}"
+            );
+
+            assert_eq!(
+                idx.delete_document(bad, "d1"),
+                Err(IndexError::BadRequest("Invalid tenant_id.".into())),
+                "delete tenant={bad:?}"
+            );
+        }
+        assert_eq!(idx.chunk_count(), 0);
+    }
+
+    #[test]
+    fn dimension_mismatch_across_tenants_still_conflicts() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-a".into(),
+            doc_id: "d1".into(),
+            filename: "a.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c1", 0, "text", vec![1.0, 0.0])],
+            ..Default::default()
+        })
+        .unwrap();
+        let err = idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-b".into(),
+            doc_id: "d2".into(),
+            filename: "b.md".into(),
+            dim: 3,
+            chunks: vec![sample_chunk("c2", 0, "other", vec![1.0, 0.0, 0.0])],
+            ..Default::default()
+        });
+        assert_eq!(
+            err,
+            Err(IndexError::DimensionMismatch { expected: 2, got: 3 })
+        );
     }
 }

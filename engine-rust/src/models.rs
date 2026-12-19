@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+pub fn default_tenant() -> String {
+    "default".to_string()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
@@ -38,12 +42,26 @@ pub struct IndexChunkInput {
     pub vector: Vec<f32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct IndexRequest {
+    #[serde(default = "default_tenant")]
+    pub tenant_id: String,
     pub doc_id: String,
     pub filename: String,
     pub dim: usize,
     pub chunks: Vec<IndexChunkInput>,
+}
+
+impl Default for IndexRequest {
+    fn default() -> Self {
+        Self {
+            tenant_id: default_tenant(),
+            doc_id: String::new(),
+            filename: String::new(),
+            dim: 0,
+            chunks: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,14 +86,29 @@ impl Default for SearchMode {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct SearchRequest {
+    #[serde(default = "default_tenant")]
+    pub tenant_id: String,
     pub query_text: String,
     pub query_vector: Option<Vec<f32>>,
     pub top_k: Option<usize>,
     #[serde(default)]
     pub mode: SearchMode,
     pub doc_ids: Option<Vec<String>>,
+}
+
+impl Default for SearchRequest {
+    fn default() -> Self {
+        Self {
+            tenant_id: default_tenant(),
+            query_text: String::new(),
+            query_vector: None,
+            top_k: None,
+            mode: SearchMode::Hybrid,
+            doc_ids: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

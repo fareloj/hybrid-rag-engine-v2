@@ -1,5 +1,5 @@
 use engine_rust::index::{tokenize, HybridIndex};
-use engine_rust::models::{IndexChunkInput, SearchMode};
+use engine_rust::models::{IndexChunkInput, IndexRequest, SearchMode, SearchRequest};
 use unicode_normalization::UnicodeNormalization;
 
 fn reference_tokenize(text: &str) -> Vec<String> {
@@ -70,21 +70,12 @@ fn unicode_tokenizer_still_matches_reference_across_nfc_and_nfd() {
 #[test]
 fn fused_term_freqs_preserve_token_len_and_counts_in_bm25() {
     let mut idx = HybridIndex::new(None).unwrap();
-    idx.upsert_document(
-        "d1".into(),
-        "a.md".into(),
-        2,
-        vec![
+    idx.upsert_document(IndexRequest { doc_id: "d1".into(), filename: "a.md".into(), dim: 2, chunks: vec![
             chunk("c1", 0, "Rust RUST rust, rust!", vec![1.0, 0.0]),
             chunk("c2", 1, "rust", vec![0.9, 0.1]),
-        ],
-    )
+        ], ..Default::default() })
     .unwrap();
-    idx.upsert_document(
-        "d2".into(),
-        "b.md".into(),
-        2,
-        vec![
+    idx.upsert_document(IndexRequest { doc_id: "d2".into(), filename: "b.md".into(), dim: 2, chunks: vec![
             chunk(
                 "c3",
                 0,
@@ -92,12 +83,11 @@ fn fused_term_freqs_preserve_token_len_and_counts_in_bm25() {
                 vec![0.0, 1.0],
             ),
             chunk("c4", 1, "other words only", vec![0.2, 0.8]),
-        ],
-    )
+        ], ..Default::default() })
     .unwrap();
 
     let hits = idx
-        .search("rust café", None, 10, SearchMode::Bm25, None)
+        .search(&SearchRequest { query_text: ("rust café").to_string(), query_vector: None, top_k: Some(10), mode: SearchMode::Bm25, doc_ids: None, ..Default::default() })
         .unwrap();
     assert!(!hits.is_empty());
 
