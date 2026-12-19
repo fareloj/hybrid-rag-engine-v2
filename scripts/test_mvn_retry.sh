@@ -14,6 +14,9 @@ mkdir -p "$BIN_DIR"
 cat > "$BIN_DIR/mvn" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$MVN_STUB_LOG"
+if [ -n "${STUB_MESSAGE:-}" ]; then
+  printf '%s\n' "$STUB_MESSAGE" >&2
+fi
 count="$(wc -l < "$MVN_STUB_LOG" | tr -d '[:space:]')"
 fail_count="${FAIL_COUNT:-0}"
 if [ "$count" -le "$fail_count" ]; then
@@ -121,30 +124,99 @@ else
   not_ok "exhausted attempts: reports final failure"
 fi
 
-# 4. Invalid retry settings are rejected before invoking Maven.
+# 4. Invalid retry settings are rejected with exit 2 before invoking Maven.
 new_case
 rc=0
 run_wrapper MVN_RETRY_ATTEMPTS=0 -- -q test || rc=$?
-if [ "$rc" -ne 0 ]; then ok "invalid attempts=0 fails"; else not_ok "invalid attempts=0 fails"; fi
+check_eq "invalid attempts=0: exit 2" "$rc" "2"
 check_calls "invalid attempts=0 makes no mvn call" "0"
 
 new_case
 rc=0
 run_wrapper MVN_RETRY_ATTEMPTS=abc MVN_RETRY_BASE_DELAY=0 -- -q test || rc=$?
-if [ "$rc" -ne 0 ]; then ok "invalid attempts=abc fails"; else not_ok "invalid attempts=abc fails"; fi
+check_eq "invalid attempts=abc: exit 2" "$rc" "2"
 check_calls "invalid attempts=abc makes no mvn call" "0"
 
 new_case
 rc=0
 run_wrapper MVN_RETRY_ATTEMPTS=2 MVN_RETRY_BASE_DELAY=-1 -- -q test || rc=$?
-if [ "$rc" -ne 0 ]; then ok "invalid negative base delay fails"; else not_ok "invalid negative base delay fails"; fi
+check_eq "invalid negative base delay: exit 2" "$rc" "2"
 check_calls "invalid negative base delay makes no mvn call" "0"
 
 new_case
 rc=0
 run_wrapper MVN_RETRY_ATTEMPTS=2 MVN_RETRY_BASE_DELAY=1.5 -- -q test || rc=$?
-if [ "$rc" -ne 0 ]; then ok "invalid fractional base delay fails"; else not_ok "invalid fractional base delay fails"; fi
+check_eq "invalid fractional base delay: exit 2" "$rc" "2"
 check_calls "invalid fractional base delay makes no mvn call" "0"
+
+# 5. Oversized numbers are bounded before arithmetic and never false-succeed.
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=12345678901234567890123456789012345678901234567890 -- -q test || rc=$?
+check_eq "huge attempts: exit 2" "$rc" "2"
+check_calls "huge attempts makes no mvn call" "0"
+
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=101 MVN_RETRY_BASE_DELAY=0 -- -q test || rc=$?
+check_eq "attempts above 100: exit 2" "$rc" "2"
+check_calls "attempts above 100 makes no mvn call" "0"
+
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=2 MVN_RETRY_BASE_DELAY=12345678901234567890123456789012345678901234567890 -- -q test || rc=$?
+check_eq "huge delay: exit 2" "$rc" "2"
+check_calls "huge delay makes no mvn call" "0"
+
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=2 MVN_RETRY_BASE_DELAY=3601 -- -q test || rc=$?
+check_eq "delay above 3600: exit 2" "$rc" "2"
+check_calls "delay above 3600 makes no mvn call" "0"
+
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=100 MVN_RETRY_BASE_DELAY=0 -- -q test || rc=$?
+check_eq "max attempts=100 is accepted" "$rc" "0"
+check_calls "max attempts=100: one mvn call" "1"
+
+new_case
+rc=0
+run_wrapper MVN_RETRY_ATTEMPTS=2 MVN_RETRY_BASE_DELAY=3600 -- -q test || rc=$?
+check_eq "max delay=3600 is accepted" "$rc" "0"
+check_calls "max delay=3600: one mvn call" "1"
+
+# 6. Wrapper logs only attempts/status, never arguments, and keeps Maven output.
+new_case
+rc=0
+run_wrapper STUB_MESSAGE="maven-own-output-visible" -- -q -Dpassword=super-secret-value test || rc=$?
+check_eq "argument redaction: exit 0" "$rc" "0"
+check_calls "argument redaction: one mvn call" "1"
+if [ -f "$STUB_LOG" ] && grep -Fq -- "-Dpassword=super-secret-value" "$STUB_LOG"; then
+  ok "argument redaction: arguments still forwarded to mvn"
+else
+  not_ok "argument redaction: arguments still forwarded to mvn"
+fi
+if [ -f "$OUT_FILE" ] && grep -Fq "maven-own-output-visible" "$OUT_FILE"; then
+  ok "argument redaction: Maven output remains visible"
+else
+  not_ok "argument redaction: Maven output remains visible"
+fi
+if [ -f "$OUT_FILE" ] && grep -Fq "super-secret-value" "$OUT_FILE"; then
+  not_ok "argument redaction: wrapper output hides argument values"
+else
+  ok "argument redaction: wrapper output hides argument values"
+fi
+if [ -f "$OUT_FILE" ] && grep -Fq -- "-Dpassword" "$OUT_FILE"; then
+  not_ok "argument redaction: wrapper output hides argument flags"
+else
+  ok "argument redaction: wrapper output hides argument flags"
+fi
+if [ -f "$OUT_FILE" ] && grep -Fq "attempt 1/5" "$OUT_FILE"; then
+  ok "argument redaction: attempt counts still logged"
+else
+  not_ok "argument redaction: attempt counts still logged"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
