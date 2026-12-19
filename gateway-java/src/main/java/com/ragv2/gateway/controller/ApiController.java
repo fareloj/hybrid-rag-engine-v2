@@ -1,13 +1,11 @@
 package com.ragv2.gateway.controller;
 
 import com.ragv2.gateway.model.Dtos;
-import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -61,19 +59,5 @@ public class ApiController {
     @PostMapping("/query")
     public Dtos.QueryResponse query(@RequestBody Dtos.QueryRequest request) {
         return orchestrator.query(request);
-    }
-
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException ex) {
-        return ResponseEntity.badRequest().body(Map.of("detail", ex.getMessage()));
-    }
-
-    @ExceptionHandler(UpstreamServiceException.class)
-    public ResponseEntity<Map<String, Object>> handleUpstream(UpstreamServiceException ex) {
-        int code = (ex.getStatusCode() >= 400 && ex.getStatusCode() < 600) ? ex.getStatusCode() : 502;
-        return ResponseEntity.status(code).body(Map.of(
-                "service", ex.getService(),
-                "detail", ex.getDetail()
-        ));
     }
 }

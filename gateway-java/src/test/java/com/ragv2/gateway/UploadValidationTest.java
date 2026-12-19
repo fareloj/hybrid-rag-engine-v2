@@ -20,7 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:upload_validation_test;DB_CLOSE_DELAY=-1"
+        "spring.datasource.url=jdbc:h2:mem:upload_validation_test;DB_CLOSE_DELAY=-1",
+        "rag.security.exposure=local"
 })
 class UploadValidationTest {
 

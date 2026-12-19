@@ -25,7 +25,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "rag.ai-python-url=http://127.0.0.1:18081",
         "rag.engine-rust-url=http://127.0.0.1:18082",
         "spring.servlet.multipart.max-file-size=1KB",
-        "spring.servlet.multipart.max-request-size=2KB"
+        "spring.servlet.multipart.max-request-size=2KB",
+        "rag.security.exposure=local"
 })
 class MultipartErrorHandlingTest {
 

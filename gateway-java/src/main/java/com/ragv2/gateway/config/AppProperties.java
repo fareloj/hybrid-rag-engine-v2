@@ -1,6 +1,7 @@
 package com.ragv2.gateway.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 @ConfigurationProperties(prefix = "rag")
 public record AppProperties(
@@ -8,8 +9,10 @@ public record AppProperties(
         String engineRustUrl,
         int chunkSize,
         int chunkOverlap,
-        long maxFileBytes
+        long maxFileBytes,
+        int maxChunksPerDoc
 ) {
+    @ConstructorBinding
     public AppProperties {
         if (aiPythonUrl == null || aiPythonUrl.isBlank()) {
             aiPythonUrl = "http://localhost:8001";
@@ -26,5 +29,18 @@ public record AppProperties(
         if (maxFileBytes <= 0) {
             maxFileBytes = 20L * 1024 * 1024;
         }
+        if (maxChunksPerDoc <= 0) {
+            maxChunksPerDoc = 1000;
+        }
+    }
+
+    public AppProperties(
+            String aiPythonUrl,
+            String engineRustUrl,
+            int chunkSize,
+            int chunkOverlap,
+            long maxFileBytes
+    ) {
+        this(aiPythonUrl, engineRustUrl, chunkSize, chunkOverlap, maxFileBytes, 1000);
     }
 }

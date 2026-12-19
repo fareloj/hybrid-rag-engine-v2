@@ -32,6 +32,25 @@ public class DocumentRepository {
                 .update();
     }
 
+    public int updateReady(String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
+        return jdbc.sql("""
+                UPDATE documents
+                SET filename = :filename,
+                    content_type = :contentType,
+                    size_bytes = :sizeBytes,
+                    status = 'READY',
+                    chunk_count = :chunkCount,
+                    error_message = NULL
+                WHERE doc_id = :docId
+                """)
+                .param("docId", docId)
+                .param("filename", filename)
+                .param("contentType", contentType)
+                .param("sizeBytes", sizeBytes)
+                .param("chunkCount", chunkCount)
+                .update();
+    }
+
     public void markReady(String docId, int chunkCount) {
         jdbc.sql("""
                 UPDATE documents
@@ -56,6 +75,9 @@ public class DocumentRepository {
     }
 
     public Optional<Dtos.DocumentRecord> findById(String docId) {
+        if (jdbc == null) {
+            return Optional.empty();
+        }
         return jdbc.sql("SELECT * FROM documents WHERE doc_id = :docId")
                 .param("docId", docId)
                 .query(this::mapRow)

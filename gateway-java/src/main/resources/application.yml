@@ -1,5 +1,10 @@
 server:
   port: ${PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+    include-exception: false
 
 spring:
   application:
@@ -22,4 +27,20 @@ rag:
   engine-rust-url: ${ENGINE_RUST_URL:http://localhost:8002}
   chunk-size: ${CHUNK_SIZE:800}
   chunk-overlap: ${CHUNK_OVERLAP:120}
-  max-file-bytes: 20971520
+  max-file-bytes: ${RAG_MAX_FILE_BYTES:20971520}
+  max-chunks-per-doc: ${RAG_MAX_CHUNKS_PER_DOC:1000}
+  security:
+    auth-mode: ${RAG_AUTH_MODE:auto}
+    api-key: ${RAG_API_KEY:}
+    api-key-previous: ${RAG_API_KEY_PREVIOUS:}
+    exposure: ${RAG_EXPOSURE:public}
+    allowed-hosts: "${RAG_ALLOWED_HOSTS:localhost,127.0.0.1,[::1],gateway-java,host.docker.internal}"
+  limits:
+    max-query-chars: ${RAG_MAX_QUERY_CHARS:4000}
+    max-json-bytes: ${RAG_MAX_JSON_BYTES:65536}
+    max-ingest-json-bytes: ${RAG_MAX_INGEST_JSON_BYTES:22020096}
+    max-doc-ids: ${RAG_MAX_DOC_IDS:100}
+    max-concurrent-ingests: ${RAG_MAX_CONCURRENT_INGESTS:1}
+    rate-limit-query-per-minute: ${RAG_RATE_LIMIT_QUERY_PER_MINUTE:60}
+    rate-limit-ingest-per-minute: ${RAG_RATE_LIMIT_INGEST_PER_MINUTE:10}
+    rate-limit-auth-failures-per-minute: ${RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE:30}

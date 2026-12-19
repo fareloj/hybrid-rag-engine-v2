@@ -18,11 +18,13 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 @Service
 public class RagOrchestrator {
     private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
     private static final Set<String> VALID_MODES = Set.of("hybrid", "vector", "bm25");
+    private static final Pattern DOC_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
     private static final ExecutorService HEALTH_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final AppProperties properties;
@@ -66,8 +68,8 @@ public class RagOrchestrator {
         boolean healthy = isHealthy(aiPython) && isHealthy(engineRust);
         out.put("status", healthy ? "ok" : "degraded");
         out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.count()));
-        out.put("ai_python", aiPython);
-        out.put("engine_rust", engineRust);
+        out.put("ai_python", sanitizeAiPythonHealth(aiPython));
+        out.put("engine_rust", sanitizeEngineRustHealth(engineRust));
         return out;
     }
 
@@ -75,16 +77,44 @@ public class RagOrchestrator {
         return serviceHealth != null && "ok".equals(serviceHealth.get("status"));
     }
 
+    private static Map<String, Object> sanitizeAiPythonHealth(Map<String, Object> raw) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Object status = raw != null ? raw.get("status") : null;
+        out.put("status", status instanceof String s && !s.isBlank() ? s : "unreachable");
+        out.put("api_key_configured", raw != null && Boolean.TRUE.equals(raw.get("api_key_configured")));
+        Object mode = raw != null ? raw.get("mode") : null;
+        out.put("mode", mode instanceof String m && !m.isBlank() ? m : null);
+        return out;
+    }
+
+    private static Map<String, Object> sanitizeEngineRustHealth(Map<String, Object> raw) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Object status = raw != null ? raw.get("status") : null;
+        out.put("status", status instanceof String s && !s.isBlank() ? s : "unreachable");
+        out.put("document_count", raw != null && raw.get("document_count") instanceof Number n ? n : 0);
+        out.put("chunk_count", raw != null && raw.get("chunk_count") instanceof Number n ? n : 0);
+        Object embeddingDim = raw != null ? raw.get("embedding_dim") : null;
+        out.put("embedding_dim", embeddingDim instanceof Number n ? n : null);
+        return out;
+    }
+
     public List<Dtos.DocumentRecord> listDocuments() {
         return repository.findAll();
     }
 
+    public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
+
     public Dtos.IngestResponse ingest(String rawFilename, String contentType, byte[] bytes) {
+        return ingestWithDocId(null, rawFilename, contentType, bytes).response();
+    }
+
+    public IngestOutcome ingestWithDocId(String requestedDocId, String rawFilename, String contentType, byte[] bytes) {
+        String docId = resolveDocId(requestedDocId);
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("Uploaded file is empty.");
         }
         if (bytes.length > properties.maxFileBytes()) {
-            throw new IllegalArgumentException("File exceeds maximum allowed size of " + properties.maxFileBytes() + " bytes.");
+            throw new PayloadTooLargeException("File exceeds maximum allowed size of " + properties.maxFileBytes() + " bytes.");
         }
 
         String filename = sanitizeFilename(rawFilename);
@@ -100,47 +130,54 @@ public class RagOrchestrator {
             throw new IllegalArgumentException("Unsupported file type '" + ext + "'. Supported: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp");
         }
 
-        String docId = UUID.randomUUID().toString();
-        repository.insertProcessing(docId, filename, effectiveContentType, bytes.length);
-
-        long totalStart = System.nanoTime();
-        boolean indexAttempted = false;
-        try {
-            long t0 = System.nanoTime();
-            Dtos.ParseResponse parsed = aiPythonClient.parse(filename, bytes);
-            long parseMs = elapsedMs(t0);
-
-            long t1 = System.nanoTime();
-            Dtos.ChunkResponse chunked = engineRustClient.chunk(new Dtos.ChunkRequest(
-                    docId,
-                    parsed.text(),
-                    properties.chunkSize(),
-                    properties.chunkOverlap()
-            ));
-            long chunkMs = elapsedMs(t1);
-
-            List<Dtos.ChunkItem> chunks = chunked.chunks() != null ? chunked.chunks() : List.of();
-            if (chunks.isEmpty()) {
-                throw new IllegalArgumentException("Document produced zero chunks after parsing.");
+        synchronized (lockFor(docId)) {
+            boolean existing = repository.findById(docId).isPresent();
+            if (!existing) {
+                repository.insertProcessing(docId, filename, effectiveContentType, bytes.length);
             }
 
-            long t2 = System.nanoTime();
-            List<String> texts = chunks.stream().map(Dtos.ChunkItem::text).toList();
-            Dtos.EmbedResponse embedded = aiPythonClient.embed(texts);
-            long embedMs = elapsedMs(t2);
+            long totalStart = System.nanoTime();
+            boolean indexAttempted = false;
+            try {
+                long t0 = System.nanoTime();
+                Dtos.ParseResponse parsed = aiPythonClient.parse(filename, bytes);
+                long parseMs = elapsedMs(t0);
 
-            if (embedded.vectors() == null || embedded.vectors().size() != chunks.size()) {
-                throw new UpstreamServiceException(502, "ai-python", "Embedding count did not match chunk count.");
-            }
+                long t1 = System.nanoTime();
+                Dtos.ChunkResponse chunked = engineRustClient.chunk(new Dtos.ChunkRequest(
+                        docId,
+                        parsed.text(),
+                        properties.chunkSize(),
+                        properties.chunkOverlap()
+                ));
+                long chunkMs = elapsedMs(t1);
 
-            List<Dtos.IndexChunk> indexChunks = new ArrayList<>(chunks.size());
-            for (int i = 0; i < chunks.size(); i++) {
-                Dtos.ChunkItem c = chunks.get(i);
-                indexChunks.add(new Dtos.IndexChunk(c.chunkId(), c.index(), c.text(), embedded.vectors().get(i)));
-            }
+                List<Dtos.ChunkItem> chunks = chunked.chunks() != null ? chunked.chunks() : List.of();
+                if (chunks.isEmpty()) {
+                    throw new IllegalArgumentException("Document produced zero chunks after parsing.");
+                }
+                if (chunks.size() > properties.maxChunksPerDoc()) {
+                    throw new PayloadTooLargeException(
+                            "Document exceeds maximum allowed chunk count of " + properties.maxChunksPerDoc() + " chunks."
+                    );
+                }
 
-            long t3 = System.nanoTime();
-            synchronized (lockFor(docId)) {
+                long t2 = System.nanoTime();
+                List<String> texts = chunks.stream().map(Dtos.ChunkItem::text).toList();
+                Dtos.EmbedResponse embedded = aiPythonClient.embed(texts);
+                long embedMs = elapsedMs(t2);
+
+                if (embedded.vectors() == null || embedded.vectors().size() != chunks.size()) {
+                    throw new UpstreamServiceException(502, "ai-python", "Embedding count did not match chunk count.");
+                }
+
+                List<Dtos.IndexChunk> indexChunks = new ArrayList<>(chunks.size());
+                for (int i = 0; i < chunks.size(); i++) {
+                    Dtos.ChunkItem c = chunks.get(i);
+                    indexChunks.add(new Dtos.IndexChunk(c.chunkId(), c.index(), c.text(), embedded.vectors().get(i)));
+                }
+
+                long t3 = System.nanoTime();
                 indexAttempted = true;
                 Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
                         docId,
@@ -150,26 +187,47 @@ public class RagOrchestrator {
                 ));
                 long indexMs = elapsedMs(t3);
 
-                repository.markReady(docId, indexed.indexedChunks());
+                if (existing) {
+                    int updated = repository.updateReady(docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
+                    if (updated == 0) {
+                        throw new IllegalStateException("Document disappeared during replace.");
+                    }
+                } else {
+                    repository.markReady(docId, indexed.indexedChunks());
+                }
                 Dtos.DocumentRecord record = repository.findById(docId).orElseThrow();
-                return new Dtos.IngestResponse(
+                Dtos.IngestResponse response = new Dtos.IngestResponse(
                         record,
                         new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
                 );
-            }
-        } catch (RuntimeException ex) {
-            synchronized (lockFor(docId)) {
-                if (indexAttempted) {
-                    try {
-                        engineRustClient.deleteDocument(docId);
-                    } catch (RuntimeException ignored) {
+                return new IngestOutcome(response, !existing);
+            } catch (RuntimeException ex) {
+                if (!existing) {
+                    if (indexAttempted) {
+                        try {
+                            engineRustClient.deleteDocument(docId);
+                        } catch (RuntimeException ignored) {
+                        }
                     }
+                    String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
+                    repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
                 }
-                String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
-                repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
+                throw ex;
             }
-            throw ex;
         }
+    }
+
+    private static String resolveDocId(String requestedDocId) {
+        if (requestedDocId == null) {
+            return UUID.randomUUID().toString();
+        }
+        if (".".equals(requestedDocId) || "..".equals(requestedDocId)
+                || !DOC_ID_PATTERN.matcher(requestedDocId).matches()) {
+            throw new IllegalArgumentException(
+                    "Invalid document id. Use 1-64 characters from A-Z, a-z, 0-9, '.', '_' or '-'."
+            );
+        }
+        return requestedDocId;
     }
 
     public void deleteDocument(String docId) {

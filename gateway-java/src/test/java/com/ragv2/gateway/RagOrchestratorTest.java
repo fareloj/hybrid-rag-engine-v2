@@ -26,7 +26,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:orch_test;DB_CLOSE_DELAY=-1"
+        "spring.datasource.url=jdbc:h2:mem:orch_test;DB_CLOSE_DELAY=-1",
+        "rag.security.exposure=local"
 })
 class RagOrchestratorTest {
 

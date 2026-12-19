@@ -13,7 +13,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:h2:mem:repo_test;DB_CLOSE_DELAY=-1"
+        "spring.datasource.url=jdbc:h2:mem:repo_test;DB_CLOSE_DELAY=-1",
+        "rag.security.exposure=local"
 })
 class DocumentRepositoryTest {
 
