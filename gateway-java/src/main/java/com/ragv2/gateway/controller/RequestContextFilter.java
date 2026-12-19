@@ -49,6 +49,10 @@ public class RequestContextFilter extends OncePerRequestFilter {
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             String method = request.getMethod() != null ? request.getMethod() : "";
             String path = RequestPaths.path(request);
+            int queryIndex = path.indexOf('?');
+            if (queryIndex >= 0) {
+                path = path.substring(0, queryIndex);
+            }
             LOG.info(
                     "request completed method={} path={} status={} duration_ms={}",
                     method,

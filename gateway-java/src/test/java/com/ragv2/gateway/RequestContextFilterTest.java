@@ -67,6 +67,22 @@ class RequestContextFilterTest {
     }
 
     @Test
+    void completionLogStripsQueryStringEmbeddedInRequestUri() throws Exception {
+        RequestContextFilter filter = new RequestContextFilter();
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/healthz?token=query-secret-456");
+        request.addHeader("X-Request-Id", "req-filter-query");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (req, res) -> {
+        });
+
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("request completed method=GET path=/healthz status=200")
+                .doesNotContain("query-secret-456");
+    }
+
+    @Test
     void logsCompletionEventAndClearsMdcWhenChainThrows() {
         RequestContextFilter filter = new RequestContextFilter();
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/ingest");
