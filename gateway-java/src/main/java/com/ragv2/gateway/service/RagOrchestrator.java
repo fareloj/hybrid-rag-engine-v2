@@ -42,8 +42,12 @@ public class RagOrchestrator {
         return locks;
     }
 
-    private Object lockFor(String docId) {
-        return docLocks[Math.floorMod(docId.hashCode(), docLocks.length)];
+    private Object lockFor(String tenantId, String docId) {
+        return docLocks[Math.floorMod((tenantId + "\u0000" + docId).hashCode(), docLocks.length)];
+    }
+
+    private static String tenantOrDefault(String tenantId) {
+        return tenantId == null || tenantId.isBlank() ? "default" : tenantId;
     }
 
     public RagOrchestrator(
@@ -105,24 +109,41 @@ public class RagOrchestrator {
         return out;
     }
 
-    public List<Dtos.DocumentRecord> listDocuments() {
-        return repository.findAll("default");
+    public List<Dtos.DocumentRecord> listDocuments(String tenantId) {
+        return repository.findAll(tenantOrDefault(tenantId));
     }
 
-    public Optional<Dtos.DocumentRecord> findDocument(String docId) {
+    public List<Dtos.DocumentRecord> listDocuments() {
+        return listDocuments("default");
+    }
+
+    public Optional<Dtos.DocumentRecord> findDocument(String tenantId, String docId) {
         if (docId == null) {
             return Optional.empty();
         }
-        return repository.findById("default", docId);
+        return repository.findById(tenantOrDefault(tenantId), docId);
+    }
+
+    public Optional<Dtos.DocumentRecord> findDocument(String docId) {
+        return findDocument("default", docId);
     }
 
     public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
 
+    public Dtos.IngestResponse ingest(String tenantId, String rawFilename, String contentType, byte[] bytes) {
+        return ingestWithDocId(tenantId, null, rawFilename, contentType, bytes).response();
+    }
+
     public Dtos.IngestResponse ingest(String rawFilename, String contentType, byte[] bytes) {
-        return ingestWithDocId(null, rawFilename, contentType, bytes).response();
+        return ingest("default", rawFilename, contentType, bytes);
     }
 
     public IngestOutcome ingestWithDocId(String requestedDocId, String rawFilename, String contentType, byte[] bytes) {
+        return ingestWithDocId("default", requestedDocId, rawFilename, contentType, bytes);
+    }
+
+    public IngestOutcome ingestWithDocId(String tenantId, String requestedDocId, String rawFilename, String contentType, byte[] bytes) {
+        String tenant = tenantOrDefault(tenantId);
         String docId = resolveDocId(requestedDocId);
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("Uploaded file is empty.");
@@ -144,10 +165,10 @@ public class RagOrchestrator {
             throw new IllegalArgumentException("Unsupported file type '" + ext + "'. Supported: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp");
         }
 
-        synchronized (lockFor(docId)) {
-            boolean existing = repository.findById("default", docId).isPresent();
+        synchronized (lockFor(tenant, docId)) {
+            boolean existing = repository.findById(tenant, docId).isPresent();
             if (!existing) {
-                repository.insertProcessing("default", docId, filename, effectiveContentType, bytes.length);
+                repository.insertProcessing(tenant, docId, filename, effectiveContentType, bytes.length);
             }
 
             long totalStart = System.nanoTime();
@@ -194,6 +215,7 @@ public class RagOrchestrator {
                 long t3 = System.nanoTime();
                 indexAttempted = true;
                 Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
+                        tenant,
                         docId,
                         filename,
                         embedded.dim(),
@@ -202,14 +224,14 @@ public class RagOrchestrator {
                 long indexMs = elapsedMs(t3);
 
                 if (existing) {
-                    int updated = repository.updateReady("default", docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
+                    int updated = repository.updateReady(tenant, docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
                     if (updated == 0) {
                         throw new IllegalStateException("Document disappeared during replace.");
                     }
                 } else {
-                    repository.markReady("default", docId, indexed.indexedChunks());
+                    repository.markReady(tenant, docId, indexed.indexedChunks());
                 }
-                Dtos.DocumentRecord record = repository.findById("default", docId).orElseThrow();
+                Dtos.DocumentRecord record = repository.findById(tenant, docId).orElseThrow();
                 Dtos.IngestResponse response = new Dtos.IngestResponse(
                         record,
                         new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
@@ -219,12 +241,12 @@ public class RagOrchestrator {
                 if (!existing) {
                     if (indexAttempted) {
                         try {
-                            engineRustClient.deleteDocument(docId);
+                            engineRustClient.deleteDocument(tenant, docId);
                         } catch (RuntimeException ignored) {
                         }
                     }
                     String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
-                    repository.markFailed("default", docId, message != null ? message : ex.getClass().getSimpleName());
+                    repository.markFailed(tenant, docId, message != null ? message : ex.getClass().getSimpleName());
                 }
                 throw ex;
             }
@@ -244,28 +266,43 @@ public class RagOrchestrator {
         return requestedDocId;
     }
 
-    public void deleteDocument(String docId) {
-        synchronized (lockFor(docId)) {
-            engineRustClient.deleteDocument(docId);
-            repository.deleteById("default", docId);
+    public void deleteDocument(String tenantId, String docId) {
+        String tenant = tenantOrDefault(tenantId);
+        synchronized (lockFor(tenant, docId)) {
+            engineRustClient.deleteDocument(tenant, docId);
+            repository.deleteById(tenant, docId);
         }
     }
 
-    public boolean deleteDocumentIfPresent(String docId) {
+    public void deleteDocument(String docId) {
+        deleteDocument("default", docId);
+    }
+
+    public boolean deleteDocumentIfPresent(String tenantId, String docId) {
         if (docId == null) {
             return false;
         }
-        synchronized (lockFor(docId)) {
-            if (repository.findById("default", docId).isEmpty()) {
+        String tenant = tenantOrDefault(tenantId);
+        synchronized (lockFor(tenant, docId)) {
+            if (repository.findById(tenant, docId).isEmpty()) {
                 return false;
             }
-            engineRustClient.deleteDocument(docId);
-            repository.deleteById("default", docId);
+            engineRustClient.deleteDocument(tenant, docId);
+            repository.deleteById(tenant, docId);
             return true;
         }
     }
 
+    public boolean deleteDocumentIfPresent(String docId) {
+        return deleteDocumentIfPresent("default", docId);
+    }
+
     public Dtos.QueryResponse query(Dtos.QueryRequest request) {
+        return query("default", request);
+    }
+
+    public Dtos.QueryResponse query(String tenantId, Dtos.QueryRequest request) {
+        String tenant = tenantOrDefault(tenantId);
         if (request == null || request.question() == null || request.question().isBlank()) {
             throw new IllegalArgumentException("Question must not be empty.");
         }
@@ -296,6 +333,7 @@ public class RagOrchestrator {
 
         long t1 = System.nanoTime();
         Dtos.SearchResponse searchResp = engineRustClient.search(new Dtos.SearchRequest(
+                tenant,
                 request.question().trim(),
                 queryVector,
                 topK,

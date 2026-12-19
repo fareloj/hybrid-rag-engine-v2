@@ -131,7 +131,7 @@ class DeleteDuringIngestRaceTest {
         }
 
         @Override
-        public Dtos.DeleteIndexResponse deleteDocument(String docId) {
+        public Dtos.DeleteIndexResponse deleteDocument(String tenantId, String docId) {
             int removed = indexedDocs.remove(docId) ? 1 : 0;
             return new Dtos.DeleteIndexResponse(docId, removed);
         }

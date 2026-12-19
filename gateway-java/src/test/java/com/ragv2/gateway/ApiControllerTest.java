@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -39,7 +40,7 @@ class ApiControllerTest {
 
     @Test
     void returns400WhenQuestionBlank() throws Exception {
-        when(orchestrator.query(any())).thenThrow(new IllegalArgumentException("Question must not be empty."));
+        when(orchestrator.query(anyString(), any())).thenThrow(new IllegalArgumentException("Question must not be empty."));
 
         mockMvc.perform(post("/api/query")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -50,7 +51,7 @@ class ApiControllerTest {
 
     @Test
     void mapsUpstream402FromAiPythonCleanly() throws Exception {
-        when(orchestrator.query(any())).thenThrow(new UpstreamServiceException(402, "ai-python", "Your balance is empty"));
+        when(orchestrator.query(anyString(), any())).thenThrow(new UpstreamServiceException(402, "ai-python", "Your balance is empty"));
 
         mockMvc.perform(post("/api/query")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -65,7 +66,7 @@ class ApiControllerTest {
         Dtos.DocumentRecord doc = new Dtos.DocumentRecord(
                 "doc-1", "sample.md", "text/markdown", 12L, "READY", 1, null, Instant.now()
         );
-        when(orchestrator.ingest(any(), any(), any())).thenReturn(
+        when(orchestrator.ingest(anyString(), any(), any(), any())).thenReturn(
                 new Dtos.IngestResponse(doc, new Dtos.IngestTimings(5, 1, 80, 2, 88))
         );
 
@@ -78,7 +79,7 @@ class ApiControllerTest {
 
     @Test
     void listsDocuments() throws Exception {
-        when(orchestrator.listDocuments()).thenReturn(List.of());
+        when(orchestrator.listDocuments(anyString())).thenReturn(List.of());
         mockMvc.perform(get("/api/documents"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray());

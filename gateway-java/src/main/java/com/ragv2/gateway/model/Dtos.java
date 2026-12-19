@@ -79,11 +79,16 @@ public final class Dtos {
     ) {}
 
     public record IndexRequest(
+            @JsonProperty("tenant_id") String tenantId,
             @JsonProperty("doc_id") String docId,
             String filename,
             int dim,
             List<IndexChunk> chunks
-    ) {}
+    ) {
+        public IndexRequest(String docId, String filename, int dim, List<IndexChunk> chunks) {
+            this("default", docId, filename, dim, chunks);
+        }
+    }
 
     public record IndexResponse(
             @JsonProperty("doc_id") String docId,
@@ -93,12 +98,17 @@ public final class Dtos {
     ) {}
 
     public record SearchRequest(
+            @JsonProperty("tenant_id") String tenantId,
             @JsonProperty("query_text") String queryText,
             @JsonProperty("query_vector") List<Double> queryVector,
             @JsonProperty("top_k") int topK,
             String mode,
             @JsonProperty("doc_ids") List<String> docIds
-    ) {}
+    ) {
+        public SearchRequest(String queryText, List<Double> queryVector, int topK, String mode, List<String> docIds) {
+            this("default", queryText, queryVector, topK, mode, docIds);
+        }
+    }
 
     public record SearchHit(
             @JsonProperty("chunk_id") String chunkId,

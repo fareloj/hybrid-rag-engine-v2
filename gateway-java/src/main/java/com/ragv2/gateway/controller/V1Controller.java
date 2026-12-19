@@ -151,7 +151,7 @@ public class V1Controller {
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
     public V1Dtos.QueryResponse query(@RequestBody JsonNode body) {
         V1Dtos.QueryRequest request = V1Validation.parseQueryJson(body, limits);
-        Dtos.QueryResponse response = orchestrator.query(new Dtos.QueryRequest(
+        Dtos.QueryResponse response = orchestrator.query("default", new Dtos.QueryRequest(
                 request.question(),
                 request.topK(),
                 request.mode(),
@@ -175,7 +175,7 @@ public class V1Controller {
 
     @GetMapping("/documents")
     public List<V1Dtos.Document> listDocuments() {
-        List<Dtos.DocumentRecord> records = orchestrator.listDocuments();
+        List<Dtos.DocumentRecord> records = orchestrator.listDocuments("default");
         if (records == null) {
             return List.of();
         }
@@ -185,7 +185,7 @@ public class V1Controller {
     @GetMapping("/documents/{doc_id}")
     public V1Dtos.Document getDocument(@PathVariable("doc_id") String docId) {
         V1Validation.validateDocId(docId);
-        return orchestrator.findDocument(docId)
+        return orchestrator.findDocument("default", docId)
                 .map(V1Controller::toV1Document)
                 .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found."));
     }
@@ -193,7 +193,7 @@ public class V1Controller {
     @DeleteMapping("/documents/{doc_id}")
     public ResponseEntity<Void> deleteDocument(@PathVariable("doc_id") String docId) {
         V1Validation.validateDocId(docId);
-        if (!orchestrator.deleteDocumentIfPresent(docId)) {
+        if (!orchestrator.deleteDocumentIfPresent("default", docId)) {
             throw new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found.");
         }
         return ResponseEntity.noContent().build();
@@ -215,7 +215,7 @@ public class V1Controller {
         }
         try {
             RagOrchestrator.IngestOutcome outcome =
-                    orchestrator.ingestWithDocId(docId, filename, contentType, bytes);
+                    orchestrator.ingestWithDocId("default", docId, filename, contentType, bytes);
             Dtos.DocumentRecord document = outcome.response().document();
             String status = document.status() == null ? "ready" : lowerStatus(document.status());
             V1Dtos.IngestResponse response = new V1Dtos.IngestResponse(

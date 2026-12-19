@@ -37,12 +37,13 @@ public class ApiController {
 
     @GetMapping("/documents")
     public List<Dtos.DocumentRecord> listDocuments() {
-        return orchestrator.listDocuments();
+        return orchestrator.listDocuments("default");
     }
 
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Dtos.IngestResponse> uploadDocument(@RequestParam("file") MultipartFile file) throws IOException {
         Dtos.IngestResponse response = orchestrator.ingest(
+                "default",
                 file.getOriginalFilename(),
                 file.getContentType(),
                 file.getBytes()
@@ -52,12 +53,12 @@ public class ApiController {
 
     @DeleteMapping("/documents/{docId}")
     public ResponseEntity<Void> deleteDocument(@PathVariable String docId) {
-        orchestrator.deleteDocument(docId);
+        orchestrator.deleteDocument("default", docId);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/query")
     public Dtos.QueryResponse query(@RequestBody Dtos.QueryRequest request) {
-        return orchestrator.query(request);
+        return orchestrator.query("default", request);
     }
 }

@@ -254,6 +254,73 @@ class RagOrchestratorTest {
     }
 
     @Test
+    void tenantAwareIngestQueryAndDeleteCarryTenantId() throws Exception {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"tenant.md","text":"Tenant scoped content.","char_count":23,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Tenant scoped content.","char_start":0,"char_end":23}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.8,0.6]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+
+        Dtos.IngestResponse response = orchestrator.ingest(
+                "tenant-a",
+                "tenant.md",
+                "text/markdown",
+                "Tenant scoped content.".getBytes(StandardCharsets.UTF_8)
+        );
+        String docId = response.document().docId();
+
+        assertThat(repository.findById("tenant-a", docId)).isPresent();
+        assertThat(repository.findById("default", docId)).isEmpty();
+        assertThat(orchestrator.findDocument("tenant-a", docId)).isPresent();
+        assertThat(orchestrator.findDocument("default", docId)).isEmpty();
+        assertThat(orchestrator.listDocuments("tenant-a")).extracting(Dtos.DocumentRecord::docId).contains(docId);
+        assertThat(orchestrator.listDocuments("default")).extracting(Dtos.DocumentRecord::docId).doesNotContain(docId);
+
+        engineRustServer.takeRequest(); // /chunk
+        RecordedRequest indexReq = engineRustServer.takeRequest();
+        assertThat(indexReq.getPath()).isEqualTo("/index");
+        assertThat(indexReq.getBody().readUtf8()).contains("\"tenant_id\":\"tenant-a\"");
+
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[]}
+                        """));
+        orchestrator.query("tenant-a", new Dtos.QueryRequest("scoped?", 5, "bm25", null));
+        RecordedRequest searchReq = engineRustServer.takeRequest();
+        assertThat(searchReq.getBody().readUtf8()).contains("\"tenant_id\":\"tenant-a\"");
+
+        // Seed the same doc_id in the default tenant; deleting tenant-a must not touch it.
+        repository.insertProcessing("default", docId, "defaultcopy.md", "text/markdown", 10L);
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","removed_chunks":1}
+                        """));
+        orchestrator.deleteDocument("tenant-a", docId);
+        RecordedRequest deleteReq = engineRustServer.takeRequest();
+        assertThat(deleteReq.getMethod()).isEqualTo("DELETE");
+        assertThat(deleteReq.getPath()).isEqualTo("/documents/" + docId + "?tenant_id=tenant-a");
+        assertThat(repository.findById("tenant-a", docId)).isEmpty();
+        assertThat(repository.findById("default", docId)).isPresent();
+    }
+
+    @Test
     void ingestsImageFileThroughMultimodalPipeline() {
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")

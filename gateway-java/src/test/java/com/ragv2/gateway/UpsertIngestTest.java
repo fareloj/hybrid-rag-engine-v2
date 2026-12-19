@@ -209,7 +209,7 @@ class UpsertIngestTest {
         }
 
         @Override
-        public Dtos.DeleteIndexResponse deleteDocument(String docId) {
+        public Dtos.DeleteIndexResponse deleteDocument(String tenantId, String docId) {
             deleteCalls.incrementAndGet();
             List<Dtos.IndexChunk> removed = indexed.remove(docId);
             return new Dtos.DeleteIndexResponse(docId, removed == null ? 0 : removed.size());

@@ -103,10 +103,10 @@ public class EngineRustClient {
         }
     }
 
-    public Dtos.DeleteIndexResponse deleteDocument(String docId) {
+    public Dtos.DeleteIndexResponse deleteDocument(String tenantId, String docId) {
         try {
             return restClient.delete()
-                    .uri("/documents/{docId}", docId)
+                    .uri("/documents/{docId}?tenant_id={tenantId}", docId, tenantId)
                     .retrieve()
                     .body(Dtos.DeleteIndexResponse.class);
         } catch (RestClientResponseException ex) {

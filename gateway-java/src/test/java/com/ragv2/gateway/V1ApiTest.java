@@ -109,7 +109,7 @@ class V1ApiTest {
                     request.dim()
             );
         });
-        lenient().when(engineRustClient.deleteDocument(anyString()))
+        lenient().when(engineRustClient.deleteDocument(anyString(), anyString()))
                 .thenAnswer(invocation -> new Dtos.DeleteIndexResponse(invocation.getArgument(0), 1));
         lenient().when(engineRustClient.search(any()))
                 .thenReturn(new Dtos.SearchResponse(List.of()));
@@ -445,7 +445,7 @@ class V1ApiTest {
                 .andExpect(header().string("X-Request-Id", "req-del-404"))
                 .andExpect(jsonPath("$.code").value("not_found"))
                 .andExpect(jsonPath("$.request_id").value("req-del-404"));
-        verify(engineRustClient, never()).deleteDocument("missing-1");
+        verify(engineRustClient, never()).deleteDocument("default", "missing-1");
 
         JsonNode created = postJson(
                 "/v1/ingest",
@@ -458,7 +458,7 @@ class V1ApiTest {
                 .andExpect(status().isNoContent())
                 .andExpect(header().string("X-Request-Id", "req-del-ok"))
                 .andExpect(content().string(""));
-        verify(engineRustClient).deleteDocument("doc-del");
+        verify(engineRustClient).deleteDocument("default", "doc-del");
 
         mockMvc.perform(get("/v1/documents/doc-del"))
                 .andExpect(status().isNotFound())
