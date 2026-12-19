@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
@@ -113,6 +114,7 @@ def test_json_formatter_outputs_single_line_json_with_exact_fields_and_extras():
         record.status = 200
         record.duration_ms = 12
         record.custom = object()
+        record.color_message = "\x1b[32mcolored\x1b[0m"
         formatted = JsonFormatter().format(record)
     finally:
         request_id_var.reset(token)
@@ -120,6 +122,7 @@ def test_json_formatter_outputs_single_line_json_with_exact_fields_and_extras():
     assert "\n" not in formatted
     assert "Olá" in formatted
     assert "\\u00e1" not in formatted
+    assert "\x1b" not in formatted
     payload = json.loads(formatted)
     assert set(payload) >= {
         "timestamp",
@@ -134,6 +137,8 @@ def test_json_formatter_outputs_single_line_json_with_exact_fields_and_extras():
         "duration_ms",
         "custom",
     }
+    assert "color_message" not in payload
+    assert "exception_type" not in payload
     assert payload["level"] == "INFO"
     assert payload["service"] == "ai-python"
     assert payload["logger"] == "app.test"
@@ -160,6 +165,37 @@ def test_json_formatter_outputs_single_line_json_with_exact_fields_and_extras():
     payload2 = json.loads(JsonFormatter().format(context_free))
     assert "request_id" not in payload2
     assert payload2["level"] == "WARNING"
+
+
+def test_json_formatter_emits_only_exception_type_when_exc_info_present():
+    record = logging.LogRecord(
+        name="app.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=3,
+        msg="operation failed",
+        args=(),
+        exc_info=(ValueError, ValueError(f"hidden {SECRET}"), None),
+    )
+    formatted = JsonFormatter().format(record)
+    payload = json.loads(formatted)
+    assert payload["exception_type"] == "ValueError"
+    assert "Traceback" not in formatted
+    assert "hidden" not in formatted
+    assert SECRET not in formatted
+    assert "exc_info" not in payload
+    assert "stack_info" not in payload
+
+    clean = logging.LogRecord(
+        name="app.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=4,
+        msg="plain failure",
+        args=(),
+        exc_info=None,
+    )
+    assert "exception_type" not in json.loads(JsonFormatter().format(clean))
 
 
 def test_configure_logging_is_idempotent_and_propagates_uvicorn_to_json_root():
@@ -267,14 +303,14 @@ def test_metrics_endpoint_gets_request_id_header_and_completion_log():
     assert "rag_http_requests_total" in resp.text
 
 
-def test_exception_path_logs_status_500_and_reraises_context_reset():
+def test_exception_path_returns_plain_500_with_request_id_and_logs():
     app = create_app(_settings())
 
     @app.get("/boom")
     async def boom():
         raise RuntimeError(f"boom {SECRET}")
 
-    client = TestClient(app, raise_server_exceptions=False)
+    client = TestClient(app)
     capture = _attach_capture()
     try:
         resp = client.get("/boom", headers={"X-Request-Id": "req-boom-py"})
@@ -282,6 +318,10 @@ def test_exception_path_logs_status_500_and_reraises_context_reset():
         _detach_capture(capture)
 
     assert resp.status_code == 500
+    assert resp.headers["x-request-id"] == "req-boom-py"
+    assert resp.headers["content-type"].startswith("text/plain")
+    assert resp.text == "Internal Server Error"
+    assert SECRET not in resp.text
     assert get_request_id() is None
     completions = _completion_payloads(capture)
     assert len(completions) == 1
@@ -291,44 +331,123 @@ def test_exception_path_logs_status_500_and_reraises_context_reset():
     assert payload["path"] == "/boom"
     assert payload["status"] == 500
     assert SECRET not in "\n".join(capture.lines)
+    metrics = client.get("/metrics")
+    assert metrics.status_code == 200
+    assert 'rag_http_requests_total{method="GET",route="other",status="500"}' in metrics.text
 
 
-async def test_request_context_middleware_reraises_unhandled_exceptions():
+def _asgi_http_scope(path: str = "/explode", request_id: str = "req-explode") -> dict:
+    return {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "query_string": b"token=secret",
+        "headers": [(b"x-request-id", request_id.encode("latin-1"))],
+    }
+
+
+async def _receive_empty():
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+def _async_send(sent: list):
+    async def send(message):
+        sent.append(message)
+
+    return send
+
+
+async def test_request_context_middleware_turns_unhandled_exception_into_500_with_header():
     class _BoomApp:
         async def __call__(self, scope, receive, send):
             raise RuntimeError(f"boom {SECRET}")
 
     middleware = RequestContextMiddleware(_BoomApp())
     sent = []
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/explode",
-        "query_string": b"token=secret",
-        "headers": [(b"x-request-id", b"req-explode")],
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(message):
-        sent.append(message)
-
     capture = _attach_capture()
     try:
-        with pytest.raises(RuntimeError) as exc_info:
-            await middleware(scope, receive, send)
+        await middleware(_asgi_http_scope(), _receive_empty, _async_send(sent))
     finally:
         _detach_capture(capture)
-    assert "boom" in str(exc_info.value)
-    assert sent == []
+
+    assert len(sent) == 2
+    start, body = sent
+    assert start["type"] == "http.response.start"
+    assert start["status"] == 500
+    headers = {name.lower(): value for name, value in start["headers"]}
+    assert headers[b"x-request-id"] == b"req-explode"
+    assert headers[b"content-type"].startswith(b"text/plain")
+    assert body == {
+        "type": "http.response.body",
+        "body": b"Internal Server Error",
+        "more_body": False,
+    }
     assert get_request_id() is None
     completions = _completion_payloads(capture)
     assert len(completions) == 1
     assert completions[0]["status"] == 500
     assert completions[0]["path"] == "/explode"
     assert completions[0]["request_id"] == "req-explode"
-    assert "secret" not in "\n".join(capture.lines)
+    assert SECRET not in "\n".join(capture.lines)
+
+
+async def test_request_context_middleware_reraises_base_exception_logging_499_without_response():
+    class _CancelApp:
+        async def __call__(self, scope, receive, send):
+            raise asyncio.CancelledError()
+
+    middleware = RequestContextMiddleware(_CancelApp())
+    sent = []
+    capture = _attach_capture()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await middleware(
+                _asgi_http_scope("/cancelled", "req-cancel"),
+                _receive_empty,
+                _async_send(sent),
+            )
+    finally:
+        _detach_capture(capture)
+
+    assert sent == []
+    assert get_request_id() is None
+    completions = _completion_payloads(capture)
+    assert len(completions) == 1
+    assert completions[0]["status"] == 499
+    assert completions[0]["status"] != 500
+    assert completions[0]["path"] == "/cancelled"
+    assert completions[0]["request_id"] == "req-cancel"
+
+
+async def test_request_context_middleware_reraises_exception_after_response_started():
+    class _StartedBoomApp:
+        async def __call__(self, scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            raise RuntimeError(f"boom {SECRET}")
+
+    middleware = RequestContextMiddleware(_StartedBoomApp())
+    sent = []
+    capture = _attach_capture()
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            await middleware(
+                _asgi_http_scope("/started", "req-started"),
+                _receive_empty,
+                _async_send(sent),
+            )
+    finally:
+        _detach_capture(capture)
+
+    assert len(sent) == 1
+    assert sent[0]["type"] == "http.response.start"
+    headers = {name.lower(): value for name, value in sent[0]["headers"]}
+    assert headers[b"x-request-id"] == b"req-started"
+    assert get_request_id() is None
+    completions = _completion_payloads(capture)
+    assert len(completions) == 1
+    assert completions[0]["status"] == 200
+    assert completions[0]["path"] == "/started"
+    assert SECRET not in "\n".join(capture.lines)
 
 
 def test_streaming_response_has_header_and_completion_log():
@@ -386,7 +505,6 @@ def _wait_for_health(url: str, proc: subprocess.Popen, deadline: float) -> None:
 
 def test_subprocess_uvicorn_with_no_access_log_emits_json_stdout():
     ai_python_root = Path(__file__).resolve().parents[1]
-    port = _free_port()
     with tempfile.TemporaryDirectory() as tempdir:
         env = os.environ.copy()
         env.update(
@@ -400,54 +518,73 @@ def test_subprocess_uvicorn_with_no_access_log_emits_json_stdout():
                 "EMBEDDING_API_KEY": "",
             }
         )
-        command = [
-            sys.executable,
-            "-u",
-            "-m",
-            "uvicorn",
-            "app.main:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--no-access-log",
-        ]
-        proc = subprocess.Popen(
-            command,
-            cwd=tempdir,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        try:
-            base = f"http://127.0.0.1:{port}"
-            _wait_for_health(f"{base}/health", proc, time.monotonic() + 15)
-
-            req_health = urllib.request.Request(
-                f"{base}/health", headers={"X-Request-Id": "req-subprocess-py"}
+        stdout = ""
+        stderr = ""
+        last_failure = ""
+        success = False
+        for attempt in range(1, 4):
+            port = _free_port()
+            command = [
+                sys.executable,
+                "-u",
+                "-m",
+                "uvicorn",
+                "app.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-access-log",
+            ]
+            proc = subprocess.Popen(
+                command,
+                cwd=tempdir,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
             )
-            with urllib.request.urlopen(req_health, timeout=5) as resp:
-                assert resp.status == 200
-                assert resp.headers["X-Request-Id"] == "req-subprocess-py"
-
-            req_metrics = urllib.request.Request(
-                f"{base}/metrics", headers={"X-Request-Id": "req-subprocess-metrics"}
-            )
-            with urllib.request.urlopen(req_metrics, timeout=5) as resp:
-                assert resp.status == 200
-                assert resp.headers["X-Request-Id"] == "req-subprocess-metrics"
-                metrics_body = resp.read().decode("utf-8")
-            assert "rag_http_requests_total" in metrics_body
-        finally:
-            proc.terminate()
             try:
-                stdout, stderr = proc.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                stdout, stderr = proc.communicate(timeout=10)
+                base = f"http://127.0.0.1:{port}"
+                try:
+                    _wait_for_health(f"{base}/health", proc, time.monotonic() + 15)
+                except AssertionError as exc:
+                    last_failure = f"attempt {attempt}: {exc}"
+                    continue
+
+                req_health = urllib.request.Request(
+                    f"{base}/health", headers={"X-Request-Id": "req-subprocess-py"}
+                )
+                with urllib.request.urlopen(req_health, timeout=5) as resp:
+                    assert resp.status == 200
+                    assert resp.headers["X-Request-Id"] == "req-subprocess-py"
+
+                req_metrics = urllib.request.Request(
+                    f"{base}/metrics", headers={"X-Request-Id": "req-subprocess-metrics"}
+                )
+                with urllib.request.urlopen(req_metrics, timeout=5) as resp:
+                    assert resp.status == 200
+                    assert resp.headers["X-Request-Id"] == "req-subprocess-metrics"
+                    metrics_body = resp.read().decode("utf-8")
+                assert "rag_http_requests_total" in metrics_body
+                success = True
+                break
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    out, err = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    out, err = proc.communicate(timeout=10)
+                stdout, stderr = out, err
+        if not success:
+            raise AssertionError(
+                f"uvicorn subprocess failed after 3 attempts: {last_failure}; "
+                f"stdout={stdout!r}; stderr={stderr!r}"
+            )
 
     assert proc.returncode is not None
     assert "GET /health HTTP/1.1" not in stdout
@@ -462,6 +599,10 @@ def test_subprocess_uvicorn_with_no_access_log_emits_json_stdout():
             raise AssertionError(f"non-JSON uvicorn stdout line: {line!r}; stderr={stderr}") from exc
         assert payload.get("service") == "ai-python"
         assert "message" in payload
+        assert "color_message" not in payload
+        assert "color_message" not in line
+        assert "\x1b" not in line
+        assert "exception_type" not in payload
         payloads.append(payload)
 
     completions = [

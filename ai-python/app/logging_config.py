@@ -17,7 +17,9 @@ request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
 _STANDARD_RECORD_ATTRS = frozenset(
     logging.LogRecord("", 0, "", 0, "", (), None).__dict__.keys()
-) | {"message", "asctime"}
+) | {"message", "asctime", "color_message"}
+
+_INTERNAL_ERROR_BODY = b"Internal Server Error"
 
 request_logger = logging.getLogger("app.request")
 
@@ -42,6 +44,15 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
+        exception_info = record.exc_info
+        if (
+            exception_info
+            and isinstance(exception_info, tuple)
+            and exception_info[0] is not None
+        ):
+            exception_type = getattr(exception_info[0], "__name__", None)
+            if exception_type:
+                payload["exception_type"] = exception_type
         context_request_id = request_id_var.get()
         if context_request_id:
             payload["request_id"] = context_request_id
@@ -134,10 +145,30 @@ class RequestContextMiddleware:
 
         try:
             await self._app(scope, receive, send_wrapper)
-        except BaseException:
-            if not response_started:
+        except BaseException as exc:
+            if isinstance(exc, Exception) and not response_started:
                 status = 500
-            raise
+                await send_wrapper(
+                    {
+                        "type": "http.response.start",
+                        "status": 500,
+                        "headers": [
+                            (b"content-type", b"text/plain; charset=utf-8"),
+                            (b"content-length", str(len(_INTERNAL_ERROR_BODY)).encode("ascii")),
+                        ],
+                    }
+                )
+                await send_wrapper(
+                    {
+                        "type": "http.response.body",
+                        "body": _INTERNAL_ERROR_BODY,
+                        "more_body": False,
+                    }
+                )
+            else:
+                if not response_started and not isinstance(exc, Exception):
+                    status = 499
+                raise
         finally:
             duration_ms = max(0, int(round((time.perf_counter() - start) * 1000)))
             request_logger.info(
