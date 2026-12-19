@@ -474,6 +474,7 @@ class LlmClient:
         stream_attempted = False
         stream_recorded = False
         stream_cancelled = False
+        stream_upstream_error = False
         try:
             try:
                 async with self._client_scope() as client:
@@ -487,6 +488,7 @@ class LlmClient:
                         if response.status_code >= 400:
                             await response.aread()
                             detail = self._extract_error_detail(response)
+                            stream_upstream_error = True
                             yield StreamEvent(
                                 kind="error",
                                 status=response.status_code,
@@ -506,6 +508,7 @@ class LlmClient:
                             try:
                                 data = json.loads(data_text)
                             except ValueError:
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -513,6 +516,7 @@ class LlmClient:
                                 )
                                 return
                             if not isinstance(data, dict):
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -523,6 +527,7 @@ class LlmClient:
                             model = data.get("model")
                             if model is not None:
                                 if not isinstance(model, str):
+                                    stream_upstream_error = True
                                     yield StreamEvent(
                                         kind="error",
                                         status=502,
@@ -536,6 +541,7 @@ class LlmClient:
                             usage_valid = _is_valid_stream_usage(usage)
                             choices = data.get("choices")
                             if not isinstance(choices, list):
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -544,6 +550,7 @@ class LlmClient:
                                 return
                             if not choices:
                                 if not usage_valid:
+                                    stream_upstream_error = True
                                     yield StreamEvent(
                                         kind="error",
                                         status=502,
@@ -554,6 +561,7 @@ class LlmClient:
                                 continue
                             first = choices[0]
                             if not isinstance(first, dict):
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -564,6 +572,7 @@ class LlmClient:
                             if delta is None:
                                 delta = {}
                             elif not isinstance(delta, dict):
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -576,6 +585,7 @@ class LlmClient:
                             if content is None:
                                 continue
                             if not isinstance(content, str):
+                                stream_upstream_error = True
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
@@ -585,6 +595,7 @@ class LlmClient:
                             if content:
                                 yield StreamEvent(kind="delta", text=content)
             except httpx.HTTPError:
+                stream_upstream_error = True
                 yield StreamEvent(
                     kind="error",
                     status=503,
@@ -593,6 +604,7 @@ class LlmClient:
                 return
 
             if not saw_done:
+                stream_upstream_error = True
                 yield StreamEvent(
                     kind="error",
                     status=502,
@@ -610,7 +622,9 @@ class LlmClient:
             stream_cancelled = True
             raise
         finally:
-            if stream_attempted and not stream_recorded and not stream_cancelled:
+            if stream_attempted and not stream_recorded and (
+                not stream_cancelled or stream_upstream_error
+            ):
                 app_metrics.observe_upstream(
                     "generate_stream", "error", time.perf_counter() - stream_start
                 )
