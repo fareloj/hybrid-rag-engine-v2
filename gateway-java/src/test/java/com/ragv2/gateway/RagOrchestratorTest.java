@@ -103,6 +103,137 @@ class RagOrchestratorTest {
     }
 
     @Test
+    void ingestWithDocIdReportsStagesInOrderOnSuccess() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"stages.md","text":"Stage text.","char_count":11,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Stage text.","char_start":0,"char_end":11},{"chunk_id":"c1","index":1,"text":"More.","char_start":11,"char_end":16}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.8,0.6],[0.1,0.9]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":2,"total_chunks":2,"dim":2}
+                        """));
+
+        java.util.List<String> stages = new java.util.ArrayList<>();
+        RagOrchestrator.IngestOutcome outcome = orchestrator.ingestWithDocId(
+                "default",
+                "stage-doc-1",
+                "stages.md",
+                "text/markdown",
+                "Stage text.Mor".getBytes(StandardCharsets.UTF_8),
+                Map.of(),
+                stages::add
+        );
+
+        assertThat(stages).containsExactly("parse", "chunk", "embed", "index");
+        assertThat(outcome.created()).isTrue();
+        assertThat(outcome.response().document().status()).isEqualTo("READY");
+    }
+
+    @Test
+    void ingestWithDocIdReportsStagesOnlyUpToFailurePoint() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"stage-fail.md","text":"Stage fail.","char_count":11,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Stage fail.","char_start":0,"char_end":11}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setResponseCode(503)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"detail":"embed unavailable"}
+                        """));
+
+        java.util.List<String> stages = new java.util.ArrayList<>();
+        assertThatThrownBy(() -> orchestrator.ingestWithDocId(
+                "default",
+                "stage-doc-fail",
+                "stage-fail.md",
+                "text/markdown",
+                "Stage fail.".getBytes(StandardCharsets.UTF_8),
+                Map.of(),
+                stages::add
+        )).isInstanceOf(UpstreamServiceException.class);
+
+        assertThat(stages).containsExactly("parse", "chunk", "embed");
+    }
+
+    @Test
+    void ingestWithDocIdParseFailureReportsOnlyParseStage() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setResponseCode(500)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"detail":"parse unavailable"}
+                        """));
+
+        java.util.List<String> stages = new java.util.ArrayList<>();
+        assertThatThrownBy(() -> orchestrator.ingestWithDocId(
+                "default",
+                "stage-doc-parse-fail",
+                "parse-fail.md",
+                "text/markdown",
+                "Parse fail.".getBytes(StandardCharsets.UTF_8),
+                Map.of(),
+                stages::add
+        )).isInstanceOf(UpstreamServiceException.class);
+
+        assertThat(stages).containsExactly("parse");
+        assertThat(engineRustServer.getRequestCount()).isZero();
+    }
+
+    @Test
+    void orchestratorLetsListenerExceptionsPropagate() {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"listener.md","text":"Listener text.","char_count":14,"page_count":null}
+                        """));
+
+        java.util.List<String> stages = new java.util.ArrayList<>();
+        RagOrchestrator.IngestStageListener listener = stage -> {
+            stages.add(stage);
+            if ("chunk".equals(stage)) {
+                throw new IllegalStateException("listener boom");
+            }
+        };
+        assertThatThrownBy(() -> orchestrator.ingestWithDocId(
+                "default",
+                "stage-doc-listener",
+                "listener.md",
+                "text/markdown",
+                "Listener text.".getBytes(StandardCharsets.UTF_8),
+                Map.of(),
+                listener
+        )).isInstanceOf(IllegalStateException.class)
+                .hasMessage("listener boom");
+
+        assertThat(stages).containsExactly("parse", "chunk");
+    }
+
+    @Test
+    void noopListenerDoesNothing() {
+        RagOrchestrator.IngestStageListener.NOOP.onStage("parse");
+        RagOrchestrator.IngestStageListener.NOOP.onStage("index");
+    }
+
+    @Test
     void marksDocumentFailedWhenEmbeddingReturns402() {
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")

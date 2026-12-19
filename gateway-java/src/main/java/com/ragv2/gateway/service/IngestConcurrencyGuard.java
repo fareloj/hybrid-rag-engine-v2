@@ -11,18 +11,18 @@ public class IngestConcurrencyGuard {
 
     public IngestConcurrencyGuard(LimitsProperties limits) {
         int permits = Math.max(1, limits.maxConcurrentIngests());
-        this.semaphore = new Semaphore(permits);
+        this.semaphore = new Semaphore(permits, true);
     }
 
     public boolean tryAcquire() {
         return semaphore.tryAcquire();
     }
 
-    public void release() {
-        semaphore.release();
+    public void acquire() throws InterruptedException {
+        semaphore.acquire();
     }
 
-    public int availablePermits() {
-        return semaphore.availablePermits();
+    public void release() {
+        semaphore.release();
     }
 }

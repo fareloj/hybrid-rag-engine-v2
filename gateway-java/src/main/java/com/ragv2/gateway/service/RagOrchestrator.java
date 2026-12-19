@@ -152,6 +152,14 @@ public class RagOrchestrator {
 
     public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
 
+    @FunctionalInterface
+    public interface IngestStageListener {
+        IngestStageListener NOOP = stage -> {
+        };
+
+        void onStage(String stage);
+    }
+
     public Dtos.IngestResponse ingest(String tenantId, String rawFilename, String contentType, byte[] bytes) {
         return ingest(tenantId, rawFilename, contentType, bytes, Map.of());
     }
@@ -180,6 +188,19 @@ public class RagOrchestrator {
             byte[] bytes,
             Map<String, String> metadata
     ) {
+        return ingestWithDocId(tenantId, requestedDocId, rawFilename, contentType, bytes, metadata, IngestStageListener.NOOP);
+    }
+
+    public IngestOutcome ingestWithDocId(
+            String tenantId,
+            String requestedDocId,
+            String rawFilename,
+            String contentType,
+            byte[] bytes,
+            Map<String, String> metadata,
+            IngestStageListener listener
+    ) {
+        IngestStageListener effectiveListener = listener == null ? IngestStageListener.NOOP : listener;
         String tenant = tenantOrDefault(tenantId);
         Map<String, String> effectiveMetadata = metadata == null ? Map.of() : metadata;
         String metadataJson = MetadataJson.write(effectiveMetadata);
@@ -213,10 +234,12 @@ public class RagOrchestrator {
             long totalStart = System.nanoTime();
             boolean indexAttempted = false;
             try {
+                effectiveListener.onStage("parse");
                 long t0 = System.nanoTime();
                 Dtos.ParseResponse parsed = aiPythonClient.parse(filename, bytes);
                 long parseMs = elapsedMs(t0);
 
+                effectiveListener.onStage("chunk");
                 long t1 = System.nanoTime();
                 Dtos.ChunkResponse chunked = engineRustClient.chunk(new Dtos.ChunkRequest(
                         docId,
@@ -236,6 +259,7 @@ public class RagOrchestrator {
                     );
                 }
 
+                effectiveListener.onStage("embed");
                 long t2 = System.nanoTime();
                 List<String> texts = chunks.stream().map(Dtos.ChunkItem::text).toList();
                 Dtos.EmbedResponse embedded = aiPythonClient.embed(texts);
@@ -251,6 +275,7 @@ public class RagOrchestrator {
                     indexChunks.add(new Dtos.IndexChunk(c.chunkId(), c.index(), c.text(), embedded.vectors().get(i)));
                 }
 
+                effectiveListener.onStage("index");
                 long t3 = System.nanoTime();
                 indexAttempted = true;
                 Dtos.IndexResponse indexed = engineRustClient.index(new Dtos.IndexRequest(
