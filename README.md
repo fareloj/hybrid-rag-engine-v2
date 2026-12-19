@@ -101,6 +101,14 @@ curl -H "Authorization: Bearer $RAG_API_KEY" http://localhost:8080/v1/documents
 
 Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement, `RAG_API_KEY_PREVIOUS` supports rotation, and local exposure enforces a `Host`/`Origin` allowlist with no CORS headers. Put public deployments behind a TLS reverse proxy.
 
+## Benchmarks
+
+Demo mode on the released `0.1.0` images, measured on one local Windows 11 + Docker Desktop host ([methodology, raw JSON, and scaling](docs/BENCHMARKS.md)); best observed results, not portable guarantees:
+
+- **297 RPS** — peak hybrid query throughput at concurrency 32 (gateway 4 CPUs; 3.86× the 1-CPU default baseline)
+- **5.7 ms p50** — best query latency (BM25, concurrency 1, warm cache; p95 37.1 ms)
+- **50.7 docs/s** — best sequential ingest throughput (24 docs → 72 chunks; 152 chunks/s, warm repeat)
+
 ## Documentation and development
 
 - **[docs/USAGE.md](docs/USAGE.md)** — full guide: deployment, demo vs external AI, `/v1` and legacy `/api` references, auth/security, limits, backup/restore, tests, and troubleshooting.
