@@ -234,6 +234,123 @@ jobs:
       - name: Run smoke test
         run: bash scripts/smoke.sh
 
+      - name: Backup and restore end-to-end
+        run: |
+          set -euo pipefail
+          base_url="http://localhost:8080"
+          token="ragbackup${GITHUB_RUN_ID:-local}$(date +%s)"
+          backup_parent="${RUNNER_TEMP}/rag-backups"
+
+          echo "Ingesting backup-doc (unique token ${token})"
+          body="$(printf '{"text":"Backup restore verification document with unique token %s for index restoration checks.","filename":"backup-doc.md","doc_id":"backup-doc"}' "$token")"
+          code="$(curl -sS -o /tmp/rag-backup-ingest.json -w '%{http_code}' -X POST "${base_url}/v1/ingest" -H "Content-Type: application/json" -d "$body")"
+          if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+            echo "FAIL: ingest backup-doc expected 200/201, got ${code}" >&2
+            cat /tmp/rag-backup-ingest.json >&2 || true
+            exit 1
+          fi
+
+          echo "Running validated backup"
+          bash scripts/backup.sh --output "$backup_parent" --yes
+          backup_dir="$(ls -td "${backup_parent}"/ragv2-backup-* | head -n 1)"
+          echo "Backup directory: ${backup_dir}"
+          test -f "${backup_dir}/manifest.json"
+          test -f "${backup_dir}/gateway-data.tar.gz"
+          test -f "${backup_dir}/rust-index-data.tar.gz"
+
+          echo "Ingesting after-backup-doc"
+          body="$(printf '{"text":"Document ingested after the backup; restore must remove it.","filename":"after-backup-doc.md","doc_id":"after-backup-doc"}')"
+          code="$(curl -sS -o /tmp/rag-after-ingest.json -w '%{http_code}' -X POST "${base_url}/v1/ingest" -H "Content-Type: application/json" -d "$body")"
+          if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+            echo "FAIL: ingest after-backup-doc expected 200/201, got ${code}" >&2
+            cat /tmp/rag-after-ingest.json >&2 || true
+            exit 1
+          fi
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "${base_url}/v1/documents/after-backup-doc")"
+          if [ "$code" != "200" ]; then
+            echo "FAIL: after-backup-doc should be readable before restore, got ${code}" >&2
+            exit 1
+          fi
+
+          echo "Restoring from ${backup_dir}"
+          bash scripts/restore.sh --from "$backup_dir" --yes
+          echo "Restore step finished; verifying stack and data"
+
+          # Restore waits for health internally; also poll the public
+          # endpoints briefly in case the gateway needs a moment.
+          for attempt in $(seq 1 30); do
+            code="$(curl -sS -o /tmp/rag-healthz.json -w '%{http_code}' "${base_url}/healthz" || true)"
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "FAIL: GET /healthz expected 200 after restore, got ${code}" >&2
+            exit 1
+          fi
+          curl -fsS "${base_url}/api/health" -o /tmp/rag-api-health.json
+          python3 - <<'PY'
+          import json
+          with open("/tmp/rag-api-health.json", encoding="utf-8") as fh:
+              health = json.load(fh)
+          assert health.get("status") == "ok", health
+          print("api health OK after restore")
+          PY
+
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "${base_url}/v1/documents/backup-doc")"
+          if [ "$code" != "200" ]; then
+            echo "FAIL: backup-doc expected 200 after restore, got ${code}" >&2
+            exit 1
+          fi
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "${base_url}/v1/documents/after-backup-doc")"
+          if [ "$code" != "404" ]; then
+            echo "FAIL: after-backup-doc expected 404 after restore, got ${code}" >&2
+            exit 1
+          fi
+
+          query_body="$(printf '{"question":"%s","mode":"bm25","top_k":5}' "$token")"
+          code="$(curl -sS -o /tmp/rag-restore-query.json -w '%{http_code}' -X POST "${base_url}/v1/query" -H "Content-Type: application/json" -d "$query_body")"
+          if [ "$code" != "200" ]; then
+            echo "FAIL: POST /v1/query expected 200 after restore, got ${code}" >&2
+            cat /tmp/rag-restore-query.json >&2 || true
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("/tmp/rag-restore-query.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          sources = [s.get("doc_id") for s in data.get("sources", [])]
+          assert "backup-doc" in sources, f"BM25 query after restore did not return backup-doc: sources={sources}"
+          print("BM25 query after restore returned backup-doc (Rust index restored)")
+          PY
+          echo "Backup/restore end-to-end verified"
+
+      - name: Show backup diagnostics on failure
+        if: failure()
+        run: |
+          backup_parent="${RUNNER_TEMP}/rag-backups"
+          if [ -d "$backup_parent" ]; then
+            echo "Backup directory listing:"
+            find "$backup_parent" -maxdepth 2 -type f -printf '%p %s bytes\n' || ls -laR "$backup_parent"
+            backup_dir="$(ls -td "${backup_parent}"/ragv2-backup-* 2>/dev/null | head -n 1 || true)"
+            if [ -n "${backup_dir:-}" ] && [ -f "${backup_dir}/manifest.json" ]; then
+              echo "Manifest summary:"
+              python3 - "${backup_dir}/manifest.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              m = json.load(fh)
+          print("format_version:", m.get("format_version"))
+          print("created_at:", m.get("created_at"))
+          print("volumes:", m.get("volumes"))
+          print("include_ollama:", m.get("include_ollama"))
+          print("services_running:", m.get("services_running"))
+          for f in m.get("files", []):
+              print("file:", f.get("name"), f.get("bytes"), "bytes sha256:", (f.get("sha256") or "")[:16] + "...")
+          PY
+            fi
+          else
+            echo "No backup directory found under ${backup_parent}"
+          fi
+
       - name: Show logs on failure
         if: failure()
         run: docker compose -f compose.yaml -f compose.dev.yaml logs --no-color

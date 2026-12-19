@@ -154,13 +154,14 @@ as a fallback reference.
 
 ## 4. Soak tests
 
-`scripts/soak_test.py` (stdlib only) exercises the published gateway:
+The soak harness (`scripts/soak_test.py`, stdlib only, added with the
+remaining Front 4 tasks) exercises the published gateway:
 periodic health/query cycles plus ingest/read/delete cycles, reporting
 request counts, error rate, and p50/p95/p99 latencies, and failing on the
 configured error-rate/p95 thresholds. Raise the gateway rate limits
 (`RAG_RATE_LIMIT_*`) for load runs and never print the API key. A nightly
-workflow runs it against the demo stack and uploads the JSON report; see
-`scripts/test_soak.py` for the harness tests.
+workflow will run it against the demo stack and upload the JSON report;
+see `scripts/test_soak.py` for the harness tests once added.
 
 ## 5. CI matrix and Docker smoke
 
@@ -168,8 +169,15 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the Python, Java, and
 Rust unit suites, benchmark-harness tests, setup/monitoring/backup-restore
 stub tests, Compose config validation (with no `.env`), and — on Ubuntu —
 Docker smoke jobs. The smoke job additionally exercises real
-backup/restore: ingest a document, back up, ingest a second document,
-restore, and verify the first document (and BM25 query hits against the
-restored Rust index) survive while the second is gone. Heavy Docker/Ollama
+backup/restore on the dev stack: ingest `backup-doc` (containing a unique
+token), run `bash scripts/backup.sh --output "$RUNNER_TEMP/rag-backups" --yes`,
+ingest `after-backup-doc`, restore with
+`bash scripts/restore.sh --from "$backup_dir" --yes`, then verify
+`/healthz` and `/api/health` are ok, `backup-doc` is present,
+`after-backup-doc` returns 404, and a BM25 `POST /v1/query` for the unique
+token returns `backup-doc` in `sources` (proving the Rust index was
+restored, not just gateway metadata). On failure the job prints the backup
+directory listing and a manifest summary (volume names/sizes/checksum
+prefixes only — no secrets). Heavy Docker/Ollama
 validation is CI-only; locally, prefer the stub suites and Compose config
 checks with an empty temp env file.
