@@ -1,0 +1,60 @@
+# Optional local-embeddings overlay: runs Ollama inside the Compose network.
+# Ollama is internal-only (no host ports); model weights live in ollama_data.
+# Pull the embedding model explicitly first (foreground, idempotent when cached):
+#   docker compose -f compose.yaml -f compose.ollama.yaml --profile pull run --rm ollama-pull
+# Then start the stack (plain `up` never runs ollama-pull):
+#   docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
+# Select it in .env with EMBEDDING_PROVIDER=ollama (see .env.example).
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ollama:
+    image: ollama/ollama:0.40.24
+    pull_policy: missing
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+    expose:
+      - "11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "${OLLAMA_CPUS:-2.0}"
+          memory: "${OLLAMA_MEMORY_LIMIT:-2g}"
+
+  ollama-pull:
+    image: ollama/ollama:0.40.24
+    pull_policy: missing
+    profiles: ["pull"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      OLLAMA_HOST: "http://ollama:11434"
+      OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'ollama pull "$$OLLAMA_EMBEDDING_MODEL"'
+    logging: *default-logging
+
+volumes:
+  ollama_data:

@@ -18,6 +18,10 @@ services:
       - no-new-privileges:true
     environment:
       AI_MODE: "${AI_MODE:-auto}"
+      EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-auto}"
+      LLM_PROVIDER: "${LLM_PROVIDER:-auto}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://ollama:11434}"
+      OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}"
       EMBED_BATCH_SIZE: "${EMBED_BATCH_SIZE:-32}"
       OPENCODE_GO_KEY: "${OPENCODE_GO_KEY:-}"
       LLM_API_KEY: "${LLM_API_KEY:-}"

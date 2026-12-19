@@ -91,6 +91,17 @@ jobs:
           AI_PYTHON_WORKERS: "4"
         run: docker compose -f compose.yaml -f compose.benchmark.yaml config -q
 
+      - name: Validate Ollama compose overlay
+        run: docker compose -f compose.yaml -f compose.ollama.yaml config -q
+
+      - name: Validate Ollama compose overlay with dev overlay
+        run: docker compose -f compose.yaml -f compose.ollama.yaml -f compose.dev.yaml config -q
+
+      - name: Validate Ollama pull profile
+        env:
+          AI_PYTHON_WORKERS: "4"
+        run: docker compose -f compose.yaml -f compose.ollama.yaml --profile pull config -q
+
   smoke:
     name: Docker smoke (dev compose, demo mode)
     runs-on: ubuntu-latest
