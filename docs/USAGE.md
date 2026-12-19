@@ -465,10 +465,10 @@ Provider errors, stack traces, SQL, internal hosts/URLs, and keys are never expo
 | --- | --- |
 | `GET /healthz` | Liveness: `{"status":"ok"}`. |
 | `GET /v1/health` | Minimal aggregate health: `{status, documents, chunks}`; `200` when healthy, `503` with `status: "degraded"` otherwise. |
-| `POST /v1/ingest` | Ingest text via JSON or a file via multipart; creates (`201`) or replaces (`200`) by `doc_id`. |
+| `POST /v1/ingest` | Ingest text via JSON or a file via multipart with optional flat metadata; creates (`201`) or replaces (`200`) by `doc_id`. |
 | `POST /v1/query` | Synchronous retrieval-augmented answer with cited sources. |
-| `GET /v1/documents` | List document metadata (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`. |
-| `GET /v1/documents/{doc_id}` | Get one document; `404` when missing. |
+| `GET /v1/documents` | List document metadata including flat `metadata` (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`. |
+| `GET /v1/documents/{doc_id}` | Get one document including `metadata` (always an object, `{}` by default); `404` when missing. |
 | `DELETE /v1/documents/{doc_id}` | Delete a document and its chunks; `204` on success, `404` when missing. |
 | `GET /v1/openapi.yaml` | Static OpenAPI 3.1.1 YAML contract. |
 
@@ -480,13 +480,15 @@ JSON body:
 {
   "text": "Warranty policy: the warranty period is 12 months for all products.",
   "filename": "faq.md",
-  "doc_id": "faq"
+  "doc_id": "faq",
+  "metadata": { "source": "faq", "policy": "warranty" }
 }
 ```
 
 - `text` is required, UTF-8, non-empty/non-blank, up to 20 MiB, and must not contain NUL bytes.
 - `filename` is optional; defaults to `notes.md`; JSON ingest accepts `.md` or `.txt` only, up to 255 characters, with no path separators, NUL, or control characters.
 - `doc_id` is optional; when supplied it must match `^[A-Za-z0-9._-]{1,64}$` and must not be `.` or `..`. When omitted, a UUID is generated.
+- `metadata` is optional flat string metadata: a JSON object with at most 32 entries, keys matching `^[A-Za-z0-9._-]{1,64}$`, string values up to 256 characters without ISO control characters, and compact serialized JSON at most 4096 UTF-8 bytes. Missing or JSON `null` means `{}`. Replacing a document replaces its metadata with the new request's metadata (replacing without `metadata` clears it to `{}`). `GET /v1/documents` and `GET /v1/documents/{doc_id}` always include `metadata` as an object; legacy `GET /api/documents` includes the additive field too.
 - Unknown fields, including `url` and `callback_url`, are rejected with `400 validation_error`.
 
 Multipart body (`multipart/form-data`):
@@ -494,10 +496,12 @@ Multipart body (`multipart/form-data`):
 ```bash
 curl -X POST http://localhost:8080/v1/ingest \
   -F "file=@README.md" \
-  -F "doc_id=readme"
+  -F "doc_id=readme" \
+  -F 'metadata={"source":"readme","team":"docs"}'
 ```
 
 - `file` is required and accepts `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`; `doc_id` is optional.
+- `metadata` is optional and carries the same flat metadata rules as JSON ingest, encoded as a JSON object string. The multipart field allowlist is `file`, `doc_id`, and `metadata`.
 - PDF requires `%PDF-`; PNG, JPEG (`FF D8 FF`), and WebP (`RIFF....WEBP`) magic bytes are validated. `.md`/`.txt` must be valid UTF-8 without NUL bytes.
 - Multipart requests are limited to 25 MiB; files to 20 MiB.
 
@@ -565,7 +569,7 @@ With zero hits, `/v1/query` returns `200` with the fallback answer, `model: null
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `validation_error` | Malformed JSON, unknown field (including `url`/`callback_url`), invalid `doc_id`/filename, blank/oversized question, too many `doc_ids`, or invalid `mode`. |
+| `400` | `validation_error` | Malformed JSON, unknown field (including `url`/`callback_url`), invalid `doc_id`/filename, invalid metadata or metadata filters, blank/oversized question, too many `doc_ids`, or invalid query options such as `mode`. |
 | `401` | `unauthorized` | Missing or invalid API key; includes `WWW-Authenticate: Bearer realm="ragv2"`. |
 | `403` | `forbidden_host` / `forbidden_origin` | Local-exposure `Host` allowlist or same-origin `Origin` check failed. |
 | `404` | `not_found` | Unknown route or document. |
@@ -685,6 +689,7 @@ Validation highlights:
 - Multipart filenames: path components stripped/sanitized; extension allowlist `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.webp`; magic bytes verified for PDF/PNG/JPEG/WebP; text validated as UTF-8 without NUL.
 - Query `top_k` is clamped to `1..20` (not an error); invalid `mode` is `400`.
 - Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
+- Document metadata is optional flat string key/value data: at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, values strings up to 256 characters without ISO control characters, and compact serialized JSON at most 4096 UTF-8 bytes. Omitted or JSON `null` metadata means `{}`. Metadata is tenant-scoped and never visible to other tenants; replacing a document replaces its metadata.
 - Tenant isolation comes from the authenticated key's tenant (section 9): `doc_ids` is only a retrieval filter within that tenant, not an authorization boundary. With only the legacy key or open-local mode, everything belongs to the `default` tenant, as before.
 
 ## 11. Configuration reference
@@ -721,7 +726,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 Two named volumes hold all state and must be backed up and restored **together**:
 
-Schema migrations: the gateway H2 schema is managed by Flyway (`db/migration/`). `V1__baseline.sql` recreates the pre-existing (≤0.2.0) `documents` table, and `V2__tenancy.sql` converts it to a composite `(tenant_id, doc_id)` primary key, copying existing rows into the `default` tenant (existing databases are baselined at version 1, so no documents are lost). The Rust index snapshot likewise gained a per-chunk `tenant_id`; snapshots written before this change load as tenant `default`. Back up the two volumes together (below) so gateway metadata and the engine index stay consistent across the migration.
+Schema migrations: the gateway H2 schema is managed by Flyway (`db/migration/`). `V1__baseline.sql` recreates the pre-existing (≤0.2.0) `documents` table, `V2__tenancy.sql` converts it to a composite `(tenant_id, doc_id)` primary key, copying existing rows into the `default` tenant (existing databases are baselined at version 1, so no documents are lost), and `V3__document_metadata.sql` adds the `metadata_json` column with default `'{}'` so existing rows start with empty metadata. The Rust index snapshot likewise gained a per-chunk `tenant_id` and `metadata` map; snapshots written before these changes load as tenant `default` with empty metadata. Back up the two volumes together (below) so gateway metadata and the engine index stay consistent across the migration.
 
 - `gateway_data` → `/data` in `gateway-java` (H2 metadata)
 - `rust_index_data` → `/data` in `engine-rust` (`index.json`)

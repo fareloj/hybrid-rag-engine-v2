@@ -131,19 +131,36 @@ public class RagOrchestrator {
     public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
 
     public Dtos.IngestResponse ingest(String tenantId, String rawFilename, String contentType, byte[] bytes) {
-        return ingestWithDocId(tenantId, null, rawFilename, contentType, bytes).response();
+        return ingest(tenantId, rawFilename, contentType, bytes, Map.of());
+    }
+
+    public Dtos.IngestResponse ingest(String tenantId, String rawFilename, String contentType, byte[] bytes, Map<String, String> metadata) {
+        return ingestWithDocId(tenantId, null, rawFilename, contentType, bytes, metadata).response();
     }
 
     public Dtos.IngestResponse ingest(String rawFilename, String contentType, byte[] bytes) {
-        return ingest("default", rawFilename, contentType, bytes);
+        return ingest("default", rawFilename, contentType, bytes, Map.of());
     }
 
     public IngestOutcome ingestWithDocId(String requestedDocId, String rawFilename, String contentType, byte[] bytes) {
-        return ingestWithDocId("default", requestedDocId, rawFilename, contentType, bytes);
+        return ingestWithDocId("default", requestedDocId, rawFilename, contentType, bytes, Map.of());
     }
 
     public IngestOutcome ingestWithDocId(String tenantId, String requestedDocId, String rawFilename, String contentType, byte[] bytes) {
+        return ingestWithDocId(tenantId, requestedDocId, rawFilename, contentType, bytes, Map.of());
+    }
+
+    public IngestOutcome ingestWithDocId(
+            String tenantId,
+            String requestedDocId,
+            String rawFilename,
+            String contentType,
+            byte[] bytes,
+            Map<String, String> metadata
+    ) {
         String tenant = tenantOrDefault(tenantId);
+        Map<String, String> effectiveMetadata = metadata == null ? Map.of() : metadata;
+        String metadataJson = MetadataJson.write(effectiveMetadata);
         String docId = resolveDocId(requestedDocId);
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("Uploaded file is empty.");
@@ -168,7 +185,7 @@ public class RagOrchestrator {
         synchronized (lockFor(tenant, docId)) {
             boolean existing = repository.findById(tenant, docId).isPresent();
             if (!existing) {
-                repository.insertProcessing(tenant, docId, filename, effectiveContentType, bytes.length);
+                repository.insertProcessing(tenant, docId, filename, effectiveContentType, bytes.length, metadataJson);
             }
 
             long totalStart = System.nanoTime();
@@ -219,12 +236,13 @@ public class RagOrchestrator {
                         docId,
                         filename,
                         embedded.dim(),
-                        indexChunks
+                        indexChunks,
+                        effectiveMetadata
                 ));
                 long indexMs = elapsedMs(t3);
 
                 if (existing) {
-                    int updated = repository.updateReady(tenant, docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
+                    int updated = repository.updateReady(tenant, docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks(), metadataJson);
                     if (updated == 0) {
                         throw new IllegalStateException("Document disappeared during replace.");
                     }

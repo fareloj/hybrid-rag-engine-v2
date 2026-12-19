@@ -1,0 +1,1 @@
+ALTER TABLE documents ADD COLUMN metadata_json VARCHAR(4096) NOT NULL DEFAULT '{}';

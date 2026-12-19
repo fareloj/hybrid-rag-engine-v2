@@ -1,5 +1,7 @@
 package com.ragv2.gateway;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.client.AiPythonClient;
 import com.ragv2.gateway.client.EngineRustClient;
 import com.ragv2.gateway.config.AppProperties;
@@ -19,7 +21,9 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.client.RestClient;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         "rag.security.exposure=local"
 })
 class RagOrchestratorTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Autowired
     private DocumentRepository repository;
@@ -193,6 +198,18 @@ class RagOrchestratorTest {
             }
 
             @Override
+            public void insertProcessing(
+                    String tenantId,
+                    String docId,
+                    String filename,
+                    String contentType,
+                    long sizeBytes,
+                    String metadataJson
+            ) {
+                repository.insertProcessing(tenantId, docId, filename, contentType, sizeBytes, metadataJson);
+            }
+
+            @Override
             public void markReady(String tenantId, String docId, int chunkCount) {
                 throw new RuntimeException("DB disk full");
             }
@@ -352,5 +369,91 @@ class RagOrchestratorTest {
         assertThat(response.document().status()).isEqualTo("READY");
         assertThat(response.document().filename()).isEqualTo("photo.jpg");
         assertThat(response.document().chunkCount()).isEqualTo(1);
+    }
+
+    @Test
+    void ingestForwardsMetadataToRepositoryAndEngineAndDefaultsToEmptyMap() throws Exception {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"meta.md","text":"Metadata content.","char_count":18,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Metadata content.","char_start":0,"char_end":17}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.7,0.3]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("source", "runbook");
+        metadata.put("tier", "gold");
+        Dtos.IngestResponse response = orchestrator.ingest(
+                "tenant-meta",
+                "meta.md",
+                "text/markdown",
+                "Metadata content.".getBytes(StandardCharsets.UTF_8),
+                metadata
+        );
+        String docId = response.document().docId();
+
+        assertThat(response.document().metadata()).containsExactlyEntriesOf(metadata);
+        assertThat(repository.findById("tenant-meta", docId).orElseThrow().metadata())
+                .containsExactlyEntriesOf(metadata);
+        assertThat(repository.findById("default", docId)).isEmpty();
+
+        engineRustServer.takeRequest(); // /chunk
+        RecordedRequest indexReq = engineRustServer.takeRequest();
+        assertThat(indexReq.getPath()).isEqualTo("/index");
+        JsonNode indexBody = MAPPER.readTree(indexReq.getBody().readUtf8());
+        assertThat(indexBody.path("tenant_id").asText()).isEqualTo("tenant-meta");
+        assertThat(indexBody.path("metadata").isObject()).isTrue();
+        assertThat(indexBody.path("metadata").path("source").asText()).isEqualTo("runbook");
+        assertThat(indexBody.path("metadata").path("tier").asText()).isEqualTo("gold");
+
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"filename":"plain.md","text":"Plain content.","char_count":14,"page_count":null}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"chunks":[{"chunk_id":"c0","index":0,"text":"Plain content.","char_start":0,"char_end":14}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[0.7,0.3]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"doc_id":"any","indexed_chunks":1,"total_chunks":1,"dim":2}
+                        """));
+
+        Dtos.IngestResponse plain = orchestrator.ingest(
+                "tenant-meta",
+                "plain.md",
+                "text/markdown",
+                "Plain content.".getBytes(StandardCharsets.UTF_8)
+        );
+        assertThat(plain.document().metadata()).isEmpty();
+        assertThat(repository.findById("tenant-meta", plain.document().docId()).orElseThrow().metadata()).isEmpty();
+
+        engineRustServer.takeRequest(); // /chunk
+        RecordedRequest plainIndexReq = engineRustServer.takeRequest();
+        JsonNode plainIndexBody = MAPPER.readTree(plainIndexReq.getBody().readUtf8());
+        assertThat(plainIndexBody.path("metadata").isObject()).isTrue();
+        assertThat(plainIndexBody.path("metadata").isEmpty()).isTrue();
     }
 }

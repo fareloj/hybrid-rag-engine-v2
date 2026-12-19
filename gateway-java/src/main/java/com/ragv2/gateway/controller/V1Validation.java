@@ -1,15 +1,22 @@
 package com.ragv2.gateway.controller;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.model.V1Dtos;
 import com.ragv2.gateway.service.ApiProblemException;
+import com.ragv2.gateway.service.MetadataJson;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -20,7 +27,12 @@ public final class V1Validation {
             Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
     private static final Set<String> VALID_MODES = Set.of("hybrid", "vector", "bm25");
     private static final Pattern SAFE_FIELD_NAME = Pattern.compile("^[A-Za-z0-9_.-]{1,64}$");
-    private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id");
+    private static final Pattern METADATA_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    private static final int MAX_METADATA_ENTRIES = 32;
+    private static final int MAX_METADATA_VALUE_LENGTH = 256;
+    private static final int MAX_METADATA_JSON_BYTES = 4096;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id", "metadata");
     private static final Set<String> QUERY_FIELDS = Set.of("question", "top_k", "mode", "doc_ids");
 
     private V1Validation() {
@@ -59,7 +71,103 @@ public final class V1Validation {
             }
             docId = validateDocId(docIdNode.textValue());
         }
-        return new V1Dtos.IngestJsonRequest(text, filename, docId);
+        Map<String, String> metadata = parseMetadata(body.get("metadata"));
+        return new V1Dtos.IngestJsonRequest(text, filename, docId, metadata);
+    }
+
+    public static Map<String, String> parseMetadata(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return Map.of();
+        }
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("Field 'metadata' must be a JSON object with string values.");
+        }
+        return validateMetadataObject(node, "metadata");
+    }
+
+    public static Map<String, String> parseMetadataString(String raw) {
+        if (raw == null) {
+            return Map.of();
+        }
+        if (raw.isBlank()) {
+            throw new IllegalArgumentException("Field 'metadata' must be a JSON object with string values.");
+        }
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(raw);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalArgumentException("Field 'metadata' must be a JSON object with string values.");
+        }
+        if (node == null || node.isNull()) {
+            return Map.of();
+        }
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("Field 'metadata' must be a JSON object with string values.");
+        }
+        return validateMetadataObject(node, "metadata");
+    }
+
+    public static Map<String, String> validateMetadataFilter(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("Field 'metadata_filters' must be a JSON object with string values.");
+        }
+        if (node.isEmpty()) {
+            return null;
+        }
+        return validateMetadataObject(node, "metadata_filters");
+    }
+
+    private static Map<String, String> validateMetadataObject(JsonNode node, String fieldName) {
+        if (node.size() > MAX_METADATA_ENTRIES) {
+            throw new IllegalArgumentException(
+                    "Field '" + fieldName + "' must not contain more than " + MAX_METADATA_ENTRIES + " entries."
+            );
+        }
+        Map<String, String> metadata = new LinkedHashMap<>();
+        var fields = node.fields();
+        while (fields.hasNext()) {
+            Map.Entry<String, JsonNode> entry = fields.next();
+            String key = entry.getKey();
+            if (key == null || !METADATA_KEY_PATTERN.matcher(key).matches()) {
+                throw new IllegalArgumentException(
+                        "Field '" + fieldName + "' contains an invalid key. Keys must match ^[A-Za-z0-9._-]{1,64}$."
+                );
+            }
+            JsonNode valueNode = entry.getValue();
+            if (valueNode == null || !valueNode.isTextual()) {
+                throw new IllegalArgumentException(
+                        "Field '" + fieldName + "' values must be strings."
+                );
+            }
+            String value = valueNode.textValue();
+            if (value.length() > MAX_METADATA_VALUE_LENGTH) {
+                throw new IllegalArgumentException(
+                        "Field '" + fieldName + "' values must be at most " + MAX_METADATA_VALUE_LENGTH + " characters."
+                );
+            }
+            for (int i = 0; i < value.length(); i++) {
+                if (Character.isISOControl(value.charAt(i))) {
+                    throw new IllegalArgumentException(
+                            "Field '" + fieldName + "' values must not contain control characters."
+                    );
+                }
+            }
+            metadata.put(key, value);
+        }
+        if (metadata.isEmpty()) {
+            return Map.of();
+        }
+        int serializedBytes = MetadataJson.write(metadata).getBytes(StandardCharsets.UTF_8).length;
+        if (serializedBytes > MAX_METADATA_JSON_BYTES) {
+            throw new IllegalArgumentException(
+                    "Field '" + fieldName + "' exceeds maximum serialized size of "
+                            + MAX_METADATA_JSON_BYTES + " bytes."
+            );
+        }
+        return Collections.unmodifiableMap(metadata);
     }
 
     public static V1Dtos.QueryRequest parseQueryJson(JsonNode body, LimitsProperties limits) {

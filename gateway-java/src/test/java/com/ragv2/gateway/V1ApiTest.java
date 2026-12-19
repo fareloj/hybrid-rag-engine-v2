@@ -253,6 +253,218 @@ class V1ApiTest {
     }
 
     @Test
+    void ingestJsonStoresMetadataInDocumentResponsesAndReplaceClearsOrUpdatesIt() throws Exception {
+        MvcResult createdResult = mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Catalog content\",\"doc_id\":\"meta-json-1\","
+                                + "\"metadata\":{\"source\":\"faq\",\"tag\":\"warranty\"}}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.doc_id").value("meta-json-1"))
+                .andReturn();
+        JsonNode created = MAPPER.readTree(createdResult.getResponse().getContentAsString());
+        assertThat(fieldNames(created)).containsExactlyInAnyOrder("doc_id", "filename", "status", "chunks", "created");
+        assertThat(created.has("metadata")).isFalse();
+
+        mockMvc.perform(get("/v1/documents/meta-json-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.filename").value("notes.md"))
+                .andExpect(jsonPath("$.metadata.source").value("faq"))
+                .andExpect(jsonPath("$.metadata.tag").value("warranty"));
+
+        MvcResult listResult = mockMvc.perform(get("/v1/documents"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode listed = MAPPER.readTree(listResult.getResponse().getContentAsString());
+        assertThat(listed.get(0).path("metadata").path("source").asText()).isEqualTo("faq");
+        assertThat(listed.get(0).path("metadata").path("tag").asText()).isEqualTo("warranty");
+
+        mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].doc_id").value("meta-json-1"))
+                .andExpect(jsonPath("$[0].status").value("READY"))
+                .andExpect(jsonPath("$[0].metadata.source").value("faq"))
+                .andExpect(jsonPath("$[0].metadata.tag").value("warranty"));
+
+        assertThat(documentRepository.findById("default", "meta-json-1").orElseThrow().metadata())
+                .containsEntry("source", "faq")
+                .containsEntry("tag", "warranty");
+
+        // Replace without metadata clears stored metadata in H2 and in the index request.
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Replacement content\",\"doc_id\":\"meta-json-1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.created").value(false));
+        MvcResult cleared = mockMvc.perform(get("/v1/documents/meta-json-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata").isMap())
+                .andExpect(jsonPath("$.metadata.source").doesNotExist())
+                .andReturn();
+        assertThat(MAPPER.readTree(cleared.getResponse().getContentAsString()).path("metadata").isEmpty()).isTrue();
+        assertThat(documentRepository.findById("default", "meta-json-1").orElseThrow().metadata()).isEmpty();
+
+        // Replace with metadata updates stored metadata.
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Third content\",\"doc_id\":\"meta-json-1\","
+                                + "\"metadata\":{\"kind\":\"updated\"}}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/v1/documents/meta-json-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata.kind").value("updated"))
+                .andExpect(jsonPath("$.metadata.source").doesNotExist());
+        assertThat(documentRepository.findById("default", "meta-json-1").orElseThrow().metadata())
+                .containsExactlyEntriesOf(Map.of("kind", "updated"));
+
+        ArgumentCaptor<Dtos.IndexRequest> captor = ArgumentCaptor.forClass(Dtos.IndexRequest.class);
+        verify(engineRustClient, times(3)).index(captor.capture());
+        List<Dtos.IndexRequest> requests = captor.getAllValues();
+        assertThat(requests.get(0).metadata()).containsEntry("source", "faq").containsEntry("tag", "warranty");
+        assertThat(requests.get(1).metadata()).isEmpty();
+        assertThat(requests.get(2).metadata()).containsExactlyEntriesOf(Map.of("kind", "updated"));
+    }
+
+    @Test
+    void documentsIncludeEmptyMetadataByDefaultAndTreatJsonNullAsAbsent() throws Exception {
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Default metadata\",\"doc_id\":\"meta-default-1\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"Null metadata\",\"doc_id\":\"meta-null-1\",\"metadata\":null}"))
+                .andExpect(status().isCreated());
+
+        for (String docId : List.of("meta-default-1", "meta-null-1")) {
+            MvcResult detail = mockMvc.perform(get("/v1/documents/{docId}", docId))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode doc = MAPPER.readTree(detail.getResponse().getContentAsString());
+            assertThat(doc.path("metadata").isObject()).as("docId=%s metadata", docId).isTrue();
+            assertThat(doc.path("metadata").isEmpty()).as("docId=%s metadata", docId).isTrue();
+            assertThat(doc.has("error_message")).isFalse();
+            assertThat(documentRepository.findById("default", docId).orElseThrow().metadata()).isEmpty();
+        }
+
+        MvcResult list = mockMvc.perform(get("/v1/documents"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode listed = MAPPER.readTree(list.getResponse().getContentAsString());
+        assertThat(listed).hasSize(2);
+        for (JsonNode doc : listed) {
+            assertThat(doc.path("metadata").isObject()).isTrue();
+            assertThat(doc.path("metadata").isEmpty()).isTrue();
+        }
+        mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].metadata").isMap());
+    }
+
+    @Test
+    void ingestJsonRejectsInvalidMetadataBeforeUpstreamCalls() throws Exception {
+        List<String> invalidBodies = List.of(
+                "{\"text\":\"ok\",\"metadata\":[]}",
+                "{\"text\":\"ok\",\"metadata\":\"text\"}",
+                "{\"text\":\"ok\",\"metadata\":1}",
+                "{\"text\":\"ok\",\"metadata\":true}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":1}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":true}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":null}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":[]}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":{}}}",
+                "{\"text\":\"ok\",\"metadata\":{\"bad key\":\"v\"}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":\"" + "a".repeat(257) + "\"}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":\"a\\u0001b\"}}",
+                "{\"text\":\"ok\",\"metadata\":{\"k\":\"a\\nb\"}}"
+        );
+        for (String body : invalidBodies) {
+            MvcResult result = mockMvc.perform(post("/v1/ingest")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"))
+                    .andReturn();
+            assertThat(result.getResponse().getContentAsString()).doesNotContain("a".repeat(257));
+        }
+        verifyNoInteractions(aiPythonClient, engineRustClient);
+    }
+
+    @Test
+    void multipartIngestAcceptsMetadataJsonStringIncludingNull() throws Exception {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "upload.md", "text/markdown", "Upload body".getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/v1/ingest").file(file)
+                        .param("doc_id", "mp-meta-ok")
+                        .param("metadata", "{\"source\":\"upload\",\"dept\":\"legal\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.doc_id").value("mp-meta-ok"));
+
+        mockMvc.perform(get("/v1/documents/mp-meta-ok"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata.source").value("upload"))
+                .andExpect(jsonPath("$.metadata.dept").value("legal"));
+        assertThat(documentRepository.findById("default", "mp-meta-ok").orElseThrow().metadata())
+                .containsEntry("source", "upload")
+                .containsEntry("dept", "legal");
+
+        MockMultipartFile nullMetaFile = new MockMultipartFile(
+                "file", "upload-null.md", "text/markdown", "Upload body".getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/v1/ingest").file(nullMetaFile)
+                        .param("doc_id", "mp-meta-null")
+                        .param("metadata", "null"))
+                .andExpect(status().isCreated());
+        MvcResult nullMeta = mockMvc.perform(get("/v1/documents/mp-meta-null"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadata").isMap())
+                .andReturn();
+        assertThat(MAPPER.readTree(nullMeta.getResponse().getContentAsString()).path("metadata").isEmpty()).isTrue();
+    }
+
+    @Test
+    void multipartIngestRejectsInvalidMetadataAndUnknownFieldsBeforeUpstreamCalls() throws Exception {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "upload.md", "text/markdown", "Upload body".getBytes(StandardCharsets.UTF_8)
+        );
+        List<String> invalidMetadata = List.of(
+                "",
+                "   ",
+                "{broken",
+                "[]",
+                "\"text\"",
+                "{\"k\":1}",
+                "{\"k\":true}",
+                "{\"k\":null}",
+                "{\"bad key\":\"x\"}",
+                "{\"k\":\"a\\u0001b\"}",
+                "{\"k\":\"" + "a".repeat(257) + "\"}"
+        );
+        for (String metadata : invalidMetadata) {
+            mockMvc.perform(multipart("/v1/ingest").file(file).param("metadata", metadata))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"));
+        }
+
+        mockMvc.perform(multipart("/v1/ingest").file(file)
+                        .param("metadata", "{\"k\":\"v\"}")
+                        .param("extra", "1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("validation_error"));
+
+        MockMultipartFile extraFile = new MockMultipartFile(
+                "callback_url", null, "text/plain", "http://evil.example".getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/v1/ingest").file(file).file(extraFile))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("validation_error"));
+
+        verifyNoInteractions(aiPythonClient, engineRustClient);
+    }
+
+    @Test
     void multipartIngestCreatesAndUpsertsDocumentWithDocId() throws Exception {
         MockMultipartFile first = new MockMultipartFile(
                 "file",

@@ -98,13 +98,21 @@ public class V1Controller {
             );
         }
         String contentType = V1Validation.contentTypeForExtension(request.filename());
-        return ingest(RequestIdentity.from(httpRequest).tenant(), request.docId(), request.filename(), contentType, bytes);
+        return ingest(
+                RequestIdentity.from(httpRequest).tenant(),
+                request.docId(),
+                request.filename(),
+                contentType,
+                bytes,
+                request.metadata()
+        );
     }
 
     @PostMapping(value = "/ingest", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<V1Dtos.IngestResponse> ingestMultipart(
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "doc_id", required = false) String docId,
+            @RequestParam(value = "metadata", required = false) String metadata,
             MultipartHttpServletRequest multipartRequest
     ) {
         if (declaredContentLength(multipartRequest) > MAX_MULTIPART_REQUEST_BYTES) {
@@ -116,6 +124,7 @@ public class V1Controller {
         if (docId != null) {
             V1Validation.validateDocId(docId);
         }
+        Map<String, String> parsedMetadata = V1Validation.parseMetadataString(metadata);
         String filename = V1Validation.validateMultipartFilename(file.getOriginalFilename());
         if (file.isEmpty() || file.getSize() == 0) {
             throw new IllegalArgumentException("Uploaded file is empty.");
@@ -147,7 +156,14 @@ public class V1Controller {
         if (contentType.length() > 128) {
             throw new IllegalArgumentException("Content type exceeds maximum allowed length of 128 characters.");
         }
-        return ingest(RequestIdentity.from(multipartRequest).tenant(), docId, filename, contentType, bytes);
+        return ingest(
+                RequestIdentity.from(multipartRequest).tenant(),
+                docId,
+                filename,
+                contentType,
+                bytes,
+                parsedMetadata
+        );
     }
 
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -206,7 +222,8 @@ public class V1Controller {
             String docId,
             String filename,
             String contentType,
-            byte[] bytes
+            byte[] bytes,
+            Map<String, String> metadata
     ) {
         if (!ingestConcurrencyGuard.tryAcquire()) {
             throw new ApiProblemException(
@@ -218,7 +235,7 @@ public class V1Controller {
         }
         try {
             RagOrchestrator.IngestOutcome outcome =
-                    orchestrator.ingestWithDocId(tenantId, docId, filename, contentType, bytes);
+                    orchestrator.ingestWithDocId(tenantId, docId, filename, contentType, bytes, metadata);
             Dtos.DocumentRecord document = outcome.response().document();
             String status = document.status() == null ? "ready" : lowerStatus(document.status());
             V1Dtos.IngestResponse response = new V1Dtos.IngestResponse(
@@ -243,7 +260,8 @@ public class V1Controller {
                 record.sizeBytes(),
                 record.status() == null ? null : lowerStatus(record.status()),
                 record.chunkCount(),
-                record.createdAt()
+                record.createdAt(),
+                record.metadata() == null ? Map.of() : record.metadata()
         );
     }
 
@@ -254,7 +272,7 @@ public class V1Controller {
     private static void rejectUnknownMultipartFields(MultipartHttpServletRequest request) {
         Set<String> parameterNames = request.getParameterMap().keySet();
         for (String name : parameterNames) {
-            if (!"doc_id".equals(name)) {
+            if (!"doc_id".equals(name) && !"metadata".equals(name)) {
                 throw new IllegalArgumentException("Unknown field '" + safeFieldName(name) + "' is not allowed.");
             }
         }

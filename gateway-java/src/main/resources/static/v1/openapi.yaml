@@ -10,6 +10,10 @@ info:
     Limits: query/control JSON body <= 64 KiB; ingest JSON body <= 21 MiB; file/text <= 20 MiB
     UTF-8; multipart request <= 25 MiB; question up to 4000 characters; doc_ids up to 100 items
     (each up to 64 characters); max 1000 chunks per document (excess rejected with 413).
+    Optional flat string metadata accepts at most 32 entries; keys match ^[A-Za-z0-9._-]{1,64}$;
+    values are strings up to 256 characters without ISO control characters; compact serialized
+    JSON is at most 4096 UTF-8 bytes. Missing or JSON null metadata means {}; replacing a
+    document replaces its metadata.
     Unknown fields, including url and callback_url, are rejected with 400 validation_error.
     No CORS headers are sent. Authentication uses static keys configured at the gateway only
     (legacy RAG_API_KEY / RAG_API_KEY_PREVIOUS, or RAG_API_KEYS / RAG_API_KEYS_FILE entries with
@@ -66,12 +70,16 @@ paths:
       operationId: ingestDocument
       summary: Ingest text or a file into the knowledge base
       description: |
-        Accepts application/json ({text, filename?="notes.md", doc_id?}) or multipart/form-data
-        (file + optional doc_id). JSON filenames must be .md or .txt. Multipart supports
-        .pdf, .md, .txt, .png, .jpg, .jpeg and .webp with magic-byte checks (PDF %PDF-, PNG,
-        JPEG FF D8 FF, WebP RIFF....WEBP); text files reject NUL bytes and must be valid UTF-8.
-        The request is staged and serialized per doc_id: a new document returns 201, replacing
-        an existing doc_id returns 200, and a failed replace preserves the previous READY row
+        Accepts application/json ({text, filename?="notes.md", doc_id?, metadata?}) or
+        multipart/form-data (file + optional doc_id + optional metadata JSON string). JSON
+        filenames must be .md or .txt. Multipart supports .pdf, .md, .txt, .png, .jpg, .jpeg
+        and .webp with magic-byte checks (PDF %PDF-, PNG, JPEG FF D8 FF, WebP RIFF....WEBP);
+        text files reject NUL bytes and must be valid UTF-8. Optional metadata stores flat string
+        key/value pairs (at most 32 entries, keys ^[A-Za-z0-9._-]{1,64}$, string values up to
+        256 characters without ISO control characters, compact JSON up to 4096 UTF-8 bytes);
+        omitted or JSON null means {}. The request is staged and serialized per doc_id: a new
+        document returns 201, replacing an existing doc_id returns 200 and replaces metadata
+        with the new request's metadata, and a failed replace preserves the previous READY row
         and chunks. At most one ingest runs concurrently by default; busy returns 503 with
         Retry-After: 1. Exceeding RAG_MAX_CHUNKS_PER_DOC (default 1000 chunks) returns 413.
       security:
@@ -408,9 +416,16 @@ components:
           type: string
           pattern: "^[A-Za-z0-9._-]{1,64}$"
           description: "Optional client-chosen document id for idempotent upsert. '.' and '..' are rejected."
+        metadata:
+          type: object
+          maxProperties: 32
+          additionalProperties:
+            type: string
+            maxLength: 256
+          description: "Optional flat string metadata. At most 32 entries; keys match ^[A-Za-z0-9._-]{1,64}$; values are at most 256 characters without ISO control characters; compact serialized JSON is at most 4096 UTF-8 bytes. Missing or JSON null means {}."
     IngestMultipartRequest:
       type: object
-      description: Multipart ingestion body (file plus optional doc_id). Request limit 25 MiB; file limit 20 MiB. Unknown fields (including url/callback_url) are rejected with 400.
+      description: Multipart ingestion body (file plus optional doc_id and metadata). Request limit 25 MiB; file limit 20 MiB. Unknown fields (including url/callback_url) are rejected with 400.
       additionalProperties: false
       required:
         - file
@@ -423,6 +438,9 @@ components:
           type: string
           pattern: "^[A-Za-z0-9._-]{1,64}$"
           description: "Optional client-chosen document id for upsert. '.' and '..' are rejected."
+        metadata:
+          type: string
+          description: "Optional JSON object string using the same flat metadata rules as JSON ingest (at most 32 entries; keys ^[A-Za-z0-9._-]{1,64}$; string values up to 256 characters without ISO control characters; compact JSON up to 4096 UTF-8 bytes). Omitted or JSON null means {}."
     IngestResponse:
       type: object
       additionalProperties: false
@@ -523,7 +541,7 @@ components:
     Document:
       type: object
       additionalProperties: false
-      description: Document metadata. Status is lowercase and error_message is intentionally omitted on /v1.
+      description: Document metadata. Status is lowercase and error_message is intentionally omitted on /v1. metadata is always an object and defaults to {}.
       required:
         - doc_id
         - filename
@@ -532,6 +550,7 @@ components:
         - status
         - chunk_count
         - created_at
+        - metadata
       properties:
         doc_id:
           type: string
@@ -549,6 +568,11 @@ components:
         created_at:
           type: string
           format: date-time
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+          description: "Flat document metadata (always an object; {} when absent)."
     HealthResponse:
       type: object
       additionalProperties: false

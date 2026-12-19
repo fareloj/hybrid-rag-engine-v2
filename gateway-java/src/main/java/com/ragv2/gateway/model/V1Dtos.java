@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 public final class V1Dtos {
     private V1Dtos() {
@@ -12,8 +13,12 @@ public final class V1Dtos {
     public record IngestJsonRequest(
             String text,
             String filename,
-            @JsonProperty("doc_id") String docId
+            @JsonProperty("doc_id") String docId,
+            @JsonProperty("metadata") Map<String, String> metadata
     ) {
+        public IngestJsonRequest(String text, String filename, String docId) {
+            this(text, filename, docId, Map.of());
+        }
     }
 
     public record QueryRequest(
@@ -58,8 +63,24 @@ public final class V1Dtos {
             @JsonProperty("size_bytes") long sizeBytes,
             String status,
             @JsonProperty("chunk_count") int chunkCount,
-            @JsonProperty("created_at") Instant createdAt
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("metadata") Map<String, String> metadata
     ) {
+        public Document {
+            metadata = metadata == null ? Map.of() : metadata;
+        }
+
+        public Document(
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                String status,
+                int chunkCount,
+                Instant createdAt
+        ) {
+            this(docId, filename, contentType, sizeBytes, status, chunkCount, createdAt, Map.of());
+        }
     }
 
     public record HealthResponse(

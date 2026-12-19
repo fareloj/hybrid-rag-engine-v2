@@ -96,6 +96,19 @@ class UpsertIngestTest {
         }
 
         @Override
+        public void insertProcessing(
+                String tenantId,
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                String metadataJson
+        ) {
+            insertProcessingCalls.incrementAndGet();
+            delegate.insertProcessing(tenantId, docId, filename, contentType, sizeBytes, metadataJson);
+        }
+
+        @Override
         public void markReady(String tenantId, String docId, int chunkCount) {
             markReadyCalls.incrementAndGet();
             if (markReadyFailure != null) {
@@ -117,6 +130,23 @@ class UpsertIngestTest {
                 throw updateReadyFailure;
             }
             return delegate.updateReady(tenantId, docId, filename, contentType, sizeBytes, chunkCount);
+        }
+
+        @Override
+        public int updateReady(
+                String tenantId,
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                int chunkCount,
+                String metadataJson
+        ) {
+            updateReadyCalls.incrementAndGet();
+            if (updateReadyFailure != null) {
+                throw updateReadyFailure;
+            }
+            return delegate.updateReady(tenantId, docId, filename, contentType, sizeBytes, chunkCount, metadataJson);
         }
 
         @Override

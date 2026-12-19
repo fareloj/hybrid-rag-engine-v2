@@ -50,6 +50,31 @@ class DeleteDuringIngestRaceTest {
         }
 
         @Override
+        public void insertProcessing(
+                String tenantId,
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                String metadataJson
+        ) {
+            delegate.insertProcessing(tenantId, docId, filename, contentType, sizeBytes, metadataJson);
+        }
+
+        @Override
+        public int updateReady(
+                String tenantId,
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                int chunkCount,
+                String metadataJson
+        ) {
+            return delegate.updateReady(tenantId, docId, filename, contentType, sizeBytes, chunkCount, metadataJson);
+        }
+
+        @Override
         public void markReady(String tenantId, String docId, int chunkCount) {
             delegate.markReady(tenantId, docId, chunkCount);
         }

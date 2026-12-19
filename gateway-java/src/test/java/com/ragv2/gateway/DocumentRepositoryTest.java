@@ -8,8 +8,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @TestPropertySource(properties = {
@@ -69,5 +71,68 @@ class DocumentRepositoryTest {
         assertThat(repository.deleteById("tenant-a", "shared-1")).isEqualTo(1);
         assertThat(repository.findById("tenant-a", "shared-1")).isEmpty();
         assertThat(repository.findById("default", "shared-1")).isPresent();
+    }
+
+    @Test
+    void storesAndReplacesMetadataJsonPerTenantWithLegacyDefaults() {
+        repository.insertProcessing(
+                "meta-default", "shared-meta", "a.md", "text/markdown", 10L,
+                "{\"source\":\"h2\",\"tier\":\"one\"}"
+        );
+        repository.insertProcessing(
+                "meta-tenant", "shared-meta", "b.md", "text/markdown", 20L,
+                "{\"source\":\"other\"}"
+        );
+        repository.insertProcessing("meta-default", "legacy-overload", "c.md", "text/markdown", 30L);
+
+        assertThat(repository.findById("meta-default", "shared-meta").orElseThrow().metadata())
+                .containsEntry("source", "h2")
+                .containsEntry("tier", "one");
+        assertThat(repository.findById("meta-tenant", "shared-meta").orElseThrow().metadata())
+                .containsExactlyEntriesOf(Map.of("source", "other"));
+        assertThat(repository.findById("meta-default", "legacy-overload").orElseThrow().metadata()).isEmpty();
+
+        repository.markReady("meta-default", "shared-meta", 3);
+        assertThat(repository.findById("meta-default", "shared-meta").orElseThrow().metadata())
+                .containsEntry("source", "h2");
+
+        int updated = repository.updateReady(
+                "meta-default", "shared-meta", "a2.md", "text/markdown", 11L, 4,
+                "{\"source\":\"updated\"}"
+        );
+        assertThat(updated).isEqualTo(1);
+        assertThat(repository.findById("meta-default", "shared-meta").orElseThrow().metadata())
+                .containsExactlyEntriesOf(Map.of("source", "updated"));
+        assertThat(repository.findById("meta-tenant", "shared-meta").orElseThrow().metadata())
+                .containsExactlyEntriesOf(Map.of("source", "other"));
+
+        int legacyUpdated = repository.updateReady("meta-default", "legacy-overload", "c2.md", "text/markdown", 31L, 1);
+        assertThat(legacyUpdated).isEqualTo(1);
+        assertThat(repository.findById("meta-default", "legacy-overload").orElseThrow().metadata()).isEmpty();
+
+        assertThat(repository.findAll("meta-default"))
+                .filteredOn(doc -> doc.docId().equals("shared-meta"))
+                .singleElement()
+                .satisfies(doc -> assertThat(doc.metadata()).containsExactlyEntriesOf(Map.of("source", "updated")));
+    }
+
+    @Test
+    void malformedStoredMetadataThrowsIllegalStateWithoutLeakingContent() {
+        repository.insertProcessing(
+                "meta-bad", "bad-json", "bad.md", "text/markdown", 5L,
+                "{\"k\":\"TOP_SECRET_META\""
+        );
+        assertThatThrownBy(() -> repository.findById("meta-bad", "bad-json"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining("TOP_SECRET_META")
+                .hasMessageNotContaining("bad-json");
+
+        repository.insertProcessing(
+                "meta-bad", "bad-type", "bad2.md", "text/markdown", 5L,
+                "{\"k\":42}"
+        );
+        assertThatThrownBy(() -> repository.findById("meta-bad", "bad-type"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining("42");
     }
 }

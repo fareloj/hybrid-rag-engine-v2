@@ -1,6 +1,7 @@
 package com.ragv2.gateway.repository;
 
 import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.service.MetadataJson;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -20,9 +21,20 @@ public class DocumentRepository {
     }
 
     public void insertProcessing(String tenantId, String docId, String filename, String contentType, long sizeBytes) {
+        insertProcessing(tenantId, docId, filename, contentType, sizeBytes, "{}");
+    }
+
+    public void insertProcessing(
+            String tenantId,
+            String docId,
+            String filename,
+            String contentType,
+            long sizeBytes,
+            String metadataJson
+    ) {
         jdbc.sql("""
-                INSERT INTO documents (tenant_id, doc_id, filename, content_type, size_bytes, status, chunk_count, error_message, created_at)
-                VALUES (:tenantId, :docId, :filename, :contentType, :sizeBytes, 'PROCESSING', 0, NULL, :createdAt)
+                INSERT INTO documents (tenant_id, doc_id, filename, content_type, size_bytes, status, chunk_count, error_message, created_at, metadata_json)
+                VALUES (:tenantId, :docId, :filename, :contentType, :sizeBytes, 'PROCESSING', 0, NULL, :createdAt, :metadataJson)
                 """)
                 .param("tenantId", tenantId)
                 .param("docId", docId)
@@ -30,10 +42,23 @@ public class DocumentRepository {
                 .param("contentType", contentType)
                 .param("sizeBytes", sizeBytes)
                 .param("createdAt", Timestamp.from(Instant.now()))
+                .param("metadataJson", metadataJson == null ? "{}" : metadataJson)
                 .update();
     }
 
     public int updateReady(String tenantId, String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
+        return updateReady(tenantId, docId, filename, contentType, sizeBytes, chunkCount, "{}");
+    }
+
+    public int updateReady(
+            String tenantId,
+            String docId,
+            String filename,
+            String contentType,
+            long sizeBytes,
+            int chunkCount,
+            String metadataJson
+    ) {
         return jdbc.sql("""
                 UPDATE documents
                 SET filename = :filename,
@@ -41,7 +66,8 @@ public class DocumentRepository {
                     size_bytes = :sizeBytes,
                     status = 'READY',
                     chunk_count = :chunkCount,
-                    error_message = NULL
+                    error_message = NULL,
+                    metadata_json = :metadataJson
                 WHERE tenant_id = :tenantId AND doc_id = :docId
                 """)
                 .param("tenantId", tenantId)
@@ -50,6 +76,7 @@ public class DocumentRepository {
                 .param("contentType", contentType)
                 .param("sizeBytes", sizeBytes)
                 .param("chunkCount", chunkCount)
+                .param("metadataJson", metadataJson == null ? "{}" : metadataJson)
                 .update();
     }
 
@@ -134,7 +161,8 @@ public class DocumentRepository {
                 rs.getString("status"),
                 rs.getInt("chunk_count"),
                 rs.getString("error_message"),
-                ts != null ? ts.toInstant() : Instant.EPOCH
+                ts != null ? ts.toInstant() : Instant.EPOCH,
+                MetadataJson.read(rs.getString("metadata_json"))
         );
     }
 }

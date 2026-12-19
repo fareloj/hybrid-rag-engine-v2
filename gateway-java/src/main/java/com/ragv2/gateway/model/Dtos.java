@@ -17,8 +17,26 @@ public final class Dtos {
             String status,
             @JsonProperty("chunk_count") int chunkCount,
             @JsonProperty("error_message") String errorMessage,
-            @JsonProperty("created_at") Instant createdAt
-    ) {}
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("metadata") Map<String, String> metadata
+    ) {
+        public DocumentRecord {
+            metadata = metadata == null ? Map.of() : metadata;
+        }
+
+        public DocumentRecord(
+                String docId,
+                String filename,
+                String contentType,
+                long sizeBytes,
+                String status,
+                int chunkCount,
+                String errorMessage,
+                Instant createdAt
+        ) {
+            this(docId, filename, contentType, sizeBytes, status, chunkCount, errorMessage, createdAt, Map.of());
+        }
+    }
 
     // --- ai-python contracts ---
     public record ParseResponse(
@@ -83,10 +101,19 @@ public final class Dtos {
             @JsonProperty("doc_id") String docId,
             String filename,
             int dim,
-            List<IndexChunk> chunks
+            List<IndexChunk> chunks,
+            @JsonProperty("metadata") Map<String, String> metadata
     ) {
+        public IndexRequest {
+            metadata = metadata == null ? Map.of() : metadata;
+        }
+
+        public IndexRequest(String tenantId, String docId, String filename, int dim, List<IndexChunk> chunks) {
+            this(tenantId, docId, filename, dim, chunks, Map.of());
+        }
+
         public IndexRequest(String docId, String filename, int dim, List<IndexChunk> chunks) {
-            this("default", docId, filename, dim, chunks);
+            this("default", docId, filename, dim, chunks, Map.of());
         }
     }
 

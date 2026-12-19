@@ -197,14 +197,17 @@ class V1OpenApiTest {
         assertThat(ingestJson.get("additionalProperties")).isEqualTo(false);
         assertThat(asList(ingestJson.get("required"))).containsExactly("text");
         Map<String, Object> ingestJsonProps = asMap(ingestJson.get("properties"));
-        assertThat(ingestJsonProps).containsOnlyKeys("text", "filename", "doc_id");
+        assertThat(ingestJsonProps).containsOnlyKeys("text", "filename", "doc_id", "metadata");
         assertThat(asMap(ingestJsonProps.get("filename")).get("default")).isEqualTo("notes.md");
         assertThat(asMap(ingestJsonProps.get("doc_id")).get("pattern")).isEqualTo("^[A-Za-z0-9._-]{1,64}$");
+        assertThat(asMap(ingestJsonProps.get("metadata")).get("type")).isEqualTo("object");
 
         Map<String, Object> multipartSchema = mapAt(root, "components", "schemas", "IngestMultipartRequest");
         assertThat(multipartSchema.get("additionalProperties")).isEqualTo(false);
         assertThat(asList(multipartSchema.get("required"))).containsExactly("file");
-        assertThat(asMap(multipartSchema.get("properties"))).containsOnlyKeys("file", "doc_id");
+        assertThat(asMap(multipartSchema.get("properties"))).containsOnlyKeys("file", "doc_id", "metadata");
+        assertThat(asMap(asMap(multipartSchema.get("properties")).get("metadata")).get("type"))
+                .isEqualTo("string");
 
         Map<String, Object> ingestResponse = mapAt(root, "components", "schemas", "IngestResponse");
         assertThat(asList(ingestResponse.get("required")))
@@ -246,8 +249,10 @@ class V1OpenApiTest {
         Map<String, Object> document = mapAt(root, "components", "schemas", "Document");
         Map<String, Object> documentProps = asMap(document.get("properties"));
         assertThat(documentProps).containsOnlyKeys(
-                "doc_id", "filename", "content_type", "size_bytes", "status", "chunk_count", "created_at"
+                "doc_id", "filename", "content_type", "size_bytes", "status", "chunk_count", "created_at", "metadata"
         );
+        assertThat(asList(document.get("required"))).contains("metadata");
+        assertThat(asMap(documentProps.get("metadata")).get("type")).isEqualTo("object");
         assertThat(documentProps).doesNotContainKey("error_message");
         assertThat(asList(asMap(documentProps.get("status")).get("enum")))
                 .containsExactly("ready", "processing", "failed");
@@ -330,7 +335,8 @@ class V1OpenApiTest {
                 .contains("tenant")
                 .contains("lacks required permission")
                 .contains("aggregate")
-                .contains("admin");
+                .contains("admin")
+                .contains("metadata");
 
         // 403 Forbidden documents both host/origin guards and RBAC permission denial.
         Map<String, Object> forbidden = mapAt(root, "components", "responses", "Forbidden");

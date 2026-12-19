@@ -63,6 +63,7 @@ class FlywayMigrationTest {
 
         assertThat(repository.findById("default", "dup-1").orElseThrow().filename()).isEqualTo("a.md");
         assertThat(repository.findById("default", "dup-1").orElseThrow().chunkCount()).isEqualTo(2);
+        assertThat(repository.findById("default", "dup-1").orElseThrow().metadata()).isEmpty();
         assertThat(repository.findById("tenant-a", "dup-1").orElseThrow().filename()).isEqualTo("b.md");
         assertThat(repository.findById("tenant-a", "dup-1").orElseThrow().chunkCount()).isEqualTo(5);
         assertThat(repository.count("default")).isEqualTo(1);
@@ -113,7 +114,15 @@ class FlywayMigrationTest {
         assertThat(retained.filename()).isEqualTo("old.md");
         assertThat(retained.status()).isEqualTo("READY");
         assertThat(retained.chunkCount()).isEqualTo(3);
+        assertThat(retained.metadata()).isEmpty();
         assertThat(repository.countAll()).isEqualTo(1);
+
+        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+             Statement stmt = conn.createStatement();
+             var rs = stmt.executeQuery("SELECT metadata_json FROM documents WHERE doc_id = 'legacy-1'")) {
+            assertThat(rs.next()).isTrue();
+            assertThat(rs.getString(1)).isEqualTo("{}");
+        }
 
         repository.insertProcessing("tenant-a", "legacy-1", "other.md", "text/markdown", 9L);
         assertThat(repository.findById("tenant-a", "legacy-1")).isPresent();
