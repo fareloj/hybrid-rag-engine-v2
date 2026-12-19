@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
 
 public final class V1Validation {
     public static final Pattern DOC_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    public static final Pattern JOB_ID_PATTERN =
+            Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
     private static final Set<String> JSON_INGEST_EXTENSIONS = Set.of(".md", ".txt");
     private static final Set<String> MULTIPART_EXTENSIONS =
             Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
@@ -333,6 +335,13 @@ public final class V1Validation {
             );
         }
         return docId;
+    }
+
+    public static String validateJobId(String jobId) {
+        if (jobId == null || jobId.length() != 36 || !JOB_ID_PATTERN.matcher(jobId).matches()) {
+            throw new IllegalArgumentException("Invalid job id. Use a canonical UUID.");
+        }
+        return jobId;
     }
 
     public static String validateJsonFilename(String filename) {

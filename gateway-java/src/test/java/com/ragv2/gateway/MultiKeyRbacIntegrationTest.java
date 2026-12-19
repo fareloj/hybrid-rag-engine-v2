@@ -258,6 +258,65 @@ class MultiKeyRbacIntegrationTest {
     }
 
     @Test
+    void asyncIngestJobsRespectPermissionsAndTenantScope() throws Exception {
+        stubIngestUpstreams();
+        String jobsBody = "{\"filename\":\"job.md\",\"text\":\"hello tenant world\",\"doc_id\":\"rbac-job-doc\"}";
+
+        // No key -> 401 (isolated source IP: auth-failure bucket is 2/min here).
+        mockMvc.perform(post("/v1/ingest/jobs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jobsBody)
+                        .with(request -> {
+                            request.setRemoteAddr("203.0.113.77");
+                            return request;
+                        }))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("unauthorized"));
+
+        // Read and query keys lack the ingest permission for submissions.
+        for (String key : new String[]{READ_A, QUERY_A}) {
+            mockMvc.perform(post("/v1/ingest/jobs")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(jobsBody)
+                            .header("Authorization", "Bearer " + key))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("forbidden"))
+                    .andExpect(jsonPath("$.detail").value("API key lacks required permission 'ingest'."));
+        }
+
+        // Ingest key submits tenant-a job -> 202 with Location.
+        var submitted = mockMvc.perform(post("/v1/ingest/jobs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jobsBody)
+                        .header("Idempotency-Key", "rbac-job-key")
+                        .header("Authorization", "Bearer " + INGEST_A))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        String content = submitted.getResponse().getContentAsString();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("\"job_id\":\"([^\"]+)\"").matcher(content);
+        assertThat(matcher.find()).isTrue();
+        String jobId = matcher.group(1);
+        assertThat(submitted.getResponse().getHeader("Location")).isEqualTo("/v1/ingest/jobs/" + jobId);
+
+        // Read (and ingest, which includes read) keys in tenant-a may poll the job.
+        mockMvc.perform(get("/v1/ingest/jobs/" + jobId).header("Authorization", "Bearer " + READ_A))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.doc_id").value("rbac-job-doc"));
+        mockMvc.perform(get("/v1/ingest/jobs/" + jobId).header("Authorization", "Bearer " + INGEST_A))
+                .andExpect(status().isOk());
+
+        // Another tenant's admin sees the job as not found.
+        mockMvc.perform(get("/v1/ingest/jobs/" + jobId).header("Authorization", "Bearer " + ADMIN_B))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("not_found"));
+
+        // Malformed job ids are 400 for an authorized read key.
+        mockMvc.perform(get("/v1/ingest/jobs/not-a-uuid").header("Authorization", "Bearer " + READ_A))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("validation_error"));
+    }
+
+    @Test
     void legacySingleKeyStillMapsToAdminDefaultTenant() throws Exception {
         // Covered directly in LegacyKeyRbacTest context; here assert multi-key
         // admin-a cannot suppress the unknown-path admin rule for other tenants.

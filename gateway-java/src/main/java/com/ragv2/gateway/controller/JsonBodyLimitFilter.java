@@ -92,7 +92,7 @@ public class JsonBodyLimitFilter extends OncePerRequestFilter {
         if (path != null && contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
             path = path.substring(contextPath.length());
         }
-        return "/v1/ingest".equals(path);
+        return "/v1/ingest".equals(path) || "/v1/ingest/jobs".equals(path);
     }
 
     private static byte[] readUpTo(InputStream inputStream, long limit) throws IOException {

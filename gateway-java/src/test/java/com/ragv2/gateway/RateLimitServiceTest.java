@@ -61,6 +61,30 @@ class RateLimitServiceTest {
     }
 
     @Test
+    void ingestJobsShareIngestBucketWithSyncIngestIncludingReplays() throws Exception {
+        // The rate-limit filter runs before the controller sees an idempotent
+        // replay, so replays consume ingest tokens just like new submissions.
+        RateLimitService service = new RateLimitService(limits(10, 2, 30), MAPPER);
+        java.util.function.Supplier<MockHttpServletRequest> ingestRequest = () -> {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/ingest");
+            request.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE,
+                    new ApiKeyIdentity("key-alpha", "tenant-a", Set.of(ApiRole.INGEST), true));
+            return request;
+        };
+        java.util.function.Supplier<MockHttpServletRequest> jobsRequest = () -> {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/ingest/jobs");
+            request.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE,
+                    new ApiKeyIdentity("key-alpha", "tenant-a", Set.of(ApiRole.INGEST), true));
+            return request;
+        };
+
+        assertThat(runFilter(service, ingestRequest.get())).isTrue();
+        assertThat(runFilter(service, jobsRequest.get())).isTrue();
+        // A replay submission is a new HTTP request and is denied once the shared bucket is empty.
+        assertThat(runFilter(service, jobsRequest.get())).isFalse();
+    }
+
+    @Test
     void futureEndpointCategoriesAreMapped() throws Exception {
         RateLimitService service = new RateLimitService(limits(1, 1, 30), MAPPER);
 

@@ -399,6 +399,81 @@ class V1OpenApiTest {
                 .contains("permission");
     }
 
+    @Test
+    void specCoversAsyncIngestJobsEndpointsHeadersAndSchemas() throws Exception {
+        String raw = fetchSpec();
+        assertThat(raw)
+                .contains("/v1/ingest/jobs")
+                .contains("Idempotency-Key")
+                .contains("Idempotent-Replayed")
+                .contains("RAG_ASYNC_INGEST_WORKERS")
+                .contains("RAG_JOB_RETENTION_HOURS");
+        Object loaded = new Yaml().load(raw);
+        Map<String, Object> root = asMap(loaded);
+        assertRefsResolve(root, root);
+
+        Map<String, Object> paths = asMap(root.get("paths"));
+        assertThat(paths).containsKeys("/v1/ingest/jobs", "/v1/ingest/jobs/{job_id}");
+
+        Map<String, Object> jobsPath = mapAt(root, "paths", "/v1/ingest/jobs");
+        Map<String, Object> postOp = asMap(jobsPath.get("post"));
+        assertProtectedOptionalAuth(postOp);
+        Map<String, Object> postContent = asMap(asMap(postOp.get("requestBody")).get("content"));
+        assertThat(postContent).containsKeys("application/json", "multipart/form-data");
+        assertRefSchema(asMap(asMap(postContent.get("application/json")).get("schema")), "IngestJsonRequest");
+        assertRefSchema(asMap(asMap(postContent.get("multipart/form-data")).get("schema")), "IngestMultipartRequest");
+        assertThat(asMap(postOp.get("responses"))).containsKeys(
+                "200", "202", "400", "401", "403", "409", "413", "415", "422", "429", "503"
+        );
+        assertJsonRefSchema(jobsPath, "post", "202", "IngestJobResponse");
+        assertJsonRefSchema(jobsPath, "post", "200", "IngestJobResponse");
+        for (String status : List.of("200", "202")) {
+            Map<String, Object> response = asMap(asMap(postOp.get("responses")).get(status));
+            Map<String, Object> headers = asMap(response.get("headers"));
+            assertThat(headers).containsKeys("Location", "Idempotent-Replayed");
+        }
+        List<Object> postParams = asList(postOp.get("parameters"));
+        Map<String, Object> idemParam = postParams.stream()
+                .map(V1OpenApiTest::asMap)
+                .filter(param -> "Idempotency-Key".equals(param.get("name")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(idemParam.get("in")).isEqualTo("header");
+        assertThat(idemParam.get("required")).isEqualTo(false);
+
+        Map<String, Object> jobPath = mapAt(root, "paths", "/v1/ingest/jobs/{job_id}");
+        List<Object> jobParams = asList(jobPath.get("parameters"));
+        assertThat(jobParams).hasSize(1);
+        Map<String, Object> jobIdParam = asMap(jobParams.get(0));
+        assertThat(jobIdParam.get("name")).isEqualTo("job_id");
+        assertThat(jobIdParam.get("in")).isEqualTo("path");
+        assertThat(jobIdParam.get("required")).isEqualTo(true);
+        assertThat(asMap(jobIdParam.get("schema")).get("pattern"))
+                .isEqualTo("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+        assertThat(asMap(jobIdParam.get("schema")).get("maxLength")).isEqualTo(36);
+        Map<String, Object> getOp = asMap(jobPath.get("get"));
+        assertProtectedOptionalAuth(getOp);
+        assertThat(asMap(getOp.get("responses"))).containsKeys("200", "400", "401", "403", "404");
+        assertJsonRefSchema(jobPath, "get", "200", "IngestJobResponse");
+
+        Map<String, Object> jobResponse = mapAt(root, "components", "schemas", "IngestJobResponse");
+        assertThat(asMap(jobResponse.get("properties"))).containsOnlyKeys(
+                "job_id", "status", "stage", "doc_id", "filename",
+                "created", "chunks", "error", "created_at", "updated_at"
+        );
+        assertThat(asList(mapAt(root, "components", "schemas", "IngestJobResponse", "properties", "status")
+                .get("enum"))).containsExactly("queued", "running", "succeeded", "failed");
+        assertThat(asList(mapAt(root, "components", "schemas", "IngestJobResponse", "properties", "stage")
+                .get("enum"))).containsExactly("parse", "chunk", "embed", "index", null);
+        Map<String, Object> errorProp = mapAt(root, "components", "schemas", "IngestJobResponse", "properties", "error");
+        assertThat(asList(errorProp.get("anyOf"))).hasSize(2);
+        assertRefSchema(asMap(asList(errorProp.get("anyOf")).get(0)), "IngestJobError");
+
+        Map<String, Object> jobError = mapAt(root, "components", "schemas", "IngestJobError");
+        assertThat(asMap(jobError.get("properties"))).containsOnlyKeys("code", "message");
+        assertThat(asList(jobError.get("required"))).containsExactlyInAnyOrder("code", "message");
+    }
+
     private static void assertProtectedOptionalAuth(Map<String, Object> operation) {
         List<Object> security = asList(operation.get("security"));
         boolean bearer = false;

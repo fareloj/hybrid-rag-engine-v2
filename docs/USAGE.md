@@ -466,6 +466,8 @@ Provider errors, stack traces, SQL, internal hosts/URLs, and keys are never expo
 | `GET /healthz` | Liveness: `{"status":"ok"}`. |
 | `GET /v1/health` | Minimal aggregate health: `{status, documents, chunks}`; `200` when healthy, `503` with `status: "degraded"` otherwise. |
 | `POST /v1/ingest` | Ingest text via JSON or a file via multipart with optional flat metadata; creates (`201`) or replaces (`200`) by `doc_id`. |
+| `POST /v1/ingest/jobs` | Submit the same ingest asynchronously; `202` + `Location` for a new job, `200` + `Idempotent-Replayed: true` for an idempotent replay, `409` for `Idempotency-Key` reuse with a different request, `503` when the queue is full. |
+| `GET /v1/ingest/jobs/{job_id}` | Poll an async ingest job (tenant-scoped; canonical UUID only, other tenants' jobs are `404`). |
 | `POST /v1/query` | Synchronous retrieval-augmented answer with cited sources. |
 | `GET /v1/documents` | List tenant-scoped document metadata including flat `metadata` (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`; always sets `X-Total-Count`; optional `limit`/`cursor` pagination with `Link` next header (bare JSON array body). |
 | `GET /v1/documents/{doc_id}` | Get one document including `metadata` (always an object, `{}` by default); `404` when missing. |
@@ -523,6 +525,58 @@ Upsert staging and concurrency:
 - A new document that fails is marked `FAILED` and its partial index entry is removed.
 - By default only one ingest runs at a time (`RAG_MAX_CONCURRENT_INGESTS=1`); concurrent ingest attempts return `503 service_unavailable` with `Retry-After: 1`.
 - Documents producing more than `RAG_MAX_CHUNKS_PER_DOC` chunks (default `1000`) return `413 payload_too_large`.
+
+### Asynchronous ingest jobs (`POST /v1/ingest/jobs`, `GET /v1/ingest/jobs/{job_id}`)
+
+The async endpoints accept exactly the same JSON and multipart bodies, validation, size limits, and file/magic checks as synchronous `POST /v1/ingest`, but validate first and then enqueue the payload in the gateway's H2 database instead of processing inline. Submission requires the `ingest` permission; polling requires `read`. Jobs are tenant-scoped, and queued payloads are cleared when a job reaches a terminal state.
+
+```bash
+curl -i -X POST http://localhost:8080/v1/ingest/jobs \
+  -H "Authorization: Bearer $RAG_API_KEY" \
+  -H "Idempotency-Key: faq-import-2026-001" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Warranty policy: the warranty period is 12 months for all products.","filename":"faq.md","doc_id":"faq","metadata":{"source":"faq"}}'
+```
+
+A new job returns `202 Accepted`, a `Location: /v1/ingest/jobs/{job_id}` header, and a body such as:
+
+```json
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "queued",
+  "stage": null,
+  "doc_id": "faq",
+  "filename": "faq.md",
+  "created": null,
+  "chunks": null,
+  "error": null,
+  "created_at": "2026-06-01T10:00:00Z",
+  "updated_at": "2026-06-01T10:00:00Z"
+}
+```
+
+Poll the `Location` URL until `status` is `succeeded` or `failed`; while `running`, `stage` is one of `parse`, `chunk`, `embed`, or `index`. On success `created` (true for a new document, false for a replace) and `chunks` are populated; on failure `error` contains only a sanitized `code`/`message` pair. A malformed (non-canonical-UUID) job id returns `400 validation_error`; an unknown job or another tenant's job returns `404 not_found`.
+
+```bash
+while true; do
+  curl -s http://localhost:8080/v1/ingest/jobs/<job_id> \
+    -H "Authorization: Bearer $RAG_API_KEY"
+  echo
+  sleep 2
+done
+```
+
+Multipart submission mirrors sync ingest (`file`, optional `doc_id`, optional `metadata` JSON string), for example `curl -F "file=@README.md" -F "doc_id=readme" -F 'metadata={"source":"readme"}' http://localhost:8080/v1/ingest/jobs`.
+
+Idempotency: send an optional `Idempotency-Key` header matching `^[A-Za-z0-9._-]{1,128}$` (invalid values return `400`). Keys are scoped per tenant. The request hash covers the requested `doc_id` (or an empty marker when omitted, so auto-generated doc ids are not part of the hash), filename, content type, metadata entries (sorted by key), and payload bytes. Repeating the same key with the same request returns `200 OK` with `Idempotent-Replayed: true`, the original `job_id`/`doc_id`, and the job's current state — including after the job succeeded or failed, until retention cleanup. Reusing the key with any different field returns `409 idempotency_conflict`. Concurrent duplicate submissions are deduplicated by the database unique constraint on `(tenant_id, idempotency_key)`. Replay submissions still consume an ingest rate-limit token because rate limiting runs before the controller. Without a key, every submission creates a new job (an omitted `doc_id` gets a fresh UUID).
+
+Queueing, recovery, and retention:
+
+- `RAG_ASYNC_INGEST_WORKERS` (default 1, range 1-8) worker threads process jobs FIFO (oldest `created_at`, then `job_id`). Workers share the same `RAG_MAX_CONCURRENT_INGESTS` permits as synchronous ingest: a job is only marked `running` after acquiring a permit, so sync requests keep their immediate `503` when busy while async jobs wait.
+- `RAG_ASYNC_INGEST_QUEUE_CAPACITY` (default 16, range 1-1000) bounds QUEUED jobs only. When full, submission returns `503 service_unavailable` with `Retry-After: 5` and enqueues nothing.
+- The queue is persisted in the gateway H2 database (single-gateway assumption). On startup, jobs left `running` are marked `failed` with code `interrupted` ("Ingest job was interrupted by a service restart; resubmit the document.") and their payloads cleared; `queued` jobs resume automatically.
+- Terminal jobs are deleted (with their idempotency keys) once finished more than `RAG_JOB_RETENTION_HOURS` ago (default 168); cleanup runs every `RAG_JOB_CLEANUP_INTERVAL_MS` (default 3600000, minimum 1000).
+- Worker logs carry `request_id` set to the job id; payloads and raw idempotency keys are never logged.
 
 ### `POST /v1/query`
 
@@ -618,7 +672,7 @@ The legacy `/api` contract and the built-in web UI are preserved for compatibili
 
 | Area | Endpoints | Notes |
 | --- | --- | --- |
-| `/v1` (public contract) | `GET /v1/health`, `POST /v1/ingest`, `POST /v1/query`, `GET /v1/documents`, `GET/DELETE /v1/documents/{doc_id}`, `GET /v1/openapi.yaml` | `snake_case`, strict validation, RFC 9457 errors, `X-Request-Id`, security headers, lean responses. |
+| `/v1` (public contract) | `GET /v1/health`, `POST /v1/ingest`, `POST /v1/ingest/jobs`, `GET /v1/ingest/jobs/{job_id}`, `POST /v1/query`, `GET /v1/documents`, `GET/DELETE /v1/documents/{doc_id}`, `GET /v1/openapi.yaml` | `snake_case`, strict validation, RFC 9457 errors, `X-Request-Id`, security headers, lean responses. |
 | `/api` (legacy/UI) | `GET /api/health`, `GET /api/documents` (unpaginated full list with additive `metadata`), `POST /api/documents` (multipart), `DELETE /api/documents/{docId}` (always `204`), `POST /api/query` (valid-typed advanced search fields are ignored/default; malformed advanced field types return `400 validation_error` `Malformed request body.`) | Uppercase statuses, exposes `error_message`, preserves upstream `detail`/`service` fields and legacy status mapping. |
 
 Legacy examples:
@@ -706,11 +760,15 @@ Default limits (configurable in `.env` / Compose):
 | `doc_ids` filter | 100 items, each ≤64 chars | `RAG_MAX_DOC_IDS` |
 | Document page size (`limit`) | 1–200 (omitted = full list); cursor max 512 chars | Query parameters on `GET /v1/documents` |
 | Concurrent ingests | 1 (busy → `503` + `Retry-After: 1`) | `RAG_MAX_CONCURRENT_INGESTS` |
+| Async ingest workers | 1 (range 1–8) | `RAG_ASYNC_INGEST_WORKERS` |
+| Async ingest queue (QUEUED only) | 16 (range 1–1000; full → `503` + `Retry-After: 5`) | `RAG_ASYNC_INGEST_QUEUE_CAPACITY` |
+| Async job retention | 168 hours (minimum 1) | `RAG_JOB_RETENTION_HOURS` |
+| Async job cleanup interval | 3600000 ms (minimum 1000) | `RAG_JOB_CLEANUP_INTERVAL_MS` |
 | Query rate limit | 60/min per client | `RAG_RATE_LIMIT_QUERY_PER_MINUTE` |
 | Ingest rate limit | 10/min per client | `RAG_RATE_LIMIT_INGEST_PER_MINUTE` |
 | Failed auth limit | 30/min per client | `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE` |
 
-Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest) and `POST /v1/embeddings` / `POST /v1/chat/completions` (query) for future endpoints.
+Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and the future `POST /v1/embeddings` / `POST /v1/chat/completions` (query).
 
 Validation highlights:
 
@@ -749,6 +807,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 - `RAG_API_KEYS` (JSON array, gateway only), `RAG_API_KEYS_FILE` (UTF-8 JSON file path, mode `600`/restricted permissions; mutually exclusive with `RAG_API_KEYS`) — see section 9.
 - `RAG_MAX_FILE_BYTES`, `RAG_MAX_CHUNKS_PER_DOC`, `RAG_MAX_QUERY_CHARS`, `RAG_MAX_JSON_BYTES`, `RAG_MAX_INGEST_JSON_BYTES`, `RAG_MAX_DOC_IDS`, `RAG_MAX_CONCURRENT_INGESTS`.
 - `RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`.
+- Asynchronous ingest jobs (gateway only): `RAG_ASYNC_INGEST_WORKERS` (1–8, default 1), `RAG_ASYNC_INGEST_QUEUE_CAPACITY` (1–1000 QUEUED jobs, default 16), `RAG_JOB_RETENTION_HOURS` (≥1, default 168), `RAG_JOB_CLEANUP_INTERVAL_MS` (≥1000, default 3600000). Out-of-range values fail gateway startup.
 
 ### Images and resources
 

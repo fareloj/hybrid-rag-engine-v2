@@ -15,6 +15,9 @@ info:
     JSON is at most 4096 UTF-8 bytes. Missing or JSON null metadata means {}; replacing a
     document replaces its metadata.
     Unknown fields, including url and callback_url, are rejected with 400 validation_error.
+    Asynchronous ingest jobs (POST /v1/ingest/jobs, GET /v1/ingest/jobs/{job_id}) persist payloads
+    in the gateway database, support Idempotency-Key replay/conflict semantics, resume QUEUED jobs
+    after restart, and expire terminal jobs after RAG_JOB_RETENTION_HOURS.
     No CORS headers are sent. Authentication uses static keys configured at the gateway only
     (legacy RAG_API_KEY / RAG_API_KEY_PREVIOUS, or RAG_API_KEYS / RAG_API_KEYS_FILE entries with
     name, key, tenant and roles). Each key belongs to exactly one tenant; the tenant is the
@@ -132,6 +135,149 @@ paths:
           $ref: "#/components/responses/BadGateway"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /v1/ingest/jobs:
+    post:
+      tags: [Documents]
+      operationId: submitIngestJob
+      summary: Submit an asynchronous ingest job
+      description: |
+        Accepts the same JSON or multipart bodies and validation as POST /v1/ingest (including
+        metadata), validates synchronously before enqueueing, persists the payload in the
+        gateway H2 database, and returns 202 Accepted with Location: /v1/ingest/jobs/{job_id}
+        and an IngestJobResponse with status queued. Workers (RAG_ASYNC_INGEST_WORKERS, default 1,
+        range 1-8) process jobs through the same pipeline as synchronous ingest, sharing the
+        RAG_MAX_CONCURRENT_INGESTS permit pool; stage (parse/chunk/embed/index) and terminal
+        status are visible by polling GET /v1/ingest/jobs/{job_id}. The queue holds at most
+        RAG_ASYNC_INGEST_QUEUE_CAPACITY (default 16) QUEUED jobs; a full queue returns
+        503 service_unavailable with Retry-After: 5 and enqueues nothing. Jobs left RUNNING by a
+        restart are marked FAILED with code interrupted, QUEUED jobs resume, and terminal jobs
+        (including idempotency keys) are deleted after RAG_JOB_RETENTION_HOURS (default 168;
+        cleanup every RAG_JOB_CLEANUP_INTERVAL_MS, default 3600000). This is a single-gateway
+        queue backed by the H2 file database. An optional Idempotency-Key header
+        (^[A-Za-z0-9._-]{1,128}$) deduplicates submissions per tenant: the same key with the same
+        canonical request (requested doc_id or empty marker, filename, content type, metadata and
+        payload bytes; auto-generated doc_ids are excluded) returns 200 with
+        Idempotent-Replayed: true, the original job_id/doc_id and its current state; the same key
+        with a different request returns 409 idempotency_conflict. Terminal jobs remain
+        replayable until retention cleanup. Permission: ingest.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: "Optional idempotency key matching ^[A-Za-z0-9._-]{1,128}$, scoped to the caller tenant. Invalid values return 400 validation_error."
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9._-]{1,128}$"
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestJsonRequest"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/IngestMultipartRequest"
+      responses:
+        "202":
+          description: New asynchronous ingest job accepted and queued.
+          headers:
+            Location:
+              description: URL of the ingest job to poll.
+              schema:
+                type: string
+            Idempotent-Replayed:
+              description: Present with value true only on an idempotent replay (200).
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestJobResponse"
+        "200":
+          description: Idempotent replay of an earlier submission with the same Idempotency-Key and request; returns the original job and doc_id in their current state.
+          headers:
+            Location:
+              description: URL of the ingest job to poll.
+              schema:
+                type: string
+            Idempotent-Replayed:
+              description: Always "true" on a replay response.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/ingest/jobs/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        description: Job id as a canonical UUID (36 hyphenated characters); malformed values return 400 validation_error.
+        schema:
+          type: string
+          maxLength: 36
+          pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    get:
+      tags: [Documents]
+      operationId: getIngestJob
+      summary: Poll an asynchronous ingest job
+      description: |
+        Returns the IngestJobResponse for a job owned by the caller's tenant: status
+        queued|running|succeeded|failed, lowercase stage while running (else null), and on
+        success the chunk count and created flag; on failure a sanitized error object.
+        Unknown job ids and jobs owned by other tenants return 404 not_found. Terminal jobs
+        remain pollable until retention cleanup (RAG_JOB_RETENTION_HOURS). Permission: read.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      responses:
+        "200":
+          description: Ingest job state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestJobResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /v1/query:
     post:
       tags: [Query]
@@ -390,7 +536,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Conflict:
-      description: "409 conflict - embedding dimension mismatch (for example after switching AI mode with an existing index)."
+      description: "409 conflict (embedding dimension mismatch after switching AI mode) or 409 idempotency_conflict - Idempotency-Key was already used with a different request."
       content:
         application/problem+json:
           schema:
@@ -517,6 +663,69 @@ components:
         created:
           type: boolean
           description: true for 201 new document, false for 200 upsert replace.
+    IngestJobResponse:
+      type: object
+      additionalProperties: false
+      description: Asynchronous ingest job state. created and chunks are populated only on success; error is present only on failure.
+      required:
+        - job_id
+        - status
+        - stage
+        - doc_id
+        - filename
+        - created
+        - chunks
+        - error
+        - created_at
+        - updated_at
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Canonical UUID of the ingest job.
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        stage:
+          type: ["string", "null"]
+          enum: [parse, chunk, embed, index, null]
+          description: Current pipeline stage while running; null otherwise.
+        doc_id:
+          type: string
+          description: Requested document id, or the generated UUID when none was supplied.
+        filename:
+          type: string
+        created:
+          type: ["boolean", "null"]
+          description: Only on success; true when a new document was created, false on replace.
+        chunks:
+          type: ["integer", "null"]
+          minimum: 1
+          description: Indexed chunk count; only on success.
+        error:
+          anyOf:
+            - $ref: "#/components/schemas/IngestJobError"
+            - type: "null"
+          description: Sanitized failure details; only on failure.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    IngestJobError:
+      type: object
+      additionalProperties: false
+      description: Sanitized asynchronous ingest failure.
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          enum: [validation_error, payload_too_large, service_unavailable, conflict, upstream_unavailable, interrupted, internal_error]
+        message:
+          type: string
     QueryRequest:
       type: object
       description: Query body. Unknown fields (including url and callback_url) are rejected with 400. Request body max 64 KiB.

@@ -8,6 +8,7 @@ import com.ragv2.gateway.model.V1Dtos;
 import com.ragv2.gateway.service.ApiProblemException;
 import com.ragv2.gateway.service.FileSignatureValidator;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
+import com.ragv2.gateway.service.IngestJobService;
 import com.ragv2.gateway.service.PayloadTooLargeException;
 import com.ragv2.gateway.security.RequestIdentity;
 import com.ragv2.gateway.service.DocumentCursor;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -48,17 +50,29 @@ public class V1Controller {
     private final AppProperties appProperties;
     private final LimitsProperties limits;
     private final IngestConcurrencyGuard ingestConcurrencyGuard;
+    private final IngestJobService jobService;
 
     public V1Controller(
             RagOrchestrator orchestrator,
             AppProperties appProperties,
             LimitsProperties limits,
-            IngestConcurrencyGuard ingestConcurrencyGuard
+            IngestConcurrencyGuard ingestConcurrencyGuard,
+            IngestJobService jobService
     ) {
         this.orchestrator = orchestrator;
         this.appProperties = appProperties;
         this.limits = limits;
         this.ingestConcurrencyGuard = ingestConcurrencyGuard;
+        this.jobService = jobService;
+    }
+
+    private record PreparedIngest(
+            String docId,
+            String filename,
+            String contentType,
+            byte[] bytes,
+            Map<String, String> metadata
+    ) {
     }
 
     @GetMapping("/health")
@@ -91,6 +105,28 @@ public class V1Controller {
 
     @PostMapping(value = "/ingest", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<V1Dtos.IngestResponse> ingestJson(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
+        PreparedIngest prepared = prepareJsonIngest(body);
+        return ingest(
+                RequestIdentity.from(httpRequest).tenant(),
+                prepared.docId(),
+                prepared.filename(),
+                prepared.contentType(),
+                prepared.bytes(),
+                prepared.metadata()
+        );
+    }
+
+    @PostMapping(value = "/ingest/jobs", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<V1Dtos.IngestJobResponse> ingestJobJson(
+            @RequestBody JsonNode body,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            HttpServletRequest httpRequest
+    ) {
+        PreparedIngest prepared = prepareJsonIngest(body);
+        return submitJob(RequestIdentity.from(httpRequest).tenant(), prepared, idempotencyKey);
+    }
+
+    private PreparedIngest prepareJsonIngest(JsonNode body) {
         V1Dtos.IngestJsonRequest request = V1Validation.parseIngestJson(body);
         FileSignatureValidator.validateJsonText(request.text());
         byte[] bytes = request.text().getBytes(StandardCharsets.UTF_8);
@@ -100,14 +136,7 @@ public class V1Controller {
             );
         }
         String contentType = V1Validation.contentTypeForExtension(request.filename());
-        return ingest(
-                RequestIdentity.from(httpRequest).tenant(),
-                request.docId(),
-                request.filename(),
-                contentType,
-                bytes,
-                request.metadata()
-        );
+        return new PreparedIngest(request.docId(), request.filename(), contentType, bytes, request.metadata());
     }
 
     @PostMapping(value = "/ingest", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -115,6 +144,35 @@ public class V1Controller {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "doc_id", required = false) String docId,
             @RequestParam(value = "metadata", required = false) String metadata,
+            MultipartHttpServletRequest multipartRequest
+    ) {
+        PreparedIngest prepared = prepareMultipartIngest(file, docId, metadata, multipartRequest);
+        return ingest(
+                RequestIdentity.from(multipartRequest).tenant(),
+                prepared.docId(),
+                prepared.filename(),
+                prepared.contentType(),
+                prepared.bytes(),
+                prepared.metadata()
+        );
+    }
+
+    @PostMapping(value = "/ingest/jobs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<V1Dtos.IngestJobResponse> ingestJobMultipart(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "doc_id", required = false) String docId,
+            @RequestParam(value = "metadata", required = false) String metadata,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            MultipartHttpServletRequest multipartRequest
+    ) {
+        PreparedIngest prepared = prepareMultipartIngest(file, docId, metadata, multipartRequest);
+        return submitJob(RequestIdentity.from(multipartRequest).tenant(), prepared, idempotencyKey);
+    }
+
+    private PreparedIngest prepareMultipartIngest(
+            MultipartFile file,
+            String docId,
+            String metadata,
             MultipartHttpServletRequest multipartRequest
     ) {
         if (declaredContentLength(multipartRequest) > MAX_MULTIPART_REQUEST_BYTES) {
@@ -158,14 +216,39 @@ public class V1Controller {
         if (contentType.length() > 128) {
             throw new IllegalArgumentException("Content type exceeds maximum allowed length of 128 characters.");
         }
-        return ingest(
-                RequestIdentity.from(multipartRequest).tenant(),
-                docId,
-                filename,
-                contentType,
-                bytes,
-                parsedMetadata
+        return new PreparedIngest(docId, filename, contentType, bytes, parsedMetadata);
+    }
+
+    @GetMapping("/ingest/jobs/{job_id}")
+    public V1Dtos.IngestJobResponse getIngestJob(
+            @PathVariable("job_id") String jobId,
+            HttpServletRequest httpRequest
+    ) {
+        V1Validation.validateJobId(jobId);
+        return jobService.get(RequestIdentity.from(httpRequest).tenant(), jobId);
+    }
+
+    private ResponseEntity<V1Dtos.IngestJobResponse> submitJob(
+            String tenantId,
+            PreparedIngest prepared,
+            String idempotencyKey
+    ) {
+        IngestJobService.Submission submission = jobService.submit(
+                tenantId,
+                prepared.docId(),
+                prepared.filename(),
+                prepared.contentType(),
+                prepared.bytes(),
+                prepared.metadata(),
+                idempotencyKey
         );
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.LOCATION, "/v1/ingest/jobs/" + submission.job().jobId());
+        if (submission.replayed()) {
+            headers.set("Idempotent-Replayed", "true");
+            return ResponseEntity.ok().headers(headers).body(submission.job());
+        }
+        return ResponseEntity.status(HttpStatus.ACCEPTED).headers(headers).body(submission.job());
     }
 
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)

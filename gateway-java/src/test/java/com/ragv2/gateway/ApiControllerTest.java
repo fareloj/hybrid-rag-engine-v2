@@ -3,6 +3,7 @@ package com.ragv2.gateway;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
+import com.ragv2.gateway.service.IngestJobService;
 import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiKeyRegistry;
 import com.ragv2.gateway.service.RagOrchestrator;
@@ -43,6 +44,9 @@ class ApiControllerTest {
 
     @MockitoBean
     private ApiKeyRegistry apiKeyRegistry;
+
+    @MockitoBean
+    private IngestJobService ingestJobService;
 
     @BeforeEach
     void stubLocalAnonymous() {

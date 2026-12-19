@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -575,5 +576,33 @@ class V1ValidationTest {
                 405, "method_not_allowed");
         assertProblem(mockMvc.perform(put("/v1/documents/abc").contentType(MediaType.APPLICATION_JSON).content("{}")).andReturn(),
                 405, "method_not_allowed");
+    }
+
+    @Test
+    void validateJobIdAcceptsOnlyCanonicalUuids() {
+        String valid = "550e8400-e29b-41d4-a716-446655440000";
+        assertThat(com.ragv2.gateway.controller.V1Validation.validateJobId(valid)).isEqualTo(valid);
+        assertThat(com.ragv2.gateway.controller.V1Validation.validateJobId(valid.toUpperCase()))
+                .isEqualTo(valid.toUpperCase());
+
+        List<String> invalid = List.of(
+                "",
+                "not-a-uuid",
+                "1-1-1-1-1",
+                "550e8400e29b41d4a716446655440000",
+                "550e8400-e29b-41d4-a716-44665544",
+                "550e8400-e29b-41d4-a716-4466554400000",
+                "550e8400-e29b-41d4-a716-44665544000g",
+                "{550e8400-e29b-41d4-a716-446655440000}",
+                " 550e8400-e29b-41d4-a716-446655440000"
+        );
+        for (String jobId : invalid) {
+            assertThatThrownBy(() -> com.ragv2.gateway.controller.V1Validation.validateJobId(jobId))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Invalid job id. Use a canonical UUID.");
+        }
+        assertThatThrownBy(() -> com.ragv2.gateway.controller.V1Validation.validateJobId(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid job id. Use a canonical UUID.");
     }
 }

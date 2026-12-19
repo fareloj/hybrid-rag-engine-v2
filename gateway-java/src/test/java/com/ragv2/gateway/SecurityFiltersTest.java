@@ -188,6 +188,27 @@ class SecurityFiltersTest {
     }
 
     @Test
+    void jsonBodyLimitUsesIngestLimitForIngestJobsJson() throws Exception {
+        LimitsProperties limits = new LimitsProperties(4000, 10, 25, 100, 1, 60, 10, 30);
+        JsonBodyLimitFilter filter = new JsonBodyLimitFilter(limits, MAPPER);
+
+        MockHttpServletRequest jobsOk = requestWithRequestId("POST", "/v1/ingest/jobs", "req-jobs");
+        jobsOk.setContentType("application/json");
+        jobsOk.setContent("0123456789012345".getBytes(StandardCharsets.UTF_8)); // 16 bytes > 10, <= 25
+        FilterRun okRun = run(filter, jobsOk, new MockHttpServletResponse());
+        assertThat(okRun.chainCalled()).isTrue();
+
+        MockHttpServletRequest jobsTooBig = requestWithRequestId("POST", "/v1/ingest/jobs", "req-jobs-big");
+        jobsTooBig.setContentType("application/json");
+        jobsTooBig.setContent("01234567890123456789012345".getBytes(StandardCharsets.UTF_8)); // 26 bytes > 25
+        MockHttpServletResponse bigResponse = new MockHttpServletResponse();
+        FilterRun bigRun = run(filter, jobsTooBig, bigResponse);
+        assertThat(bigRun.chainCalled()).isFalse();
+        assertThat(bigResponse.getStatus()).isEqualTo(413);
+        assertThat(body(bigResponse).path("code").asText()).isEqualTo("payload_too_large");
+    }
+
+    @Test
     void jsonBodyLimitCountsActualBytesWhenContentLengthIsUnknown() throws Exception {
         LimitsProperties limits = new LimitsProperties(4000, 10, 25, 100, 1, 60, 10, 30);
         JsonBodyLimitFilter filter = new JsonBodyLimitFilter(limits, MAPPER);
