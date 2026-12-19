@@ -124,7 +124,7 @@ class MetricsWiringTest {
     }
 
     @Test
-    void realOrchestratorStreamAnswerRecordsGenerateTimerOnCompletionAndError() {
+    void realOrchestratorStreamAnswerRecordsGenerateTimerOnCompletion() {
         stubEmbedAndSearch(true);
         RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve("default",
                 new Dtos.QueryRequest("question?", 5, "hybrid", null));
@@ -140,6 +140,30 @@ class MetricsWiringTest {
             @Override public void onDelta(String text) { }
             @Override public void onDone(String model, Map<String, Object> usage) { }
         });
+
+        assertThat(timerCount("embed")).isEqualTo(1);
+        assertThat(timerCount("search")).isEqualTo(1);
+        assertThat(timerCount("generate")).isEqualTo(1);
+    }
+
+    @Test
+    void realOrchestratorStreamAnswerRecordsGenerateTimerOnError() {
+        stubEmbedAndSearch(true);
+        RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve("default",
+                new Dtos.QueryRequest("question?", 5, "hybrid", null));
+        orchestrator.recordRetrievalStages(retrieval);
+        doAnswer(invocation -> {
+            AiPythonClient.StreamHandler handler = invocation.getArgument(2);
+            handler.onDelta("partial");
+            throw new com.ragv2.gateway.model.UpstreamServiceException(502, "ai-python", "down");
+        }).when(aiClient).streamGenerate(anyString(), anyList(), any());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> orchestrator.streamAnswer(
+                retrieval, new AiPythonClient.StreamHandler() {
+                    @Override public void onDelta(String text) { }
+                    @Override public void onDone(String model, Map<String, Object> usage) { }
+                }))
+                .isInstanceOf(com.ragv2.gateway.model.UpstreamServiceException.class);
 
         assertThat(timerCount("embed")).isEqualTo(1);
         assertThat(timerCount("search")).isEqualTo(1);
