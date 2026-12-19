@@ -435,6 +435,7 @@ class LlmClient:
         }
         resolved_model = self._settings.text_model
         captured_usage: dict[str, Any] | None = None
+        saw_done = False
 
         try:
             async with self._client_scope() as client:
@@ -461,6 +462,7 @@ class LlmClient:
                             continue
                         data_text = line[5:].strip()
                         if data_text == "[DONE]":
+                            saw_done = True
                             break
                         try:
                             data = json.loads(data_text)
@@ -488,7 +490,8 @@ class LlmClient:
                                     message="Chat completion streaming API returned malformed data.",
                                 )
                                 return
-                            resolved_model = model
+                            if model:
+                                resolved_model = model
 
                         usage = data.get("usage")
                         usage_valid = _is_valid_stream_usage(usage)
@@ -550,6 +553,13 @@ class LlmClient:
             )
             return
 
+        if not saw_done:
+            yield StreamEvent(
+                kind="error",
+                status=502,
+                message="Chat completion streaming API ended unexpectedly.",
+            )
+            return
         yield StreamEvent(kind="done", model=resolved_model, usage=captured_usage)
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:

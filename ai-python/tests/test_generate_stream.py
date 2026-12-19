@@ -197,6 +197,50 @@ async def test_cloud_generate_stream_missing_usage_stays_null_and_ignores_non_da
 
 
 @respx.mock
+async def test_cloud_generate_stream_eof_without_done_yields_502_error_and_no_done():
+    respx.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200,
+            content=_sse_bytes('data: {"choices":[{"delta":{"content":"partial"}}]}'),
+        )
+    )
+    events = await _collect(LlmClient(_settings()))
+    assert [(event.kind, event.text) for event in events[:-1]] == [("delta", "partial")]
+    assert events[-1].kind == "error"
+    assert events[-1].status == 502
+    assert events[-1].message == "Chat completion streaming API ended unexpectedly."
+    assert not any(event.kind == "done" for event in events)
+
+
+@respx.mock
+async def test_cloud_generate_stream_empty_model_falls_back_to_configured():
+    body = _sse_bytes(
+        'data: {"model":"","choices":[{"delta":{"content":"A"}}]}',
+        'data: {"model":"","choices":[{"delta":{"content":"B"}}]}',
+        "data: [DONE]",
+    )
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, content=body))
+    events = await _collect(LlmClient(_settings()))
+    assert [event.text for event in events if event.kind == "delta"] == ["A", "B"]
+    assert events[-1].kind == "done"
+    assert events[-1].model == "deepseek-v4.1-flash"
+
+
+@respx.mock
+async def test_cloud_generate_stream_empty_model_does_not_override_earlier_model():
+    body = _sse_bytes(
+        'data: {"model":"gpt-model","choices":[{"delta":{"content":"A"}}]}',
+        'data: {"model":"","choices":[{"delta":{"content":"B"}}]}',
+        "data: [DONE]",
+    )
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(200, content=body))
+    events = await _collect(LlmClient(_settings()))
+    assert [event.text for event in events if event.kind == "delta"] == ["A", "B"]
+    assert events[-1].kind == "done"
+    assert events[-1].model == "gpt-model"
+
+
+@respx.mock
 async def test_cloud_generate_stream_valid_usage_kept_when_later_usage_malformed():
     body = _sse_bytes(
         'data: {"choices":[{"delta":{"content":"A"}}],"usage":'
@@ -402,6 +446,34 @@ def test_generate_stream_endpoint_upstream_error_event_shape_and_sanitized():
     assert events[0]["status"] == 429
     assert "rate limited" in events[0]["message"]
     assert SECRET not in events[0]["message"]
+
+
+@respx.mock
+def test_generate_stream_endpoint_eof_without_done_emits_error_event_and_no_done():
+    respx.post(CHAT_URL).mock(
+        return_value=httpx.Response(
+            200,
+            content=_sse_bytes('data: {"choices":[{"delta":{"content":"partial"}}]}'),
+        )
+    )
+    client = TestClient(create_app(_settings()))
+    request_body = {
+        "question": "Q?",
+        "chunks": [{"citation_id": 1, "filename": "doc.md", "text": "Content."}],
+    }
+    with client.stream("POST", "/generate/stream", json=request_body) as resp:
+        assert resp.status_code == 200
+        raw_lines = list(resp.iter_lines())
+    events = _parse_sse_lines(raw_lines)
+    assert events == [
+        {"type": "delta", "text": "partial"},
+        {
+            "type": "error",
+            "status": 502,
+            "message": "Chat completion streaming API ended unexpectedly.",
+        },
+    ]
+    assert not any(event.get("type") == "done" for event in events)
 
 
 @respx.mock
