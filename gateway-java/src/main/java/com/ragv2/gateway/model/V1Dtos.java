@@ -113,6 +113,26 @@ public final class V1Dtos {
         }
     }
 
+    public record IngestJobError(
+            String code,
+            String message
+    ) {
+    }
+
+    public record IngestJobResponse(
+            @JsonProperty("job_id") String jobId,
+            String status,
+            String stage,
+            @JsonProperty("doc_id") String docId,
+            String filename,
+            Boolean created,
+            Integer chunks,
+            IngestJobError error,
+            @JsonProperty("created_at") Instant createdAt,
+            @JsonProperty("updated_at") Instant updatedAt
+    ) {
+    }
+
     public record HealthResponse(
             String status,
             long documents,

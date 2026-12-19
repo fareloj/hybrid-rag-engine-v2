@@ -51,3 +51,8 @@ rag:
     rate-limit-query-per-minute: ${RAG_RATE_LIMIT_QUERY_PER_MINUTE:60}
     rate-limit-ingest-per-minute: ${RAG_RATE_LIMIT_INGEST_PER_MINUTE:10}
     rate-limit-auth-failures-per-minute: ${RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE:30}
+  jobs:
+    workers: ${RAG_ASYNC_INGEST_WORKERS:1}
+    queue-capacity: ${RAG_ASYNC_INGEST_QUEUE_CAPACITY:16}
+    retention-hours: ${RAG_JOB_RETENTION_HOURS:168}
+    cleanup-interval-ms: ${RAG_JOB_CLEANUP_INTERVAL_MS:3600000}
