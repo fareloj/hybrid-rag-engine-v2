@@ -473,6 +473,7 @@ class LlmClient:
         stream_start = time.perf_counter()
         stream_attempted = False
         stream_recorded = False
+        stream_cancelled = False
         try:
             try:
                 async with self._client_scope() as client:
@@ -603,8 +604,13 @@ class LlmClient:
             )
             stream_recorded = True
             yield StreamEvent(kind="done", model=resolved_model, usage=captured_usage)
+        except (asyncio.CancelledError, GeneratorExit):
+            # Consumer cancellation / early close is neither an upstream
+            # success nor an upstream error: record nothing for this attempt.
+            stream_cancelled = True
+            raise
         finally:
-            if stream_attempted and not stream_recorded:
+            if stream_attempted and not stream_recorded and not stream_cancelled:
                 app_metrics.observe_upstream(
                     "generate_stream", "error", time.perf_counter() - stream_start
                 )

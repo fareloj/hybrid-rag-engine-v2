@@ -321,6 +321,147 @@ def test_normalize_route_known_and_unknown():
     assert normalize_route("") == "other"
 
 
+class _ChunkedStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self._chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+class _HangStream(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+        await __import__("asyncio").sleep(60)
+        yield b"data: [DONE]\n\n"
+
+
+@respx.mock
+async def test_cloud_stream_error_branches_record_exactly_one_error():
+    from app.llm_client import ChunkInput, LlmClient
+
+    chunks = [ChunkInput(citation_id=1, filename="a.md", text="ctx")]
+    cases = []
+
+    def _sse(*lines):
+        async def _collect(_client):
+            events = []
+            async for event in _client.generate_stream("q?", chunks):
+                events.append(event)
+            return events
+        return _collect
+
+    # Each case: (response factory, expected final event kind)
+    cases.append(("http500", httpx.Response(500, json={"error": {"message": "boom"}}), "error"))
+    cases.append(("malformed", httpx.Response(200, stream=_ChunkedStream([b"data: not-json\n\n"])), "error"))
+    cases.append(("eof", httpx.Response(200, stream=_ChunkedStream(
+        [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'])), "error"))
+    for name, response, expected_kind in cases:
+        client = TestClient(create_app(_settings()))
+        before_err = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                                   operation="generate_stream", outcome="error")
+        before_ok = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                                  operation="generate_stream", outcome="success")
+        respx.post(CHAT_URL).mock(return_value=response)
+        llm = LlmClient(_settings())
+        events = await _sse()(llm)
+        assert events[-1].kind == expected_kind, name
+        after = _scrape(client)
+        assert _metric_value(after, "rag_upstream_requests_total",
+                             operation="generate_stream", outcome="error") == before_err + 1, name
+        assert _metric_value(after, "rag_upstream_requests_total",
+                             operation="generate_stream", outcome="success") == before_ok, name
+
+    # Transport error branch.
+    client = TestClient(create_app(_settings()))
+    before_err = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                               operation="generate_stream", outcome="error")
+    before_ok = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                              operation="generate_stream", outcome="success")
+    respx.post(CHAT_URL).mock(side_effect=httpx.ReadTimeout("timed out"))
+    llm = LlmClient(_settings())
+    events = await _sse()(llm)
+    assert events[-1].kind == "error"
+    assert events[-1].status == 503
+    after = _scrape(client)
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="error") == before_err + 1
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="success") == before_ok
+
+
+@respx.mock
+async def test_cloud_stream_early_close_records_neither_success_nor_error():
+    import asyncio
+
+    from app.llm_client import ChunkInput, LlmClient
+
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(
+        200, stream=_HangStream(), headers={"content-type": "text/event-stream"}))
+    client = TestClient(create_app(_settings()))
+    before_err = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                               operation="generate_stream", outcome="error")
+    before_ok = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                              operation="generate_stream", outcome="success")
+    before_stream = _metric_value(_scrape(client), "rag_stream_requests_total")
+
+    llm = LlmClient(_settings())
+    chunks = [ChunkInput(citation_id=1, filename="a.md", text="ctx")]
+    gen = llm.generate_stream("q?", chunks)
+    first = await asyncio.wait_for(gen.__anext__(), timeout=5)
+    assert first.kind == "delta"
+    await gen.aclose()
+
+    after = _scrape(client)
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="error") == before_err
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="success") == before_ok
+    assert _metric_value(after, "rag_stream_requests_total") == before_stream
+
+
+@respx.mock
+async def test_cloud_stream_cancellation_records_neither_success_nor_error():
+    import asyncio
+
+    from app.llm_client import ChunkInput, LlmClient
+
+    respx.post(CHAT_URL).mock(return_value=httpx.Response(
+        200, stream=_HangStream(), headers={"content-type": "text/event-stream"}))
+    client = TestClient(create_app(_settings()))
+    before_err = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                               operation="generate_stream", outcome="error")
+    before_ok = _metric_value(_scrape(client), "rag_upstream_requests_total",
+                              operation="generate_stream", outcome="success")
+    before_stream = _metric_value(_scrape(client), "rag_stream_requests_total")
+
+    llm = LlmClient(_settings())
+    chunks = [ChunkInput(citation_id=1, filename="a.md", text="ctx")]
+    received = []
+
+    async def consume():
+        async for event in llm.generate_stream("q?", chunks):
+            received.append(event)
+
+    task = asyncio.create_task(consume())
+    for _ in range(100):
+        if received:
+            break
+        await asyncio.sleep(0.02)
+    assert received and received[0].kind == "delta"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    after = _scrape(client)
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="error") == before_err
+    assert _metric_value(after, "rag_upstream_requests_total",
+                         operation="generate_stream", outcome="success") == before_ok
+    assert _metric_value(after, "rag_stream_requests_total") == before_stream
+
+
 def test_no_secrets_in_metrics_after_secret_operation():
     client = TestClient(create_app(_settings()))
     client.get("/health")
