@@ -224,8 +224,8 @@ public class V1Controller {
             @PathVariable("job_id") String jobId,
             HttpServletRequest httpRequest
     ) {
-        V1Validation.validateJobId(jobId);
-        return jobService.get(RequestIdentity.from(httpRequest).tenant(), jobId);
+        String normalizedJobId = V1Validation.validateJobId(jobId);
+        return jobService.get(RequestIdentity.from(httpRequest).tenant(), normalizedJobId);
     }
 
     private ResponseEntity<V1Dtos.IngestJobResponse> submitJob(

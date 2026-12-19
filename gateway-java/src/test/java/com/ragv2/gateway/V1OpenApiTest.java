@@ -407,7 +407,9 @@ class V1OpenApiTest {
                 .contains("Idempotency-Key")
                 .contains("Idempotent-Replayed")
                 .contains("RAG_ASYNC_INGEST_WORKERS")
-                .contains("RAG_JOB_RETENTION_HOURS");
+                .contains("RAG_JOB_RETENTION_HOURS")
+                .contains("async ingest queue full")
+                .contains("Retry-After: 5");
         Object loaded = new Yaml().load(raw);
         Map<String, Object> root = asMap(loaded);
         assertRefsResolve(root, root);
@@ -427,11 +429,14 @@ class V1OpenApiTest {
         );
         assertJsonRefSchema(jobsPath, "post", "202", "IngestJobResponse");
         assertJsonRefSchema(jobsPath, "post", "200", "IngestJobResponse");
-        for (String status : List.of("200", "202")) {
-            Map<String, Object> response = asMap(asMap(postOp.get("responses")).get(status));
-            Map<String, Object> headers = asMap(response.get("headers"));
-            assertThat(headers).containsKeys("Location", "Idempotent-Replayed");
-        }
+        Map<String, Object> acceptedResponse = asMap(asMap(postOp.get("responses")).get("202"));
+        Map<String, Object> acceptedHeaders = asMap(acceptedResponse.get("headers"));
+        assertThat(acceptedHeaders).containsKey("Location");
+        // Idempotent-Replayed is present only on the 200 replay response.
+        assertThat(acceptedHeaders).doesNotContainKey("Idempotent-Replayed");
+        Map<String, Object> replayResponse = asMap(asMap(postOp.get("responses")).get("200"));
+        Map<String, Object> replayHeaders = asMap(replayResponse.get("headers"));
+        assertThat(replayHeaders).containsKeys("Location", "Idempotent-Replayed");
         List<Object> postParams = asList(postOp.get("parameters"));
         Map<String, Object> idemParam = postParams.stream()
                 .map(V1OpenApiTest::asMap)

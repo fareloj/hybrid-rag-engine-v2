@@ -582,8 +582,9 @@ class V1ValidationTest {
     void validateJobIdAcceptsOnlyCanonicalUuids() {
         String valid = "550e8400-e29b-41d4-a716-446655440000";
         assertThat(com.ragv2.gateway.controller.V1Validation.validateJobId(valid)).isEqualTo(valid);
+        // Uppercase hex is accepted and normalized to lowercase for lookup.
         assertThat(com.ragv2.gateway.controller.V1Validation.validateJobId(valid.toUpperCase()))
-                .isEqualTo(valid.toUpperCase());
+                .isEqualTo(valid.toLowerCase());
 
         List<String> invalid = List.of(
                 "",

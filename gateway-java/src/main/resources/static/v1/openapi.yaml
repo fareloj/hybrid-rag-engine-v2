@@ -190,10 +190,6 @@ paths:
               description: URL of the ingest job to poll.
               schema:
                 type: string
-            Idempotent-Replayed:
-              description: Present with value true only on an idempotent replay (200).
-              schema:
-                type: string
           content:
             application/json:
               schema:
@@ -240,7 +236,7 @@ paths:
       - name: job_id
         in: path
         required: true
-        description: Job id as a canonical UUID (36 hyphenated characters); malformed values return 400 validation_error.
+        description: Job id as a canonical UUID (36 hyphenated characters); uppercase hex is accepted and normalized to lowercase for lookup, malformed values return 400 validation_error.
         schema:
           type: string
           maxLength: 36
@@ -584,7 +580,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     ServiceUnavailable:
-      description: "503 service_unavailable - ingest concurrency guard busy or upstream temporarily unavailable (429/503 mapped safely); includes Retry-After."
+      description: "503 service_unavailable - ingest concurrency guard busy (Retry-After: 1), async ingest queue full (Retry-After: 5), or upstream temporarily unavailable (429/503 mapped safely); includes Retry-After."
       headers:
         Retry-After:
           description: Seconds to wait before retrying.

@@ -8,6 +8,7 @@ import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.IngestJobStatus;
 import com.ragv2.gateway.repository.IngestJobRepository;
 import com.ragv2.gateway.service.IngestJobService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -72,9 +73,12 @@ class V1IngestJobsTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        // Drain first: a worker still processing a previous test's job must finish
+        // (and reach a terminal state) before its rows are deleted and the
+        // upstream mocks are reset, otherwise it can observe reset mocks.
+        awaitWorkerIdle();
         jdbcTemplate.update("DELETE FROM ingest_jobs");
         jdbcTemplate.update("DELETE FROM documents");
-        awaitWorkerIdle();
         lenient().when(aiPythonClient.parse(anyString(), any(byte[].class)))
                 .thenAnswer(invocation -> {
                     String text = new String(invocation.getArgument(1), StandardCharsets.UTF_8);
@@ -96,6 +100,12 @@ class V1IngestJobsTest {
         });
         lenient().when(engineRustClient.deleteDocument(anyString(), anyString()))
                 .thenAnswer(invocation -> new Dtos.DeleteIndexResponse(invocation.getArgument(1), 1));
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        // No test leaves a queued/running job behind for the next test's mock reset.
+        awaitWorkerIdle();
     }
 
     private void awaitWorkerIdle() throws Exception {
@@ -344,6 +354,19 @@ class V1IngestJobsTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("not_found"))
                 .andExpect(jsonPath("$.detail").value("Ingest job not found."));
+    }
+
+    @Test
+    void getJobAcceptsUppercaseUuidAndNormalizesToLowercase() throws Exception {
+        MvcResult submitted = postJobsJson(
+                "{\"text\":\"Case test.\",\"filename\":\"notes.md\",\"doc_id\":\"case-doc\"}", "case-key-1");
+        assertThat(submitted.getResponse().getStatus()).isEqualTo(202);
+        JsonNode body = MAPPER.readTree(submitted.getResponse().getContentAsString());
+        String jobId = body.path("job_id").asText();
+
+        JsonNode fetched = getJob(jobId.toUpperCase(java.util.Locale.ROOT));
+        assertThat(fetched.path("job_id").asText()).isEqualTo(jobId.toLowerCase(java.util.Locale.ROOT));
+        assertThat(fetched.path("doc_id").asText()).isEqualTo("case-doc");
     }
 
     @Test

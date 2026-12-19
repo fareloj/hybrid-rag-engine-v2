@@ -341,7 +341,8 @@ public final class V1Validation {
         if (jobId == null || jobId.length() != 36 || !JOB_ID_PATTERN.matcher(jobId).matches()) {
             throw new IllegalArgumentException("Invalid job id. Use a canonical UUID.");
         }
-        return jobId;
+        // Stored job ids are lowercase; normalize so uppercase hex still finds the job.
+        return jobId.toLowerCase(Locale.ROOT);
     }
 
     public static String validateJsonFilename(String filename) {
