@@ -1,11 +1,13 @@
 package com.ragv2.gateway.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragv2.gateway.config.CorsProperties;
 import com.ragv2.gateway.config.SecurityProperties;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
@@ -21,10 +23,21 @@ import java.util.Set;
 public class LocalExposureGuardFilter extends OncePerRequestFilter {
     private final SecurityProperties securityProperties;
     private final ObjectMapper objectMapper;
+    private final CorsProperties corsProperties;
 
     public LocalExposureGuardFilter(SecurityProperties securityProperties, ObjectMapper objectMapper) {
+        this(securityProperties, objectMapper, new CorsProperties("", 600));
+    }
+
+    @Autowired
+    public LocalExposureGuardFilter(
+            SecurityProperties securityProperties,
+            ObjectMapper objectMapper,
+            CorsProperties corsProperties
+    ) {
         this.securityProperties = securityProperties;
         this.objectMapper = objectMapper;
+        this.corsProperties = corsProperties;
     }
 
     @Override
@@ -59,7 +72,7 @@ public class LocalExposureGuardFilter extends OncePerRequestFilter {
         if (origin != null) {
             String scheme = request.getScheme() != null ? request.getScheme() : "http";
             String expectedOrigin = scheme + "://" + hostHeader;
-            if (!origin.equalsIgnoreCase(expectedOrigin)) {
+            if (!origin.equalsIgnoreCase(expectedOrigin) && !corsProperties.allowsOrigin(origin)) {
                 ProblemDetails.write(
                         request,
                         response,

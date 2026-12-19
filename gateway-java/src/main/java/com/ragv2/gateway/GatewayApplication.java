@@ -2,6 +2,7 @@ package com.ragv2.gateway;
 
 import com.ragv2.gateway.config.ApiKeysProperties;
 import com.ragv2.gateway.config.AppProperties;
+import com.ragv2.gateway.config.CorsProperties;
 import com.ragv2.gateway.config.JobProperties;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.config.SecurityProperties;
@@ -12,7 +13,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication
 @EnableScheduling
-@EnableConfigurationProperties({AppProperties.class, SecurityProperties.class, LimitsProperties.class, ApiKeysProperties.class, JobProperties.class})
+@EnableConfigurationProperties({AppProperties.class, SecurityProperties.class, LimitsProperties.class, ApiKeysProperties.class, JobProperties.class, CorsProperties.class})
 public class GatewayApplication {
     public static void main(String[] args) {
         SpringApplication.run(GatewayApplication.class, args);
