@@ -126,21 +126,22 @@
 ### Task 4: MMR reranking
 
 **Files:**
-- Modify: `engine-rust/src/models.rs` (`SearchRequest` adds `#[serde(default)] rerank: RerankMode` and `rerank_lambda: Option<f64>`; `Default` includes `rerank: RerankMode::Off`, `rerank_lambda: None`; no method signature changes)
+- Modify: `engine-rust/src/models.rs` (`SearchRequest` adds `#[serde(default)] rerank: Option<RerankMode>` and `rerank_lambda: Option<f64>`; `Default` includes `rerank: None` (off), `rerank_lambda: None`; no method signature changes)
 - Modify: `engine-rust/src/index.rs` (MMR algorithm inside `search(&SearchRequest)` + tests)
 - Modify: `engine-rust/src/routes.rs` (no new params)
 - Modify: gateway DTO/V1Validation/V1Controller/RagOrchestrator (`Dtos.SearchRequest` adds `@JsonProperty("rerank") String rerank` / `@JsonProperty("rerank_lambda") Double rerankLambda`; `V1Dtos.QueryRequest` adds `String rerank` and `Double rerankLambda` JSON `rerank`/`rerank_lambda`); tests; OpenAPI.
 
 **Interfaces:**
 - Exactly design §5.3 algorithm and validation:
-  - Rust enum `RerankMode { Off, Mmr }` with `#[serde(rename_all = "lowercase")]` and rename `Off` to `"none"` via `#[serde(rename = "none")]` (avoid shadowing `Option::None`); default `Off`; `rerank_lambda` default 0.7; valid `[0,1]` finite; lambda present with `rerank != Mmr` → 400 `rerank_lambda requires rerank=mmr`; `rerank=Mmr` with `SearchMode::Bm25` → 400 `rerank=mmr requires vector or hybrid mode`; unknown rerank string → serde/4xx (gateway validates before sending; Rust direct malformed JSON yields 4xx/422—pin tests accept 4xx and assert not 500).
+  - Rust enum `RerankMode { Off, Mmr }` with `#[serde(rename_all = "lowercase")]` and `#[serde(rename = "none")]` on `Off`; `SearchRequest.rerank: Option<RerankMode>` with `#[serde(default)]`: missing OR JSON `null` → `None` (rerank off), `Some(Off)` also off, `Some(Mmr)` MMR. `rerank_lambda` default 0.7 when None; valid `[0,1]` finite; lambda present with `rerank != Some(Mmr)` → 400 `rerank_lambda requires rerank=mmr`; `Some(Mmr)` with `SearchMode::Bm25` → 400 `rerank=mmr requires vector or hybrid mode`; unknown rerank string → serde/4xx (gateway validates before sending; Rust direct malformed JSON yields 4xx/422—pin tests accept 4xx and assert not 500).
+  - **Legacy/default regression tests:** Rust JSON deserialization tests for `"rerank": null` and omitted `rerank` both produce off behavior without 422; gateway forwarding tests for legacy `/api/query` and default chat/query paths assert the engine request JSON with `rerank:null` (or omitted) is accepted by a matching Rust-compatible mock/deserialization check and ranking is unchanged.
   - Gateway validation treats JSON `null` for rerank/rerank_lambda as absent; rejects non-string rerank/unknown values/non-number or out-of-range lambda/lambda with rerank off/bm25+mmr with 400 validation_error before upstream calls.
-  - Algorithm steps 1–6 in design; **when rerank=Off keep existing stable score-only ordering and `top_k` truncation (no chunk_id tie-break)**; only for MMR sort pool by `score desc, chunk_id asc`; pool = `min(50, max(k, k*4))`; relevance normalized min/max (equal → 1.0); cosine clamped [0,1]; tie-break earlier pool rank; returned hits retain original `score`, `vector_score`, `bm25_score`.
+  - Algorithm steps 1–6 in design; **when rerank is off (`None` or `Some(Off)`) keep existing stable score-only ordering and `top_k` truncation (no chunk_id tie-break)**; only for `Some(Mmr)` sort pool by `score desc, chunk_id asc`; pool = `min(50, max(k, k*4))`; relevance normalized min/max (equal → 1.0); cosine clamped [0,1]; tie-break earlier pool rank; returned hits retain original `score`, `vector_score`, `bm25_score`.
 - Gateway validation on `/v1/query`: `rerank` string `"none"|"mmr"` default `"none"`, `rerank_lambda` number [0,1] default 0.7 only with mmr, mmr rejected with mode bm25; forward to Rust (`rerank` null/default when none; lambda; `SearchRequest`).
 - Legacy `/api/query` remains defaults/ignores.
 
 - [ ] **Step 1: Write failing Rust tests** using small handcrafted vectors:
-  - default None unchanged; lambda=1 returns pure relevance order; duplicate near-identical chunks with lambda=0.7/0.0 promotes diverse chunk; lambda=0 maximizes diversity after first; top_k respected and pool capped at 50; tie scores deterministic by chunk_id; single candidate/empty pool; zero vectors similarity 0; negative cosine clamped; BM25+mmr 400; invalid lambda/rerank/lambda-without-mmr 400; score fields unchanged from unreranked scores.
+  - rerank off (`None`, omitted, JSON null, or Some(Off)) unchanged; lambda=1 returns pure relevance order; duplicate near-identical chunks with lambda=0.7/0.0 promotes diverse chunk; lambda=0 maximizes diversity after first; top_k respected and pool capped at 50; tie scores deterministic by chunk_id; single candidate/empty pool; zero vectors similarity 0; negative cosine clamped; BM25+mmr 400; invalid lambda/rerank/lambda-without-mmr 400; score fields unchanged from unreranked scores.
   - Gateway validation tests and forwarding/OpenAPI.
 - [ ] **Step 2: Run failing tests.**
 - [ ] **Step 3: Implement** Rust enum/fields/validation/MMR + gateway validation/forwarding/OpenAPI.

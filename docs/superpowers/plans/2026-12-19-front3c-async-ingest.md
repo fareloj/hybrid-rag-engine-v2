@@ -4,7 +4,7 @@
 
 **Goal:** Add a persistent H2-backed asynchronous ingest job queue with polling, stage progress, restart recovery, retention cleanup, and `Idempotency-Key` replay/conflict semantics while preserving synchronous ingest and shared ingest concurrency limits.
 
-**Architecture:** `V4__ingest_jobs.sql` stores job rows and payload BLOBs; `IngestJobService` uses a lock/condition + fixed worker threads that claim QUEUED rows, acquire a fair shared ingest permit, run `RagOrchestrator` with a stage listener, and clear payloads on terminal states; controllers expose `POST /v1/ingest/jobs` and `GET /v1/ingest/jobs/{job_id}` tenant-scoped.
+**Architecture:** `V4__ingest_jobs.sql` stores job rows and payload BLOBs; `IngestJobService` uses a lock/condition + fixed worker threads that acquire a fair shared ingest permit first, then claim the oldest QUEUED row (marking RUNNING), run `RagOrchestrator` with a stage listener, and clear payloads on terminal states; controllers expose `POST /v1/ingest/jobs` and `GET /v1/ingest/jobs/{job_id}` tenant-scoped.
 
 **Tech Stack:** Spring Boot/JdbcClient/H2/Flyway, Java concurrency (ReentrantLock/Condition/Semaphore), MockMvc/Mockito, Axum unaffected.
 
@@ -43,7 +43,7 @@
   - `void insert(String jobId, String tenantId, String idempotencyKey, String requestHash, String docId, String filename, String contentType, long sizeBytes, String metadataJson, byte[] payload, Instant now)`
   - `Optional<IngestJobRecord> findById(String tenantId, String jobId)`
   - `Optional<IngestJobRecord> findByIdempotencyKey(String tenantId, String idempotencyKey)`
-  - `Optional<IngestJobRecord> findOldestQueued()` (payload loaded or loaded via separate method; ensure claim returns full record)
+  - `Optional<IngestJobRecord> findOldestQueued()` pins `SELECT` including the `payload` BLOB (ordered `created_at ASC`, deterministic tie-break `job_id ASC`; no separate payload loader method)
   - `boolean markRunning(String tenantId, String jobId, Instant startedAt)` conditional `WHERE status='QUEUED'`; returns true if a row transitioned
   - `void updateStage(String tenantId, String jobId, String stage, Instant updatedAt)`
   - `void markSucceeded(String tenantId, String jobId, int chunkCount, boolean created, Instant finishedAt)` (clears payload/stage/error, sets status/updated/finished/chunk_count/created)
@@ -89,6 +89,7 @@
 **Files:**
 - Create: `gateway-java/src/main/java/com/ragv2/gateway/config/JobProperties.java` (`@ConfigurationProperties(prefix="rag.jobs")`)
 - Create: `gateway-java/src/main/java/com/ragv2/gateway/service/IngestJobService.java`
+- Create: `gateway-java/src/main/java/com/ragv2/gateway/config/ClockConfig.java` (`@Configuration` exposing `@Bean Clock ragClock() { return Clock.systemUTC(); }`)
 - Create: `gateway-java/src/test/java/com/ragv2/gateway/IngestJobServiceTest.java`
 - Modify: `gateway-java/src/main/java/com/ragv2/gateway/GatewayApplication.java` (`@EnableConfigurationProperties` add `JobProperties`; add `@EnableScheduling` on `GatewayApplication`—not on the service/config class)
 - Modify: `gateway-java/src/main/resources/application.yml` (`rag.jobs.*` env placeholders; `spring.task.scheduling` not required)
@@ -100,7 +101,7 @@
 **Interfaces:**
 - `JobProperties`: constructor validation `workers` 1..8 default 1, `queueCapacity` 1..1000 default 16, `retentionHours` >=1 default 168, `cleanupIntervalMs` >=1000 default 3600000; yml:
   `rag.jobs.workers: ${RAG_ASYNC_INGEST_WORKERS:1}`, `queue-capacity: ${RAG_ASYNC_INGEST_QUEUE_CAPACITY:16}`, `retention-hours: ${RAG_JOB_RETENTION_HOURS:168}`, `cleanup-interval-ms: ${RAG_JOB_CLEANUP_INTERVAL_MS:3600000}`.
-- `IngestJobService` constructor deps: `IngestJobRepository`, `RagOrchestrator`, `IngestConcurrencyGuard`, `JobProperties`, `ObjectMapper` (for metadata JSON), clock `Clock` (injectable default systemUTC for tests).
+- `IngestJobService` constructor deps: `IngestJobRepository`, `RagOrchestrator`, `IngestConcurrencyGuard`, `JobProperties`, `Clock` (Spring bean from `ClockConfig`; tests pass a fixed/mutable `Clock`). No `ObjectMapper` dependency: metadata JSON uses `MetadataJson.write/read` from 3B (on submit `MetadataJson.write(metadata)` stored; on worker processing `MetadataJson.read(record.metadataJson())` produces the metadata map, failure to parse → mark job failed `internal_error`/generic message).
 - Records `record Submission(V1Dtos.IngestJobResponse job, boolean replayed)`.
 - Methods:
   - `Submission submit(String tenantId, String requestedDocId, String filename, String contentType, byte[] bytes, Map<String,String> metadata, String idempotencyKey)`
@@ -115,7 +116,7 @@
   2. Compute hash with requested docId (null normalized as empty marker) etc.
   3. If key present, lookup `findByIdempotencyKey(tenant, key)`: exists → same hash return `(toResponse(current), true)`; different hash throw `ApiProblemException(HttpStatus.CONFLICT, "idempotency_conflict", "Idempotency-Key was already used with a different request.")`.
   4. If `countQueued() >= queueCapacity` → throw `ApiProblemException(HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", "Async ingest queue is full. Try again later.", Map.of("Retry-After", "5"))` before insert (import `org.springframework.http.HttpStatus`; constructor takes `HttpStatus`, not int).
-  5. Resolve docId (UUID if null, validate pattern for provided; reuse same rules as orchestrator `^[A-Za-z0-9._-]{1,64}$` and reject `.`/`..`; controller already validates), generate jobId UUID, metadata JSON compact, insert QUEUED; sign condition; return `(toResponse(record), false)`.
+  5. Resolve docId (UUID if null, validate pattern for provided; reuse same rules as orchestrator `^[A-Za-z0-9._-]{1,64}$` and reject `.`/`..`; controller already validates), generate jobId UUID, `metadataJson = MetadataJson.write(metadata)`, insert QUEUED; sign condition; return `(toResponse(record), false)`.
   6. Catch `DuplicateKeyException` (concurrent same key): re-lookup idempotency key; same hash → replay current; diff → 409; if no key (shouldn't happen) rethrow.
 - Worker loop:
   - Wait under lock until running is false or queuedCount > 0 (use Condition/short wait with predicate; avoid lost signals); when queued >0: `guard.acquire()` (interruptible; if interrupted while waiting exit loop; shutdown interrupts; job stays QUEUED unless claimed; mark interrupted on next startup if RUNNING). Then under lock find oldest QUEUED, `markRunning` conditional; if none release guard and continue waiting; if claimed, process outside lock (payload bytes stored in memory; clear reference after). Permit is always acquired **before** claiming/marking RUNNING.
@@ -129,7 +130,8 @@
   - Submit new job returns queued response, replayed false, persists row; auto docId non-null; provided docId preserved; idempotency replay returns original docId and replayed true (with mocked orchestrator blocked/succeeded); same key different payload/docId/metadata/filename/bytes → 409; same key in other tenant separate job; invalid idempotency key/blank tenant rejected; malformed explicit docId rejected by service validation; queue capacity: with worker blocked in orchestrator (latch), submit capacity queued jobs then next 503 with Retry-After header/exception; failed insert no row.
   - Worker processes job: stage listener updates stage (orchestrator mock invokes listener parse/chunk/embed/index), success marks SUCCEEDED/chunk_count/created, payload null; listener/DB stage-update exception is swallowed and job still succeeds; failure mapping for Upstream 503/409/404, PayloadTooLarge, IllegalArgumentException, unexpected generic; concurrency guard: with max 1, a second job waits until first finishes (mock latches), sync tryAcquire fails while async running; permit released after success/failure; MDC request_id equals job_id during processing and is cleared after; jobs are not marked RUNNING until permit acquired.
   - Startup recovery: pre-insert RUNNING row + payload, QUEUED row; start service; RUNNING becomes FAILED interrupted payload null; QUEUED processed.
-  - Cleanup: expired terminal removed, recent/queued/running kept.
+  - Cleanup: expired terminal removed, recent/queued/running kept (uses injected Clock).
+  - Malformed stored metadataJson on a claimed row marks job failed `internal_error` with generic message (never leaks JSON), payload cleared.
   - Shutdown: stop interrupts/joins; background threads terminated (test no hang).
   - Request hash canonical: metadata order independent; field/bytes differences change hash.
 - [ ] **Step 2: Run failing tests.**
