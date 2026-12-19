@@ -286,8 +286,8 @@ public class ApiExceptionHandler {
     }
 
     private static boolean isLegacyApi(HttpServletRequest request) {
-        String uri = request != null ? request.getRequestURI() : null;
-        return "/api".equals(uri) || (uri != null && uri.startsWith("/api/"));
+        String path = RequestPaths.path(request);
+        return "/api".equals(path) || path.startsWith("/api/");
     }
 
     private static ResponseEntity<Map<String, Object>> problem(

@@ -37,7 +37,7 @@ public class MetricsTokenFilter extends OncePerRequestFilter {
         if (!metricsProperties.enabled()
                 || metricsProperties.token() == null
                 || metricsProperties.token().isBlank()
-                || !"/metrics".equals(path(request))) {
+                || !"/metrics".equals(RequestPaths.path(request))) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -70,17 +70,5 @@ public class MetricsTokenFilter extends OncePerRequestFilter {
         }
         String token = authorization.substring(7).trim();
         return token.isEmpty() ? null : token;
-    }
-
-    private static String path(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        if (path == null) {
-            return "";
-        }
-        String contextPath = request.getContextPath();
-        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            return path.substring(contextPath.length());
-        }
-        return path;
     }
 }

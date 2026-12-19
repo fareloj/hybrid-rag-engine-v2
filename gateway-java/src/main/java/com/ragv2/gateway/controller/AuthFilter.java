@@ -61,7 +61,7 @@ public class AuthFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String path = path(request);
+        String path = RequestPaths.path(request);
         // Public paths and all non-API UI/static paths pass through without
         // identity or policy, so health/OpenAPI/UI stay reachable for any key.
         if (!isProtected(path)) {
@@ -154,18 +154,6 @@ public class AuthFilter extends OncePerRequestFilter {
                 null,
                 null
         );
-    }
-
-    private static String path(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        if (path == null) {
-            return "";
-        }
-        String contextPath = request.getContextPath();
-        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            return path.substring(contextPath.length());
-        }
-        return path;
     }
 
     private static boolean isProtected(String path) {

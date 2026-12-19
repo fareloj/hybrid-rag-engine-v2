@@ -24,15 +24,8 @@ public final class OpenAiErrors {
         if (request == null) {
             return "/";
         }
-        String path = request.getRequestURI();
-        if (path == null || path.isBlank()) {
-            return "/";
-        }
-        String contextPath = request.getContextPath();
-        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            return path.substring(contextPath.length());
-        }
-        return path;
+        String path = RequestPaths.path(request);
+        return path == null || path.isBlank() ? "/" : path;
     }
 
     public static Map<String, Object> body(HttpStatus status, String code, String detail) {

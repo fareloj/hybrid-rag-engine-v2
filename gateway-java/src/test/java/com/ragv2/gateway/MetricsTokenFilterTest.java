@@ -73,6 +73,49 @@ class MetricsTokenFilterTest {
     }
 
     @Test
+    void canonicalMetricsVariantsRequireTokenAndAcceptValidToken() throws Exception {
+        String[] variants = {
+                "/metrics;foo=1",
+                "/metrics;a=b",
+                "/%6detrics",
+                "/%6Detrics",
+                "/metrics%3bfoo=1",
+                "/metrics%3Bfoo=1",
+                "/%6d%65trics",
+                "/metrics;"
+        };
+        for (String uri : variants) {
+            Outcome rejected = run(filter(true, TOKEN), null, uri);
+            assertThat(rejected.chained()).as("uri=%s without token must be rejected", uri).isFalse();
+            assertThat(rejected.response().getStatus()).as("uri=%s", uri).isEqualTo(401);
+            assertThat(rejected.response().getContentAsString())
+                    .as("uri=%s", uri)
+                    .contains("\"unauthorized\"")
+                    .doesNotContain(TOKEN);
+
+            Outcome wrong = run(filter(true, TOKEN), "Bearer wrong-token-value-0000", uri);
+            assertThat(wrong.chained()).as("uri=%s wrong token", uri).isFalse();
+            assertThat(wrong.response().getStatus()).isEqualTo(401);
+
+            Outcome accepted = run(filter(true, TOKEN), "Bearer " + TOKEN, uri);
+            assertThat(accepted.chained()).as("uri=%s valid token", uri).isTrue();
+        }
+    }
+
+    @Test
+    void contextPathCanonicalVariantsRequireToken() throws Exception {
+        for (String uri : new String[]{"/ctx/metrics;foo=1", "/ctx/%6detrics", "/ctx/metrics%3bfoo=1"}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
+            request.setContextPath("/ctx");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            AtomicBoolean chained = new AtomicBoolean(false);
+            filter(true, TOKEN).doFilter(request, response, (req, res) -> chained.set(true));
+            assertThat(chained.get()).as("uri=%s", uri).isFalse();
+            assertThat(response.getStatus()).as("uri=%s", uri).isEqualTo(401);
+        }
+    }
+
+    @Test
     void contextPathIsStrippedBeforeMatchingMetrics() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/ctx/metrics");
         request.setContextPath("/ctx");

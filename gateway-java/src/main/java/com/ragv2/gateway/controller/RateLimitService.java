@@ -133,13 +133,9 @@ public class RateLimitService extends OncePerRequestFilter {
         if (!"POST".equalsIgnoreCase(request.getMethod())) {
             return null;
         }
-        String path = request.getRequestURI();
-        if (path == null) {
+        String path = RequestPaths.path(request);
+        if (path.isEmpty()) {
             return null;
-        }
-        String contextPath = request.getContextPath();
-        if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            path = path.substring(contextPath.length());
         }
         if ("/v1/query".equals(path) || "/api/query".equals(path)
                 || "/v1/embeddings".equals(path) || "/v1/chat/completions".equals(path)) {

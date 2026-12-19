@@ -87,11 +87,7 @@ public class JsonBodyLimitFilter extends OncePerRequestFilter {
     }
 
     private static boolean isIngestJson(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        String contextPath = request.getContextPath();
-        if (path != null && contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
-            path = path.substring(contextPath.length());
-        }
+        String path = RequestPaths.path(request);
         return "/v1/ingest".equals(path) || "/v1/ingest/jobs".equals(path);
     }
 
