@@ -34,7 +34,7 @@ public final class V1Validation {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id", "metadata");
     private static final Set<String> QUERY_FIELDS =
-            Set.of("question", "top_k", "mode", "doc_ids", "metadata_filters");
+            Set.of("question", "top_k", "mode", "doc_ids", "metadata_filters", "vector_weight", "bm25_weight");
 
     private V1Validation() {
     }
@@ -251,7 +251,32 @@ public final class V1Validation {
         }
 
         Map<String, String> metadataFilters = validateMetadataFilter(body.get("metadata_filters"));
-        return new V1Dtos.QueryRequest(question, topK, mode, docIds, metadataFilters);
+        Double vectorWeight = parseOptionalWeight(body.get("vector_weight"), "vector_weight");
+        Double bm25Weight = parseOptionalWeight(body.get("bm25_weight"), "bm25_weight");
+        double effectiveVectorWeight = vectorWeight == null ? 1.0 : vectorWeight;
+        double effectiveBm25Weight = bm25Weight == null ? 1.0 : bm25Weight;
+        if (effectiveVectorWeight + effectiveBm25Weight <= 0.0) {
+            throw new IllegalArgumentException(
+                    "vector_weight and bm25_weight must be between 0 and 100 with a positive sum."
+            );
+        }
+        return new V1Dtos.QueryRequest(question, topK, mode, docIds, metadataFilters, vectorWeight, bm25Weight);
+    }
+
+    private static Double parseOptionalWeight(JsonNode node, String fieldName) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isNumber()) {
+            throw new IllegalArgumentException("Field '" + fieldName + "' must be a number.");
+        }
+        double value = node.doubleValue();
+        if (!Double.isFinite(value) || value < 0.0 || value > 100.0) {
+            throw new IllegalArgumentException(
+                    "vector_weight and bm25_weight must be between 0 and 100 with a positive sum."
+            );
+        }
+        return value;
     }
 
     public static String validateDocId(String docId) {

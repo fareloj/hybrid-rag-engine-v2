@@ -357,7 +357,9 @@ public class RagOrchestrator {
                 topK,
                 mode,
                 docIds,
-                request.metadataFilters()
+                request.metadataFilters(),
+                request.vectorWeight(),
+                request.bm25Weight()
         ));
         long searchMs = elapsedMs(t1);
 

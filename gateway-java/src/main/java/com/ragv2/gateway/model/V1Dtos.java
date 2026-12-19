@@ -26,10 +26,22 @@ public final class V1Dtos {
             @JsonProperty("top_k") Integer topK,
             String mode,
             @JsonProperty("doc_ids") List<String> docIds,
-            @JsonProperty("metadata_filters") Map<String, String> metadataFilters
+            @JsonProperty("metadata_filters") Map<String, String> metadataFilters,
+            @JsonProperty("vector_weight") Double vectorWeight,
+            @JsonProperty("bm25_weight") Double bm25Weight
     ) {
+        public QueryRequest(
+                String question,
+                Integer topK,
+                String mode,
+                List<String> docIds,
+                Map<String, String> metadataFilters
+        ) {
+            this(question, topK, mode, docIds, metadataFilters, null, null);
+        }
+
         public QueryRequest(String question, Integer topK, String mode, List<String> docIds) {
-            this(question, topK, mode, docIds, null);
+            this(question, topK, mode, docIds, null, null, null);
         }
     }
 

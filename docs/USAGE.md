@@ -534,7 +534,9 @@ Request:
   "top_k": 5,
   "mode": "hybrid",
   "doc_ids": ["faq"],
-  "metadata_filters": { "source": "faq" }
+  "metadata_filters": { "source": "faq" },
+  "vector_weight": 1.0,
+  "bm25_weight": 1.0
 }
 ```
 
@@ -543,6 +545,7 @@ Request:
 - `mode` is `hybrid` (default), `vector`, or `bm25`. `bm25` skips embedding generation.
 - `doc_ids` is an optional retrieval filter (up to 100 ids, each ≤64 characters). It is **not** an authorization boundary.
 - `metadata_filters` is an optional flat metadata filter, tenant-scoped: matches only documents whose metadata contains every supplied key/value pair (AND). It uses the same limits as ingest metadata (at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, string values up to 256 characters without ISO control characters, compact JSON up to 4096 UTF-8 bytes). JSON `null` or `{}` means no filter.
+- `vector_weight` and `bm25_weight` are optional hybrid RRF weights. Each defaults to `1.0` (missing or JSON `null`), must be a finite JSON number in `0..100` (not a string or boolean; scientific notation is accepted), and the effective sum must be positive; invalid values return `400 validation_error`. Hybrid scores add `vector_weight / (60 + vector_rank)` and `bm25_weight / (60 + bm25_rank)` when each rank exists; defaults `1.0`/`1.0` reproduce previous scores and rankings exactly. Weights are ignored in `vector` and `bm25` modes.
 - Unknown fields are rejected with `400 validation_error`.
 
 Response:
@@ -693,6 +696,7 @@ Validation highlights:
 - Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
 - Document metadata is optional flat string key/value data: at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, values strings up to 256 characters without ISO control characters, and compact serialized JSON at most 4096 UTF-8 bytes. Omitted or JSON `null` metadata means `{}`. Metadata is tenant-scoped and never visible to other tenants; replacing a document replaces its metadata.
 - Query `metadata_filters` uses the same count/key/value/serialized-size limits; every key/value pair must match (AND). JSON `null` or `{}` means no filter, and a missing key in a document's metadata excludes it. Filters only narrow results within the authenticated tenant.
+- Query `vector_weight`/`bm25_weight` default to `1.0` each, accept finite JSON numbers in `0..100` with a positive effective sum, and are ignored in `vector`/`bm25` modes. Strings, booleans, negative values, values above `100`, non-finite results (for example `1e999`), or a zero sum return `400 validation_error`.
 - Tenant isolation comes from the authenticated key's tenant (section 9): `doc_ids` is only a retrieval filter within that tenant, not an authorization boundary. With only the legacy key or open-local mode, everything belongs to the `default` tenant, as before.
 
 ## 11. Configuration reference

@@ -79,6 +79,22 @@ pub fn is_valid_tenant_id(tenant_id: &str) -> bool {
         })
 }
 
+fn resolve_weights(request: &SearchRequest) -> Result<(f64, f64), IndexError> {
+    let vector_weight = request.vector_weight.unwrap_or(1.0);
+    let bm25_weight = request.bm25_weight.unwrap_or(1.0);
+    if !vector_weight.is_finite()
+        || !bm25_weight.is_finite()
+        || !(0.0..=100.0).contains(&vector_weight)
+        || !(0.0..=100.0).contains(&bm25_weight)
+        || vector_weight + bm25_weight <= 0.0
+    {
+        return Err(IndexError::BadRequest(
+            "vector_weight and bm25_weight must be between 0 and 100 with a positive sum.".into(),
+        ));
+    }
+    Ok((vector_weight, bm25_weight))
+}
+
 fn validate_tenant_id(tenant_id: &str) -> Result<(), IndexError> {
     if is_valid_tenant_id(tenant_id) {
         Ok(())
@@ -284,6 +300,7 @@ impl HybridIndex {
         if let Some(filters) = request.metadata_filters.as_ref() {
             validate_metadata_map(filters, "metadata_filters")?;
         }
+        let (vector_weight, bm25_weight) = resolve_weights(request)?;
         let tenant_id = request.tenant_id.as_str();
         let query_text = request.query_text.as_str();
         let query_vector = request.query_vector.as_deref();
@@ -429,10 +446,10 @@ impl HybridIndex {
                     .map(|pos| {
                         let mut rrf = 0.0;
                         if vec_rank[pos] != 0 {
-                            rrf += 1.0 / (RRF_K + vec_rank[pos] as f64);
+                            rrf += vector_weight / (RRF_K + vec_rank[pos] as f64);
                         }
                         if bm25_rank[pos] != 0 {
-                            rrf += 1.0 / (RRF_K + bm25_rank[pos] as f64);
+                            rrf += bm25_weight / (RRF_K + bm25_rank[pos] as f64);
                         }
                         (pos, rrf, vector_scores[pos], bm25_scores[pos])
                     })
@@ -1519,5 +1536,231 @@ mod tests {
             ..Default::default()
         });
         assert!(matches!(invalid_filter, Err(IndexError::BadRequest(_))));
+    }
+
+    fn ranking_fixture() -> HybridIndex {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "vec".into(),
+            filename: "vec.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c_vec", 0, "zeta omega", vec![1.0, 0.0])],
+            ..Default::default()
+        })
+        .unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "lex".into(),
+            filename: "lex.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk(
+                "c_lex",
+                0,
+                "alpha alpha alpha",
+                vec![0.0, 1.0],
+            )],
+            ..Default::default()
+        })
+        .unwrap();
+        idx
+    }
+
+    fn hybrid_hits(
+        idx: &HybridIndex,
+        query_text: &str,
+        query_vector: Vec<f32>,
+        vector_weight: Option<f64>,
+        bm25_weight: Option<f64>,
+    ) -> Vec<SearchHit> {
+        idx.search(&SearchRequest {
+            query_text: query_text.into(),
+            query_vector: Some(query_vector),
+            top_k: Some(10),
+            mode: SearchMode::Hybrid,
+            vector_weight,
+            bm25_weight,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn assert_same_ranking(a: &[SearchHit], b: &[SearchHit]) {
+        assert_eq!(a.len(), b.len());
+        for (left, right) in a.iter().zip(b.iter()) {
+            assert_eq!(left.chunk_id, right.chunk_id);
+            assert_eq!(left.score.to_bits(), right.score.to_bits());
+        }
+    }
+
+    #[test]
+    fn default_hybrid_weights_match_explicit_one_one_and_keep_ranking() {
+        let idx = ranking_fixture();
+        let default_hits = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], None, None);
+        let explicit_hits = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], Some(1.0), Some(1.0));
+        assert_eq!(default_hits.len(), 2);
+        assert_eq!(default_hits[0].chunk_id, "c_lex");
+        assert_same_ranking(&default_hits, &explicit_hits);
+        let expected_lex = 1.0 / (RRF_K + 2.0) + 1.0 / (RRF_K + 1.0);
+        assert!((default_hits[0].score - expected_lex).abs() < 1e-12);
+    }
+
+    #[test]
+    fn weighted_hybrid_rrf_moves_preferred_ranker_above_other() {
+        let idx = ranking_fixture();
+        let default_hits = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], None, None);
+        assert_eq!(default_hits[0].chunk_id, "c_lex");
+
+        let vector_heavy = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], Some(100.0), Some(1.0));
+        assert_eq!(vector_heavy[0].chunk_id, "c_vec");
+        assert!((vector_heavy[0].score - 100.0 / (RRF_K + 1.0)).abs() < 1e-12);
+
+        let bm25_heavy = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], Some(1.0), Some(100.0));
+        assert_eq!(bm25_heavy[0].chunk_id, "c_lex");
+        let expected_lex = 1.0 / (RRF_K + 2.0) + 100.0 / (RRF_K + 1.0);
+        assert!((bm25_heavy[0].score - expected_lex).abs() < 1e-12);
+    }
+
+    #[test]
+    fn zero_vector_weight_uses_only_bm25_rrf_contribution_in_hybrid_union() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        for (doc_id, chunk_id, text, vector) in [
+            ("a", "c_a", "alpha alpha", vec![1.0, 0.0]),
+            ("b", "c_b", "alpha beta", vec![0.0, 1.0]),
+            ("z", "c_z", "zzz", vec![0.5, 0.5]),
+        ] {
+            idx.upsert_document(IndexRequest {
+                doc_id: doc_id.into(),
+                filename: format!("{doc_id}.md"),
+                dim: 2,
+                chunks: vec![sample_chunk(chunk_id, 0, text, vector)],
+                ..Default::default()
+            })
+            .unwrap();
+        }
+
+        let hits = hybrid_hits(&idx, "alpha", vec![1.0, 0.0], Some(0.0), Some(2.5));
+        assert_eq!(hits.len(), 3);
+        let c_a = hits.iter().find(|h| h.chunk_id == "c_a").unwrap();
+        let c_b = hits.iter().find(|h| h.chunk_id == "c_b").unwrap();
+        let c_z = hits.iter().find(|h| h.chunk_id == "c_z").unwrap();
+        assert_eq!(hits[0].chunk_id, "c_a");
+        assert!((c_a.score - 2.5 / (RRF_K + 1.0)).abs() < 1e-12);
+        assert!((c_b.score - 2.5 / (RRF_K + 2.0)).abs() < 1e-12);
+        assert_eq!(c_z.score, 0.0);
+    }
+
+    #[test]
+    fn weights_are_ignored_in_vector_and_bm25_modes() {
+        let idx = ranking_fixture();
+        let vector_default = idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(10),
+                mode: SearchMode::Vector,
+                ..Default::default()
+            })
+            .unwrap();
+        let vector_weighted = idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(10),
+                mode: SearchMode::Vector,
+                vector_weight: Some(100.0),
+                bm25_weight: Some(0.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_same_ranking(&vector_default, &vector_weighted);
+
+        let bm25_default = idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                top_k: Some(10),
+                mode: SearchMode::Bm25,
+                ..Default::default()
+            })
+            .unwrap();
+        let bm25_weighted = idx
+            .search(&SearchRequest {
+                query_text: "alpha".into(),
+                top_k: Some(10),
+                mode: SearchMode::Bm25,
+                vector_weight: Some(0.0),
+                bm25_weight: Some(100.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_same_ranking(&bm25_default, &bm25_weighted);
+    }
+
+    #[test]
+    fn invalid_weights_are_rejected_and_boundaries_are_accepted() {
+        let idx = ranking_fixture();
+        let invalid = [
+            (Some(-0.1), None),
+            (None, Some(-0.1)),
+            (Some(100.01), None),
+            (None, Some(100.01)),
+            (Some(0.0), Some(0.0)),
+            (Some(f64::NAN), None),
+            (Some(f64::INFINITY), None),
+            (None, Some(f64::NEG_INFINITY)),
+        ];
+        for (vector_weight, bm25_weight) in invalid {
+            let result = idx.search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                vector_weight,
+                bm25_weight,
+                ..Default::default()
+            });
+            assert!(
+                matches!(result, Err(IndexError::BadRequest(ref m)) if m.contains("vector_weight")),
+                "weights ({vector_weight:?}, {bm25_weight:?}) should be rejected, got {result:?}"
+            );
+        }
+        for (vector_weight, bm25_weight) in [
+            (Some(0.0), None),
+            (Some(0.0), Some(100.0)),
+            (Some(100.0), Some(100.0)),
+            (Some(100.0), None),
+        ] {
+            let result = idx.search(&SearchRequest {
+                query_text: "alpha".into(),
+                query_vector: Some(vec![1.0, 0.0]),
+                top_k: Some(5),
+                mode: SearchMode::Hybrid,
+                vector_weight,
+                bm25_weight,
+                ..Default::default()
+            });
+            assert!(
+                result.is_ok(),
+                "weights ({vector_weight:?}, {bm25_weight:?}) should be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn weight_fields_have_serde_defaults_for_missing_and_null() {
+        let req: SearchRequest = serde_json::from_str(r#"{"query_text":"q"}"#).unwrap();
+        assert_eq!(req.vector_weight, None);
+        assert_eq!(req.bm25_weight, None);
+        let req: SearchRequest =
+            serde_json::from_str(r#"{"query_text":"q","vector_weight":null,"bm25_weight":1.5}"#)
+                .unwrap();
+        assert_eq!(req.vector_weight, None);
+        assert_eq!(req.bm25_weight, Some(1.5));
+        let req: SearchRequest =
+            serde_json::from_str(r#"{"query_text":"q","vector_weight":0,"bm25_weight":0}"#)
+                .unwrap();
+        assert_eq!(req.vector_weight, Some(0.0));
+        assert_eq!(req.bm25_weight, Some(0.0));
+        let defaults = SearchRequest::default();
+        assert_eq!(defaults.vector_weight, None);
+        assert_eq!(defaults.bm25_weight, None);
     }
 }

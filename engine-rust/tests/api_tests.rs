@@ -367,3 +367,68 @@ async fn metadata_routes_filter_and_reject_invalid_metadata() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health_val["chunk_count"], 2);
 }
+
+#[tokio::test]
+async fn search_rejects_invalid_weights_with_400_and_accepts_boundaries() {
+    let app = build_app(None).unwrap();
+
+    for (vector_weight, bm25_weight) in [
+        (json!(-0.1), json!(null)),
+        (json!(null), json!(-0.1)),
+        (json!(100.01), json!(null)),
+        (json!(0), json!(0)),
+        (json!(0), json!(-0.0)),
+    ] {
+        let mut body = json!({
+            "query_text": "x",
+            "query_vector": [1.0],
+            "mode": "hybrid"
+        });
+        if !vector_weight.is_null() {
+            body["vector_weight"] = vector_weight;
+        }
+        if !bm25_weight.is_null() {
+            body["bm25_weight"] = bm25_weight;
+        }
+        let (status, err) = send_json(&app, Method::POST, "/search", Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(err["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("vector_weight"));
+    }
+
+    for (vector_weight, bm25_weight) in [
+        (json!(0.0), json!(null)),
+        (json!(0.0), json!(100.0)),
+        (json!(100.0), json!(100.0)),
+        (json!(100.0), json!(null)),
+    ] {
+        let mut body = json!({
+            "query_text": "x",
+            "mode": "hybrid"
+        });
+        if !vector_weight.is_null() {
+            body["vector_weight"] = vector_weight;
+        }
+        if !bm25_weight.is_null() {
+            body["bm25_weight"] = bm25_weight;
+        }
+        let (status, _) = send_json(&app, Method::POST, "/search", Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({
+            "query_text": "x",
+            "mode": "hybrid",
+            "vector_weight": "1"
+        })),
+    )
+    .await;
+    assert!(status.is_client_error());
+    assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}

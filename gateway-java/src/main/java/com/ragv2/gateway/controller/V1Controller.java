@@ -175,8 +175,8 @@ public class V1Controller {
                 request.mode(),
                 request.docIds(),
                 request.metadataFilters(),
-                null,
-                null,
+                request.vectorWeight(),
+                request.bm25Weight(),
                 null,
                 null
         ));

@@ -462,6 +462,9 @@ class V1ValidationTest {
                 "{\"question\":\"hi\",\"metadata_filters\":[]}",
                 "{\"question\":\"hi\",\"metadata_filters\":{\"k\":1}}",
                 "{\"question\":\"hi\",\"metadata_filters\":{\"bad key\":\"v\"}}",
+                "{\"question\":\"hi\",\"vector_weight\":-0.1}",
+                "{\"question\":\"hi\",\"bm25_weight\":\"1\"}",
+                "{\"question\":\"hi\",\"vector_weight\":0,\"bm25_weight\":0}",
                 "{broken",
                 "[]"
         );

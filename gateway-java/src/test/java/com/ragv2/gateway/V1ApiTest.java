@@ -561,6 +561,78 @@ class V1ApiTest {
         assertThat(captor.getValue().topK()).isEqualTo(5);
         assertThat(captor.getValue().mode()).isEqualTo("hybrid");
         assertThat(captor.getValue().docIds()).isNull();
+        assertThat(captor.getValue().metadataFilters()).isNull();
+        assertThat(captor.getValue().vectorWeight()).isNull();
+        assertThat(captor.getValue().bm25Weight()).isNull();
+    }
+
+    @Test
+    void queryForwardsOptionalWeightsAndTreatsNullOrMissingAsAbsent() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        postJson("/v1/query",
+                "{\"question\":\"weighted?\",\"vector_weight\":0.25,\"bm25_weight\":2.5}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"weighted?\",\"vector_weight\":1e1,\"bm25_weight\":0}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"weighted?\",\"vector_weight\":100,\"bm25_weight\":100}", 200);
+        postJson("/v1/query", "{\"question\":\"weighted?\",\"vector_weight\":0}", 200);
+        postJson("/v1/query",
+                "{\"question\":\"weighted?\",\"vector_weight\":null,\"bm25_weight\":null}", 200);
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient, times(5)).search(captor.capture());
+        List<Dtos.SearchRequest> requests = captor.getAllValues();
+
+        assertThat(requests.get(0).vectorWeight()).isEqualTo(0.25);
+        assertThat(requests.get(0).bm25Weight()).isEqualTo(2.5);
+        assertThat(requests.get(1).vectorWeight()).isEqualTo(10.0);
+        assertThat(requests.get(1).bm25Weight()).isEqualTo(0.0);
+        assertThat(requests.get(2).vectorWeight()).isEqualTo(100.0);
+        assertThat(requests.get(2).bm25Weight()).isEqualTo(100.0);
+        assertThat(requests.get(3).vectorWeight()).isEqualTo(0.0);
+        assertThat(requests.get(3).bm25Weight()).isNull();
+        assertThat(requests.get(4).vectorWeight()).isNull();
+        assertThat(requests.get(4).bm25Weight()).isNull();
+
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(requests.get(0)));
+        assertThat(engineJson.path("vector_weight").asDouble()).isEqualTo(0.25);
+        assertThat(engineJson.path("bm25_weight").asDouble()).isEqualTo(2.5);
+        JsonNode nullJson = MAPPER.readTree(MAPPER.writeValueAsString(requests.get(4)));
+        assertThat(nullJson.has("vector_weight")).isTrue();
+        assertThat(nullJson.path("vector_weight").isNull()).isTrue();
+        assertThat(nullJson.has("bm25_weight")).isTrue();
+        assertThat(nullJson.path("bm25_weight").isNull()).isTrue();
+    }
+
+    @Test
+    void queryRejectsInvalidWeightsBeforeUpstreamCalls() throws Exception {
+        List<String> invalidBodies = List.of(
+                "{\"question\":\"q\",\"vector_weight\":-0.1}",
+                "{\"question\":\"q\",\"bm25_weight\":-1}",
+                "{\"question\":\"q\",\"vector_weight\":100.01}",
+                "{\"question\":\"q\",\"bm25_weight\":100.001}",
+                "{\"question\":\"q\",\"vector_weight\":0,\"bm25_weight\":0}",
+                "{\"question\":\"q\",\"vector_weight\":-0.0,\"bm25_weight\":0}",
+                "{\"question\":\"q\",\"vector_weight\":\"1\"}",
+                "{\"question\":\"q\",\"bm25_weight\":\"2\"}",
+                "{\"question\":\"q\",\"vector_weight\":true}",
+                "{\"question\":\"q\",\"bm25_weight\":false}",
+                "{\"question\":\"q\",\"vector_weight\":[]}",
+                "{\"question\":\"q\",\"bm25_weight\":{}}",
+                "{\"question\":\"q\",\"vector_weight\":1e999}",
+                "{\"question\":\"q\",\"bm25_weight\":-1e999}"
+        );
+        for (String body : invalidBodies) {
+            mockMvc.perform(post("/v1/query")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"))
+                    .andExpect(jsonPath("$.detail").isString());
+        }
+        verifyNoInteractions(aiPythonClient, engineRustClient);
     }
 
     @Test

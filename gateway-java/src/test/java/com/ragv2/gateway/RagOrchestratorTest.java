@@ -474,13 +474,15 @@ class RagOrchestratorTest {
         filters.put("source", "faq");
         orchestrator.query(
                 "tenant-meta",
-                new Dtos.QueryRequest("filtered?", 5, "hybrid", null, filters, null, null, null, null)
+                new Dtos.QueryRequest("filtered?", 5, "hybrid", null, filters, 0.25, 2.5, null, null)
         );
         RecordedRequest filteredReq = engineRustServer.takeRequest();
         assertThat(filteredReq.getPath()).isEqualTo("/search");
         JsonNode filteredBody = MAPPER.readTree(filteredReq.getBody().readUtf8());
         assertThat(filteredBody.path("tenant_id").asText()).isEqualTo("tenant-meta");
         assertThat(filteredBody.path("metadata_filters").path("source").asText()).isEqualTo("faq");
+        assertThat(filteredBody.path("vector_weight").asDouble()).isEqualTo(0.25);
+        assertThat(filteredBody.path("bm25_weight").asDouble()).isEqualTo(2.5);
 
         aiPythonServer.enqueue(new MockResponse()
                 .setHeader("Content-Type", "application/json")
@@ -498,5 +500,9 @@ class RagOrchestratorTest {
         JsonNode legacyBody = MAPPER.readTree(legacyReq.getBody().readUtf8());
         assertThat(legacyBody.has("metadata_filters")).isTrue();
         assertThat(legacyBody.path("metadata_filters").isNull()).isTrue();
+        assertThat(legacyBody.has("vector_weight")).isTrue();
+        assertThat(legacyBody.path("vector_weight").isNull()).isTrue();
+        assertThat(legacyBody.has("bm25_weight")).isTrue();
+        assertThat(legacyBody.path("bm25_weight").isNull()).isTrue();
     }
 }

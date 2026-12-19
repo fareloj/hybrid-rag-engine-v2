@@ -103,6 +103,10 @@ pub struct SearchRequest {
     pub doc_ids: Option<Vec<String>>,
     #[serde(default)]
     pub metadata_filters: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub vector_weight: Option<f64>,
+    #[serde(default)]
+    pub bm25_weight: Option<f64>,
 }
 
 impl Default for SearchRequest {
@@ -115,6 +119,8 @@ impl Default for SearchRequest {
             mode: SearchMode::Hybrid,
             doc_ids: None,
             metadata_filters: None,
+            vector_weight: None,
+            bm25_weight: None,
         }
     }
 }

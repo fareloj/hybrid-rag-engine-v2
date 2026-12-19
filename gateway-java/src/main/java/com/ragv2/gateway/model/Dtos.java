@@ -131,8 +131,22 @@ public final class Dtos {
             @JsonProperty("top_k") int topK,
             String mode,
             @JsonProperty("doc_ids") List<String> docIds,
-            @JsonProperty("metadata_filters") Map<String, String> metadataFilters
+            @JsonProperty("metadata_filters") Map<String, String> metadataFilters,
+            @JsonProperty("vector_weight") Double vectorWeight,
+            @JsonProperty("bm25_weight") Double bm25Weight
     ) {
+        public SearchRequest(
+                String tenantId,
+                String queryText,
+                List<Double> queryVector,
+                int topK,
+                String mode,
+                List<String> docIds,
+                Map<String, String> metadataFilters
+        ) {
+            this(tenantId, queryText, queryVector, topK, mode, docIds, metadataFilters, null, null);
+        }
+
         public SearchRequest(
                 String tenantId,
                 String queryText,
@@ -141,11 +155,11 @@ public final class Dtos {
                 String mode,
                 List<String> docIds
         ) {
-            this(tenantId, queryText, queryVector, topK, mode, docIds, null);
+            this(tenantId, queryText, queryVector, topK, mode, docIds, null, null, null);
         }
 
         public SearchRequest(String queryText, List<Double> queryVector, int topK, String mode, List<String> docIds) {
-            this("default", queryText, queryVector, topK, mode, docIds, null);
+            this("default", queryText, queryVector, topK, mode, docIds, null, null, null);
         }
     }
 

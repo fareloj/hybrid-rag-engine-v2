@@ -144,7 +144,10 @@ paths:
         an authorization boundary. metadata_filters optionally filters by flat document
         metadata (AND across key/value pairs; at most 32 entries, keys ^[A-Za-z0-9._-]{1,64}$,
         string values up to 256 characters without ISO control characters, compact JSON up to
-        4096 UTF-8 bytes; JSON null or {} means no filter; tenant-scoped). Zero hits return 200
+        4096 UTF-8 bytes; JSON null or {} means no filter; tenant-scoped). vector_weight and
+        bm25_weight optionally weight hybrid RRF fusion (defaults 1.0/1.0, each 0..100,
+        positive sum; JSON numbers only, JSON null treated as absent; ignored in vector and bm25
+        modes). Zero hits return 200
         with the fallback answer, model null and sources []. Request body is limited to 64 KiB
         and question to 4000 characters.
       security:
@@ -503,6 +506,18 @@ components:
             type: string
             maxLength: 256
           description: "Optional flat metadata filter (AND across all key/value pairs) within the caller's tenant. Same limits as ingest metadata: at most 32 entries, keys ^[A-Za-z0-9._-]{1,64}$, string values up to 256 characters without ISO control characters, compact JSON up to 4096 UTF-8 bytes. JSON null or {} means no filter."
+        vector_weight:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 1.0
+          description: "Optional vector RRF weight for hybrid mode (default 1.0). JSON number only; finite, 0..100, with vector_weight + bm25_weight > 0. JSON null or missing means 1.0. Ignored in vector and bm25 modes."
+        bm25_weight:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 1.0
+          description: "Optional BM25 RRF weight for hybrid mode (default 1.0). JSON number only; finite, 0..100, with vector_weight + bm25_weight > 0. JSON null or missing means 1.0. Ignored in vector and bm25 modes."
     QueryResponse:
       type: object
       additionalProperties: false
