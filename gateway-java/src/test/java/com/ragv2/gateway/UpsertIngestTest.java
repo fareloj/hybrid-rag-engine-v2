@@ -51,23 +51,11 @@ class UpsertIngestTest {
                 "sa",
                 ""
         );
-        try (Connection connection = dataSource.getConnection();
-             Statement st = connection.createStatement()) {
-            st.execute("""
-                    CREATE TABLE IF NOT EXISTS documents (
-                        doc_id VARCHAR(64) PRIMARY KEY,
-                        filename VARCHAR(255) NOT NULL,
-                        content_type VARCHAR(128),
-                        size_bytes BIGINT NOT NULL,
-                        status VARCHAR(32) NOT NULL,
-                        chunk_count INT NOT NULL DEFAULT 0,
-                        error_message TEXT,
-                        created_at TIMESTAMP WITH TIME ZONE NOT NULL
-                    )
-                    """);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
         return new DocumentRepository(JdbcClient.create(dataSource));
     }
 
@@ -102,54 +90,59 @@ class UpsertIngestTest {
         }
 
         @Override
-        public void insertProcessing(String docId, String filename, String contentType, long sizeBytes) {
+        public void insertProcessing(String tenantId, String docId, String filename, String contentType, long sizeBytes) {
             insertProcessingCalls.incrementAndGet();
-            delegate.insertProcessing(docId, filename, contentType, sizeBytes);
+            delegate.insertProcessing(tenantId, docId, filename, contentType, sizeBytes);
         }
 
         @Override
-        public void markReady(String docId, int chunkCount) {
+        public void markReady(String tenantId, String docId, int chunkCount) {
             markReadyCalls.incrementAndGet();
             if (markReadyFailure != null) {
                 throw markReadyFailure;
             }
-            delegate.markReady(docId, chunkCount);
+            delegate.markReady(tenantId, docId, chunkCount);
         }
 
         @Override
-        public void markFailed(String docId, String errorMessage) {
+        public void markFailed(String tenantId, String docId, String errorMessage) {
             markFailedCalls.incrementAndGet();
-            delegate.markFailed(docId, errorMessage);
+            delegate.markFailed(tenantId, docId, errorMessage);
         }
 
         @Override
-        public int updateReady(String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
+        public int updateReady(String tenantId, String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
             updateReadyCalls.incrementAndGet();
             if (updateReadyFailure != null) {
                 throw updateReadyFailure;
             }
-            return delegate.updateReady(docId, filename, contentType, sizeBytes, chunkCount);
+            return delegate.updateReady(tenantId, docId, filename, contentType, sizeBytes, chunkCount);
         }
 
         @Override
-        public Optional<Dtos.DocumentRecord> findById(String docId) {
-            return delegate.findById(docId);
+        public Optional<Dtos.DocumentRecord> findById(String tenantId, String docId) {
+            return delegate.findById(tenantId, docId);
         }
 
         @Override
-        public List<Dtos.DocumentRecord> findAll() {
-            return delegate.findAll();
+        public List<Dtos.DocumentRecord> findAll(String tenantId) {
+            return delegate.findAll(tenantId);
         }
 
         @Override
-        public int count() {
-            return delegate.count();
+        public int count(String tenantId) {
+            return delegate.count(tenantId);
         }
 
         @Override
-        public int deleteById(String docId) {
+        public int countAll() {
+            return delegate.countAll();
+        }
+
+        @Override
+        public int deleteById(String tenantId, String docId) {
             deleteByIdCalls.incrementAndGet();
-            return delegate.deleteById(docId);
+            return delegate.deleteById(tenantId, docId);
         }
     }
 
@@ -252,14 +245,14 @@ class UpsertIngestTest {
     @Test
     void updateReadyReplacesMetadataAndClearsErrorPreservingCreatedAt() {
         DocumentRepository repository = newRealRepository();
-        repository.insertProcessing("doc-1", "old.md", "text/markdown", 10L);
-        Instant createdAt = repository.findById("doc-1").orElseThrow().createdAt();
-        repository.markFailed("doc-1", "old failure");
+        repository.insertProcessing("default", "doc-1", "old.md", "text/markdown", 10L);
+        Instant createdAt = repository.findById("default", "doc-1").orElseThrow().createdAt();
+        repository.markFailed("default", "doc-1", "old failure");
 
-        int updated = repository.updateReady("doc-1", "new.txt", "text/plain", 99L, 3);
+        int updated = repository.updateReady("default", "doc-1", "new.txt", "text/plain", 99L, 3);
 
         assertThat(updated).isEqualTo(1);
-        Dtos.DocumentRecord record = repository.findById("doc-1").orElseThrow();
+        Dtos.DocumentRecord record = repository.findById("default", "doc-1").orElseThrow();
         assertThat(record.docId()).isEqualTo("doc-1");
         assertThat(record.filename()).isEqualTo("new.txt");
         assertThat(record.contentType()).isEqualTo("text/plain");
@@ -268,7 +261,7 @@ class UpsertIngestTest {
         assertThat(record.chunkCount()).isEqualTo(3);
         assertThat(record.errorMessage()).isNull();
         assertThat(record.createdAt()).isEqualTo(createdAt);
-        assertThat(repository.updateReady("missing", "x.md", "text/markdown", 1L, 1)).isZero();
+        assertThat(repository.updateReady("default", "missing", "x.md", "text/markdown", 1L, 1)).isZero();
     }
 
     @Test
@@ -290,7 +283,7 @@ class UpsertIngestTest {
         assertThat(doc.chunkCount()).isEqualTo(1);
         assertThat(doc.errorMessage()).isNull();
         assertThat(outcome.response().timingsMs().total()).isGreaterThanOrEqualTo(0);
-        assertThat(repository.findById("faq-1.A_b")).isPresent();
+        assertThat(repository.findById("default", "faq-1.A_b")).isPresent();
         assertThat(rust.indexed).containsKey("faq-1.A_b");
         assertThat(rust.deleteCalls.get()).isZero();
     }
@@ -323,15 +316,15 @@ class UpsertIngestTest {
         assertThat(response.document().docId()).isNotBlank();
         assertThat(response.document().docId()).matches("[0-9a-fA-F-]{36}");
         assertThat(response.document().status()).isEqualTo("READY");
-        assertThat(repository.findById(response.document().docId())).isPresent();
+        assertThat(repository.findById("default", response.document().docId())).isPresent();
     }
 
     @Test
     void replaceExistingReadyDocumentUpdatesMetadataWithoutInsertOrMarkFailed() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("faq", "old.md", "text/markdown", 10L);
-        realRepository.markReady("faq", 1);
-        Dtos.DocumentRecord old = realRepository.findById("faq").orElseThrow();
+        realRepository.insertProcessing("default", "faq", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "faq", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "faq").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         FakeEngineRustClient rust = new FakeEngineRustClient();
@@ -366,9 +359,9 @@ class UpsertIngestTest {
     @Test
     void failedReplaceDuringParsePreservesPreviousReadyRowAndIndex() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("faq", "old.md", "text/markdown", 10L);
-        realRepository.markReady("faq", 1);
-        Dtos.DocumentRecord old = realRepository.findById("faq").orElseThrow();
+        realRepository.insertProcessing("default", "faq", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "faq", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "faq").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         ai.parseFn = filename -> {
@@ -383,7 +376,7 @@ class UpsertIngestTest {
                 "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
-        Dtos.DocumentRecord after = realRepository.findById("faq").orElseThrow();
+        Dtos.DocumentRecord after = realRepository.findById("default", "faq").orElseThrow();
         assertThat(after).isEqualTo(old);
         assertThat(after.status()).isEqualTo("READY");
         assertThat(after.filename()).isEqualTo("old.md");
@@ -400,9 +393,9 @@ class UpsertIngestTest {
     @Test
     void failedReplaceDuringEmbeddingPreservesPreviousReadyRowAndIndex() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("faq", "old.md", "text/markdown", 10L);
-        realRepository.markReady("faq", 1);
-        Dtos.DocumentRecord old = realRepository.findById("faq").orElseThrow();
+        realRepository.insertProcessing("default", "faq", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "faq", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "faq").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         ai.embedFn = texts -> {
@@ -417,7 +410,7 @@ class UpsertIngestTest {
                 "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
-        assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
+        assertThat(realRepository.findById("default", "faq").orElseThrow()).isEqualTo(old);
         assertThat(repository.insertProcessingCalls.get()).isZero();
         assertThat(repository.markFailedCalls.get()).isZero();
         assertThat(rust.indexCalls.get()).isZero();
@@ -428,9 +421,9 @@ class UpsertIngestTest {
     @Test
     void failedReplaceDuringIndexPreservesPreviousReadyRowAndIndex() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("faq", "old.md", "text/markdown", 10L);
-        realRepository.markReady("faq", 1);
-        Dtos.DocumentRecord old = realRepository.findById("faq").orElseThrow();
+        realRepository.insertProcessing("default", "faq", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "faq", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "faq").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         FakeEngineRustClient rust = new FakeEngineRustClient();
@@ -445,7 +438,7 @@ class UpsertIngestTest {
                 "faq", "new.md", "text/markdown", bytes("new")
         )).isInstanceOf(UpstreamServiceException.class);
 
-        assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
+        assertThat(realRepository.findById("default", "faq").orElseThrow()).isEqualTo(old);
         assertThat(repository.insertProcessingCalls.get()).isZero();
         assertThat(repository.markFailedCalls.get()).isZero();
         assertThat(repository.updateReadyCalls.get()).isZero();
@@ -457,9 +450,9 @@ class UpsertIngestTest {
     @Test
     void failedReplaceDuringUpdateReadyPreservesPreviousRowAndDoesNotDeleteIndex() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("faq", "old.md", "text/markdown", 10L);
-        realRepository.markReady("faq", 1);
-        Dtos.DocumentRecord old = realRepository.findById("faq").orElseThrow();
+        realRepository.insertProcessing("default", "faq", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "faq", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "faq").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         repository.updateReadyFailure = new RuntimeException("DB disk full");
         FakeAiPythonClient ai = new FakeAiPythonClient();
@@ -470,7 +463,7 @@ class UpsertIngestTest {
                 "faq", "new.md", "text/markdown", bytes("new")
         )).hasMessageContaining("DB disk full");
 
-        assertThat(realRepository.findById("faq").orElseThrow()).isEqualTo(old);
+        assertThat(realRepository.findById("default", "faq").orElseThrow()).isEqualTo(old);
         assertThat(repository.insertProcessingCalls.get()).isZero();
         assertThat(repository.markFailedCalls.get()).isZero();
         assertThat(repository.updateReadyCalls.get()).isEqualTo(1);
@@ -491,7 +484,7 @@ class UpsertIngestTest {
                 "fresh", "new.md", "text/markdown", bytes("new")
         )).hasMessageContaining("DB disk full");
 
-        Dtos.DocumentRecord doc = realRepository.findById("fresh").orElseThrow();
+        Dtos.DocumentRecord doc = realRepository.findById("default", "fresh").orElseThrow();
         assertThat(doc.status()).isEqualTo("FAILED");
         assertThat(doc.errorMessage()).contains("DB disk full");
         assertThat(repository.insertProcessingCalls.get()).isEqualTo(1);
@@ -518,7 +511,7 @@ class UpsertIngestTest {
         assertThat(ai.embedCalls.get()).isZero();
         assertThat(rust.indexCalls.get()).isZero();
         assertThat(rust.deleteCalls.get()).isZero();
-        Dtos.DocumentRecord doc = realRepository.findById("big").orElseThrow();
+        Dtos.DocumentRecord doc = realRepository.findById("default", "big").orElseThrow();
         assertThat(doc.status()).isEqualTo("FAILED");
         assertThat(doc.errorMessage()).contains("chunk");
     }
@@ -526,9 +519,9 @@ class UpsertIngestTest {
     @Test
     void chunkCapOnReplacePreservesPreviousReadyDocument() {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("big", "old.md", "text/markdown", 10L);
-        realRepository.markReady("big", 1);
-        Dtos.DocumentRecord old = realRepository.findById("big").orElseThrow();
+        realRepository.insertProcessing("default", "big", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "big", 1);
+        Dtos.DocumentRecord old = realRepository.findById("default", "big").orElseThrow();
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         FakeEngineRustClient rust = new FakeEngineRustClient();
@@ -539,8 +532,8 @@ class UpsertIngestTest {
                 "big", "new.md", "text/markdown", bytes("big text")
         )).isInstanceOf(PayloadTooLargeException.class);
 
-        assertThat(realRepository.findById("big").orElseThrow()).isEqualTo(old);
-        assertThat(realRepository.findById("big").orElseThrow().status()).isEqualTo("READY");
+        assertThat(realRepository.findById("default", "big").orElseThrow()).isEqualTo(old);
+        assertThat(realRepository.findById("default", "big").orElseThrow().status()).isEqualTo("READY");
         assertThat(repository.insertProcessingCalls.get()).isZero();
         assertThat(repository.markFailedCalls.get()).isZero();
         assertThat(repository.updateReadyCalls.get()).isZero();
@@ -574,7 +567,7 @@ class UpsertIngestTest {
                     .as("docId=%s", docId)
                     .isInstanceOf(IllegalArgumentException.class);
         }
-        assertThat(repository.findAll()).isEmpty();
+        assertThat(repository.findAll("default")).isEmpty();
         assertThat(ai.parseCalls.get()).isZero();
         assertThat(rust.chunkCalls.get()).isZero();
     }
@@ -582,8 +575,8 @@ class UpsertIngestTest {
     @Test
     void concurrentUpsertsForSameDocIdAreSerialized() throws Exception {
         DocumentRepository realRepository = newRealRepository();
-        realRepository.insertProcessing("same", "old.md", "text/markdown", 10L);
-        realRepository.markReady("same", 1);
+        realRepository.insertProcessing("default", "same", "old.md", "text/markdown", 10L);
+        realRepository.markReady("default", "same", 1);
         TrackingRepository repository = new TrackingRepository(realRepository);
         FakeAiPythonClient ai = new FakeAiPythonClient();
         FakeEngineRustClient rust = new FakeEngineRustClient();
@@ -637,7 +630,7 @@ class UpsertIngestTest {
         assertThat(repository.insertProcessingCalls.get()).isZero();
         assertThat(repository.markFailedCalls.get()).isZero();
         assertThat(rust.deleteCalls.get()).isZero();
-        assertThat(realRepository.findById("same").orElseThrow().status()).isEqualTo("READY");
-        assertThat(realRepository.findById("same").orElseThrow().filename()).isEqualTo("two.md");
+        assertThat(realRepository.findById("default", "same").orElseThrow().status()).isEqualTo("READY");
+        assertThat(realRepository.findById("default", "same").orElseThrow().filename()).isEqualTo("two.md");
     }
 }

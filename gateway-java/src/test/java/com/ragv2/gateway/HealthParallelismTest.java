@@ -66,7 +66,7 @@ class HealthParallelismTest {
             String rustUrl = "http://127.0.0.1:" + rustServer.getAddress().getPort();
             DocumentRepository repo = new DocumentRepository(null) {
                 @Override
-                public List<Dtos.DocumentRecord> findAll() {
+                public List<Dtos.DocumentRecord> findAll(String tenantId) {
                     return List.of();
                 }
             };

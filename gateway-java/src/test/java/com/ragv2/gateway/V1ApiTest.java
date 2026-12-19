@@ -403,8 +403,8 @@ class V1ApiTest {
 
     @Test
     void documentsListGetDeleteAndNotFoundSemanticsPreserveLegacyApi() throws Exception {
-        documentRepository.insertProcessing("failed-1", "bad.md", "text/markdown", 10L);
-        documentRepository.markFailed("failed-1", "raw secret SQL SELECT * FROM documents http://internal:8002");
+        documentRepository.insertProcessing("default", "failed-1", "bad.md", "text/markdown", 10L);
+        documentRepository.markFailed("default", "failed-1", "raw secret SQL SELECT * FROM documents http://internal:8002");
 
         MvcResult listResult = mockMvc.perform(get("/v1/documents"))
                 .andExpect(status().isOk())

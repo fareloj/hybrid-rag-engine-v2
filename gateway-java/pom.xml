@@ -44,6 +44,13 @@
             <artifactId>h2</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- Flyway 11.7.2 (BOM-managed) bundles H2 support in flyway-core itself
+             (org.flywaydb.core.internal.database.h2); there is no flyway-database-h2
+             artifact in Maven Central at any version, so core alone provides H2. -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

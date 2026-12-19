@@ -45,39 +45,39 @@ class DeleteDuringIngestRaceTest {
         }
 
         @Override
-        public void insertProcessing(String docId, String filename, String contentType, long sizeBytes) {
-            delegate.insertProcessing(docId, filename, contentType, sizeBytes);
+        public void insertProcessing(String tenantId, String docId, String filename, String contentType, long sizeBytes) {
+            delegate.insertProcessing(tenantId, docId, filename, contentType, sizeBytes);
         }
 
         @Override
-        public void markReady(String docId, int chunkCount) {
-            delegate.markReady(docId, chunkCount);
+        public void markReady(String tenantId, String docId, int chunkCount) {
+            delegate.markReady(tenantId, docId, chunkCount);
         }
 
         @Override
-        public void markFailed(String docId, String errorMessage) {
-            delegate.markFailed(docId, errorMessage);
+        public void markFailed(String tenantId, String docId, String errorMessage) {
+            delegate.markFailed(tenantId, docId, errorMessage);
         }
 
         @Override
-        public java.util.Optional<Dtos.DocumentRecord> findById(String docId) {
-            return delegate.findById(docId);
+        public java.util.Optional<Dtos.DocumentRecord> findById(String tenantId, String docId) {
+            return delegate.findById(tenantId, docId);
         }
 
         @Override
-        public List<Dtos.DocumentRecord> findAll() {
-            return delegate.findAll();
+        public List<Dtos.DocumentRecord> findAll(String tenantId) {
+            return delegate.findAll(tenantId);
         }
 
         @Override
-        public int deleteById(String docId) {
+        public int deleteById(String tenantId, String docId) {
             deleteReached.countDown();
             try {
                 allowDbDelete.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            return delegate.deleteById(docId);
+            return delegate.deleteById(tenantId, docId);
         }
     }
 
@@ -153,7 +153,7 @@ class DeleteDuringIngestRaceTest {
             ));
 
             assertThat(rust.indexEntered.await(5, TimeUnit.SECONDS)).isTrue();
-            Dtos.DocumentRecord processing = realRepository.findAll().stream()
+            Dtos.DocumentRecord processing = realRepository.findAll("default").stream()
                     .filter(d -> "race.md".equals(d.filename()))
                     .findFirst()
                     .orElseThrow();
@@ -175,7 +175,7 @@ class DeleteDuringIngestRaceTest {
             repository.allowDbDelete.countDown();
             deleteFuture.get(5, TimeUnit.SECONDS);
 
-            assertThat(realRepository.findById(docId)).isEmpty();
+            assertThat(realRepository.findById("default", docId)).isEmpty();
             assertThat(rust.indexedDocs).doesNotContain(docId);
         } finally {
             pool.shutdownNow();

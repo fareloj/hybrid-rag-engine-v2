@@ -128,7 +128,7 @@ class RagOrchestratorTest {
                     assertThat(u.getDetail()).contains("balance is empty");
                 });
 
-        List<Dtos.DocumentRecord> docs = repository.findAll();
+        List<Dtos.DocumentRecord> docs = repository.findAll("default");
         assertThat(docs).anySatisfy(d -> {
             assertThat(d.filename()).isEqualTo("fail.md");
             assertThat(d.status()).isEqualTo("FAILED");
@@ -188,18 +188,18 @@ class RagOrchestratorTest {
     void rollsBackRustIndexWhenMarkReadyFailsAfterIndexing() throws Exception {
         DocumentRepository failingRepo = new DocumentRepository(null) {
             @Override
-            public void insertProcessing(String docId, String filename, String contentType, long sizeBytes) {
-                repository.insertProcessing(docId, filename, contentType, sizeBytes);
+            public void insertProcessing(String tenantId, String docId, String filename, String contentType, long sizeBytes) {
+                repository.insertProcessing(tenantId, docId, filename, contentType, sizeBytes);
             }
 
             @Override
-            public void markReady(String docId, int chunkCount) {
+            public void markReady(String tenantId, String docId, int chunkCount) {
                 throw new RuntimeException("DB disk full");
             }
 
             @Override
-            public void markFailed(String docId, String errorMessage) {
-                repository.markFailed(docId, errorMessage);
+            public void markFailed(String tenantId, String docId, String errorMessage) {
+                repository.markFailed(tenantId, docId, errorMessage);
             }
         };
 

@@ -46,12 +46,12 @@ class HealthSanitizationTest {
     private RagOrchestrator orchestratorFor(String aiUrl, String rustUrl) {
         DocumentRepository repository = new DocumentRepository(null) {
             @Override
-            public int count() {
+            public int countAll() {
                 return 5;
             }
 
             @Override
-            public List<Dtos.DocumentRecord> findAll() {
+            public List<Dtos.DocumentRecord> findAll(String tenantId) {
                 throw new AssertionError("health must not load every document row");
             }
         };

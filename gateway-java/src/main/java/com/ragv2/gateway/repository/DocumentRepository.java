@@ -19,11 +19,12 @@ public class DocumentRepository {
         this.jdbc = jdbc;
     }
 
-    public void insertProcessing(String docId, String filename, String contentType, long sizeBytes) {
+    public void insertProcessing(String tenantId, String docId, String filename, String contentType, long sizeBytes) {
         jdbc.sql("""
-                INSERT INTO documents (doc_id, filename, content_type, size_bytes, status, chunk_count, error_message, created_at)
-                VALUES (:docId, :filename, :contentType, :sizeBytes, 'PROCESSING', 0, NULL, :createdAt)
+                INSERT INTO documents (tenant_id, doc_id, filename, content_type, size_bytes, status, chunk_count, error_message, created_at)
+                VALUES (:tenantId, :docId, :filename, :contentType, :sizeBytes, 'PROCESSING', 0, NULL, :createdAt)
                 """)
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .param("filename", filename)
                 .param("contentType", contentType)
@@ -32,7 +33,7 @@ public class DocumentRepository {
                 .update();
     }
 
-    public int updateReady(String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
+    public int updateReady(String tenantId, String docId, String filename, String contentType, long sizeBytes, int chunkCount) {
         return jdbc.sql("""
                 UPDATE documents
                 SET filename = :filename,
@@ -41,8 +42,9 @@ public class DocumentRepository {
                     status = 'READY',
                     chunk_count = :chunkCount,
                     error_message = NULL
-                WHERE doc_id = :docId
+                WHERE tenant_id = :tenantId AND doc_id = :docId
                 """)
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .param("filename", filename)
                 .param("contentType", contentType)
@@ -51,48 +53,63 @@ public class DocumentRepository {
                 .update();
     }
 
-    public void markReady(String docId, int chunkCount) {
+    public void markReady(String tenantId, String docId, int chunkCount) {
         jdbc.sql("""
                 UPDATE documents
                 SET status = 'READY', chunk_count = :chunkCount, error_message = NULL
-                WHERE doc_id = :docId
+                WHERE tenant_id = :tenantId AND doc_id = :docId
                 """)
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .param("chunkCount", chunkCount)
                 .update();
     }
 
-    public void markFailed(String docId, String errorMessage) {
+    public void markFailed(String tenantId, String docId, String errorMessage) {
         String truncated = errorMessage == null ? "Unknown error" : errorMessage.substring(0, Math.min(errorMessage.length(), 1000));
         jdbc.sql("""
                 UPDATE documents
                 SET status = 'FAILED', error_message = :errorMessage
-                WHERE doc_id = :docId
+                WHERE tenant_id = :tenantId AND doc_id = :docId
                 """)
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .param("errorMessage", truncated)
                 .update();
     }
 
-    public Optional<Dtos.DocumentRecord> findById(String docId) {
+    public Optional<Dtos.DocumentRecord> findById(String tenantId, String docId) {
         if (jdbc == null) {
             return Optional.empty();
         }
-        return jdbc.sql("SELECT * FROM documents WHERE doc_id = :docId")
+        return jdbc.sql("SELECT * FROM documents WHERE tenant_id = :tenantId AND doc_id = :docId")
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .query(this::mapRow)
                 .optional();
     }
 
-    public List<Dtos.DocumentRecord> findAll() {
-        return jdbc.sql("SELECT * FROM documents ORDER BY created_at DESC")
+    public List<Dtos.DocumentRecord> findAll(String tenantId) {
+        return jdbc.sql("SELECT * FROM documents WHERE tenant_id = :tenantId ORDER BY created_at DESC, doc_id DESC")
+                .param("tenantId", tenantId)
                 .query(this::mapRow)
                 .list();
     }
 
-    public int count() {
+    public int count(String tenantId) {
         if (jdbc == null) {
-            return findAll().size();
+            return findAll(tenantId).size();
+        }
+        Long total = jdbc.sql("SELECT COUNT(*) FROM documents WHERE tenant_id = :tenantId")
+                .param("tenantId", tenantId)
+                .query(Long.class)
+                .single();
+        return total == null ? 0 : total.intValue();
+    }
+
+    public int countAll() {
+        if (jdbc == null) {
+            return 0;
         }
         Long total = jdbc.sql("SELECT COUNT(*) FROM documents")
                 .query(Long.class)
@@ -100,8 +117,9 @@ public class DocumentRepository {
         return total == null ? 0 : total.intValue();
     }
 
-    public int deleteById(String docId) {
-        return jdbc.sql("DELETE FROM documents WHERE doc_id = :docId")
+    public int deleteById(String tenantId, String docId) {
+        return jdbc.sql("DELETE FROM documents WHERE tenant_id = :tenantId AND doc_id = :docId")
+                .param("tenantId", tenantId)
                 .param("docId", docId)
                 .update();
     }

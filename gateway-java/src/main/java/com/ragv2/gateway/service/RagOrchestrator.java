@@ -68,7 +68,7 @@ public class RagOrchestrator {
         Map<String, Object> engineRust = engineRustFuture.join();
         boolean healthy = isHealthy(aiPython) && isHealthy(engineRust);
         out.put("status", healthy ? "ok" : "degraded");
-        out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.count()));
+        out.put("gateway", Map.of("status", "ok", "documents_in_db", repository.countAll()));
         out.put("ai_python", sanitizeAiPythonHealth(aiPython));
         out.put("engine_rust", sanitizeEngineRustHealth(engineRust));
         return out;
@@ -106,14 +106,14 @@ public class RagOrchestrator {
     }
 
     public List<Dtos.DocumentRecord> listDocuments() {
-        return repository.findAll();
+        return repository.findAll("default");
     }
 
     public Optional<Dtos.DocumentRecord> findDocument(String docId) {
         if (docId == null) {
             return Optional.empty();
         }
-        return repository.findById(docId);
+        return repository.findById("default", docId);
     }
 
     public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
@@ -145,9 +145,9 @@ public class RagOrchestrator {
         }
 
         synchronized (lockFor(docId)) {
-            boolean existing = repository.findById(docId).isPresent();
+            boolean existing = repository.findById("default", docId).isPresent();
             if (!existing) {
-                repository.insertProcessing(docId, filename, effectiveContentType, bytes.length);
+                repository.insertProcessing("default", docId, filename, effectiveContentType, bytes.length);
             }
 
             long totalStart = System.nanoTime();
@@ -202,14 +202,14 @@ public class RagOrchestrator {
                 long indexMs = elapsedMs(t3);
 
                 if (existing) {
-                    int updated = repository.updateReady(docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
+                    int updated = repository.updateReady("default", docId, filename, effectiveContentType, bytes.length, indexed.indexedChunks());
                     if (updated == 0) {
                         throw new IllegalStateException("Document disappeared during replace.");
                     }
                 } else {
-                    repository.markReady(docId, indexed.indexedChunks());
+                    repository.markReady("default", docId, indexed.indexedChunks());
                 }
-                Dtos.DocumentRecord record = repository.findById(docId).orElseThrow();
+                Dtos.DocumentRecord record = repository.findById("default", docId).orElseThrow();
                 Dtos.IngestResponse response = new Dtos.IngestResponse(
                         record,
                         new Dtos.IngestTimings(parseMs, chunkMs, embedMs, indexMs, elapsedMs(totalStart))
@@ -224,7 +224,7 @@ public class RagOrchestrator {
                         }
                     }
                     String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
-                    repository.markFailed(docId, message != null ? message : ex.getClass().getSimpleName());
+                    repository.markFailed("default", docId, message != null ? message : ex.getClass().getSimpleName());
                 }
                 throw ex;
             }
@@ -247,7 +247,7 @@ public class RagOrchestrator {
     public void deleteDocument(String docId) {
         synchronized (lockFor(docId)) {
             engineRustClient.deleteDocument(docId);
-            repository.deleteById(docId);
+            repository.deleteById("default", docId);
         }
     }
 
@@ -256,11 +256,11 @@ public class RagOrchestrator {
             return false;
         }
         synchronized (lockFor(docId)) {
-            if (repository.findById(docId).isEmpty()) {
+            if (repository.findById("default", docId).isEmpty()) {
                 return false;
             }
             engineRustClient.deleteDocument(docId);
-            repository.deleteById(docId);
+            repository.deleteById("default", docId);
             return true;
         }
     }

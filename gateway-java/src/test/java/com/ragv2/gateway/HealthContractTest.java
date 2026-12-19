@@ -38,7 +38,7 @@ class HealthContractTest {
     private RagOrchestrator orchestratorFor(String aiUrl, String rustUrl) {
         DocumentRepository repository = new DocumentRepository(null) {
             @Override
-            public List<Dtos.DocumentRecord> findAll() {
+            public List<Dtos.DocumentRecord> findAll(String tenantId) {
                 return List.of();
             }
         };

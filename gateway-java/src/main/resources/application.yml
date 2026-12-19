@@ -20,7 +20,11 @@ spring:
     password: ""
   sql:
     init:
-      mode: always
+      mode: never
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
 
 rag:
   ai-python-url: ${AI_PYTHON_URL:http://localhost:8001}

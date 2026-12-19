@@ -50,39 +50,26 @@ class HealthCountQueryTest {
                 "sa",
                 ""
         );
-        try (Connection connection = dataSource.getConnection();
-             Statement st = connection.createStatement()) {
-            st.execute("""
-                    CREATE TABLE IF NOT EXISTS documents (
-                        doc_id VARCHAR(64) PRIMARY KEY,
-                        filename VARCHAR(255) NOT NULL,
-                        content_type VARCHAR(128),
-                        size_bytes BIGINT NOT NULL,
-                        status VARCHAR(32) NOT NULL,
-                        chunk_count INT NOT NULL DEFAULT 0,
-                        error_message TEXT,
-                        created_at TIMESTAMP WITH TIME ZONE NOT NULL
-                    )
-                    """);
-            st.execute("DELETE FROM documents");
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        org.flywaydb.core.Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
         DocumentRepository repository = new DocumentRepository(JdbcClient.create(dataSource));
-        assertThat(repository.count()).isZero();
+        assertThat(repository.countAll()).isZero();
 
-        repository.insertProcessing("d1", "a.md", "text/markdown", 10L);
-        repository.insertProcessing("d2", "b.md", "text/markdown", 20L);
-        repository.insertProcessing("d3", "c.md", "text/markdown", 30L);
-        assertThat(repository.count()).isEqualTo(3);
+        repository.insertProcessing("default", "d1", "a.md", "text/markdown", 10L);
+        repository.insertProcessing("default", "d2", "b.md", "text/markdown", 20L);
+        repository.insertProcessing("default", "d3", "c.md", "text/markdown", 30L);
+        assertThat(repository.countAll()).isEqualTo(3);
 
-        repository.markReady("d1", 2);
-        repository.markFailed("d2", "error");
-        assertThat(repository.count()).isEqualTo(3);
-        assertThat(repository.findAll()).hasSize(3);
+        repository.markReady("default", "d1", 2);
+        repository.markFailed("default", "d2", "error");
+        assertThat(repository.countAll()).isEqualTo(3);
+        assertThat(repository.findAll("default")).hasSize(3);
 
-        repository.deleteById("d2");
-        assertThat(repository.count()).isEqualTo(2);
+        repository.deleteById("default", "d2");
+        assertThat(repository.countAll()).isEqualTo(2);
     }
 
     @Test
@@ -90,13 +77,19 @@ class HealthCountQueryTest {
         AtomicInteger countCalls = new AtomicInteger();
         DocumentRepository repository = new DocumentRepository(null) {
             @Override
-            public int count() {
+            public int countAll() {
                 countCalls.incrementAndGet();
                 return 42;
             }
 
             @Override
-            public List<Dtos.DocumentRecord> findAll() {
+            public int count(String tenantId) {
+                countCalls.incrementAndGet();
+                return 42;
+            }
+
+            @Override
+            public List<Dtos.DocumentRecord> findAll(String tenantId) {
                 throw new AssertionError("health must not load every document row");
             }
         };
