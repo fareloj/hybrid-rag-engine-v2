@@ -103,12 +103,15 @@ class LlmClient:
         await client.aclose()
 
     async def embed(self, texts: list[str]) -> EmbedResult:
-        if self._settings.effective_mode == "demo":
+        mode = self._settings.embedding_mode
+        if mode == "demo":
             return EmbedResult(
                 vectors=demo_embed(texts),
                 model=DEMO_EMBEDDING_MODEL,
                 dim=DEMO_EMBEDDING_DIM,
             )
+        if mode == "ollama":
+            return await self._embed_ollama(texts)
         if not self._settings.embedding_api_key:
             raise MissingApiKeyError(
                 "Embedding API key is not configured. Set OPENCODE_GO_KEY or EMBEDDING_API_KEY in .env."
@@ -175,8 +178,105 @@ class LlmClient:
         dim = expected_dim if expected_dim is not None else 0
         return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
 
+    async def _embed_ollama(self, texts: list[str]) -> EmbedResult:
+        configured_model = self._settings.ollama_embedding_model
+        if not texts:
+            return EmbedResult(vectors=[], model=configured_model, dim=0)
+
+        all_vectors: list[list[float]] = []
+        resolved_model = configured_model
+        batch_size = max(1, self._settings.embed_batch_size)
+        expected_dim: int | None = None
+
+        async with self._client_scope() as client:
+            for start in range(0, len(texts), batch_size):
+                batch = texts[start : start + batch_size]
+                payload = {
+                    "model": configured_model,
+                    "input": batch,
+                }
+                data = await self._post_ollama_embed(client, payload)
+                model = data.get("model")
+                if model is not None and not isinstance(model, str):
+                    raise UpstreamApiError(502, "Ollama embedding API returned an invalid model field.")
+                resolved_model = str(model or resolved_model)
+                raw_embeddings = data.get("embeddings")
+                if not isinstance(raw_embeddings, list) or not raw_embeddings:
+                    raise UpstreamApiError(502, "Ollama embedding API returned an invalid embeddings field.")
+                if len(raw_embeddings) != len(batch):
+                    raise UpstreamApiError(
+                        502,
+                        f"Ollama embedding API returned {len(raw_embeddings)} vectors for {len(batch)} inputs.",
+                    )
+                for embedding in raw_embeddings:
+                    if not isinstance(embedding, list) or not embedding:
+                        raise UpstreamApiError(
+                            502,
+                            "Ollama embedding API returned an empty or invalid embedding vector.",
+                        )
+                    types = set(map(type, embedding))
+                    if not all(t is not bool and issubclass(t, (int, float)) for t in types):
+                        raise UpstreamApiError(502, "Ollama embedding API returned a non-numeric embedding value.")
+                    try:
+                        vector = list(map(float, embedding))
+                    except (OverflowError, ValueError) as exc:
+                        raise UpstreamApiError(
+                            502,
+                            "Ollama embedding API returned an invalid embedding value.",
+                        ) from exc
+                    if not all(map(math.isfinite, vector)):
+                        raise UpstreamApiError(502, "Ollama embedding API returned a non-finite embedding value.")
+                    if expected_dim is None:
+                        expected_dim = len(vector)
+                    elif len(vector) != expected_dim:
+                        raise UpstreamApiError(
+                            502,
+                            "Ollama embedding API returned inconsistent vector dimensions: "
+                            f"expected {expected_dim}, got {len(vector)}.",
+                        )
+                    all_vectors.append(vector)
+
+        dim = expected_dim if expected_dim is not None else 0
+        return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
+
+    async def _post_ollama_embed(
+        self,
+        client: httpx.AsyncClient,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        url = f"{self._settings.ollama_base_url.rstrip('/')}/api/embed"
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "hybrid-rag-ai-python/0.1",
+            "x-opencode-session": self._session_id,
+        }
+        try:
+            response = await client.post(url, headers=headers, json=payload)
+        except httpx.HTTPError as exc:
+            raise UpstreamApiError(503, "Ollama embedding service is unavailable.") from exc
+
+        if response.status_code == 404:
+            model = str(payload.get("model") or self._settings.ollama_embedding_model)
+            raise UpstreamApiError(
+                404,
+                f"Ollama embedding model '{model}' is not available. Run: ollama pull {model}",
+            )
+        if response.status_code >= 400:
+            raise UpstreamApiError(
+                502,
+                f"Ollama embedding request failed (HTTP {response.status_code}).",
+            )
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise UpstreamApiError(502, "Ollama embedding API returned invalid JSON.") from exc
+        if not isinstance(data, dict):
+            raise UpstreamApiError(502, "Ollama embedding API returned a non-object JSON response.")
+        return data
+
     async def generate(self, question: str, chunks: list[ChunkInput]) -> GenerateResult:
-        if self._settings.effective_mode == "demo":
+        if self._settings.generation_mode == "demo":
             return GenerateResult(
                 answer=demo_generate(question, chunks),
                 model=DEMO_TEXT_MODEL,
@@ -234,7 +334,7 @@ class LlmClient:
         )
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
-        if self._settings.effective_mode == "demo":
+        if self._settings.generation_mode == "demo":
             raise DemoModeUnsupportedError(
                 "Image description is not available in demo mode. "
                 "Upload text documents or configure an LLM API key."
