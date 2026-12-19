@@ -179,14 +179,32 @@ jobs:
 
       - name: Verify only gateway is published / Ollama is internal
         run: |
-          docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml ps
-          gateway_port="$(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml port gateway-java 8080)"
-          test -n "$gateway_port"
+          compose=(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml)
+          "${compose[@]}" ps
+
+          if ! gateway_port="$("${compose[@]}" port gateway-java 8080 2>/dev/null)"; then
+            echo "FAIL: unable to query gateway-java published port" >&2
+            exit 1
+          fi
+          gateway_port="${gateway_port//$'\r'/}"
+          case "$gateway_port" in
+            ""|":0")
+              echo "FAIL: gateway-java publishes no host port" >&2
+              exit 1
+              ;;
+          esac
           echo "gateway-java published on $gateway_port"
+
           for entry in "ai-python:8001" "engine-rust:8002" "ollama:11434"; do
             service="${entry%%:*}"
             port="${entry##*:}"
-            if output="$(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml port "$service" "$port" 2>&1)"; then
+            if output="$("${compose[@]}" port "$service" "$port" 2>/dev/null)"; then
+              rc=0
+            else
+              rc=$?
+            fi
+            output="${output//$'\r'/}"
+            if [ "$rc" -eq 0 ] && [ -n "$output" ] && [ "$output" != ":0" ]; then
               echo "FAIL: $service unexpectedly publishes host port: $output" >&2
               exit 1
             fi
