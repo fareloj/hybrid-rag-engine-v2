@@ -7,6 +7,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+VALID_AI_MODES = ("auto", "demo", "external")
+
+
 @dataclass(frozen=True)
 class Settings:
     llm_api_key: str
@@ -17,10 +20,27 @@ class Settings:
     embedding_model: str
     embed_batch_size: int = 32
     timeout_seconds: float = 60.0
+    ai_mode: str = "external"
+
+    def __post_init__(self) -> None:
+        if self.ai_mode not in VALID_AI_MODES:
+            raise ValueError(
+                f"Invalid AI_MODE {self.ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
+            )
 
     @property
     def api_key_configured(self) -> bool:
         return bool(self.llm_api_key.strip() and self.embedding_api_key.strip())
+
+    @property
+    def effective_mode(self) -> str:
+        if self.ai_mode == "demo":
+            return "demo"
+        if self.ai_mode == "external":
+            return "external"
+        if self.llm_api_key.strip() or self.embedding_api_key.strip():
+            return "external"
+        return "demo"
 
     def sanitize(self, text: str) -> str:
         cleaned = text
@@ -61,6 +81,12 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
     batch_size_raw = _env("EMBED_BATCH_SIZE")
     batch_size = int(batch_size_raw) if batch_size_raw.isdigit() and int(batch_size_raw) > 0 else 32
 
+    ai_mode = _env("AI_MODE") or "auto"
+    if ai_mode not in VALID_AI_MODES:
+        raise ValueError(
+            f"Invalid AI_MODE {ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
+        )
+
     return Settings(
         llm_api_key=llm_api_key,
         embedding_api_key=embedding_api_key,
@@ -69,4 +95,5 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
         text_model=text_model,
         embedding_model=embedding_model,
         embed_batch_size=batch_size,
+        ai_mode=ai_mode,
     )

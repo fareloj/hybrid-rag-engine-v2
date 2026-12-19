@@ -13,6 +13,13 @@ from typing import Any
 import httpx
 
 from app.config import Settings
+from app.demo_mode import (
+    DEMO_EMBEDDING_DIM,
+    DEMO_EMBEDDING_MODEL,
+    DEMO_TEXT_MODEL,
+    demo_embed,
+    demo_generate,
+)
 
 SYSTEM_PROMPT = (
     "You are a precise Retrieval-Augmented Generation assistant. "
@@ -31,6 +38,14 @@ class UpstreamApiError(Exception):
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.message = message
+
+
+class DemoModeUnsupportedError(Exception):
+    status_code = 501
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
         self.message = message
 
 
@@ -88,6 +103,12 @@ class LlmClient:
         await client.aclose()
 
     async def embed(self, texts: list[str]) -> EmbedResult:
+        if self._settings.effective_mode == "demo":
+            return EmbedResult(
+                vectors=demo_embed(texts),
+                model=DEMO_EMBEDDING_MODEL,
+                dim=DEMO_EMBEDDING_DIM,
+            )
         if not self._settings.embedding_api_key:
             raise MissingApiKeyError(
                 "Embedding API key is not configured. Set OPENCODE_GO_KEY or EMBEDDING_API_KEY in .env."
@@ -155,6 +176,12 @@ class LlmClient:
         return EmbedResult(vectors=all_vectors, model=resolved_model, dim=dim)
 
     async def generate(self, question: str, chunks: list[ChunkInput]) -> GenerateResult:
+        if self._settings.effective_mode == "demo":
+            return GenerateResult(
+                answer=demo_generate(question, chunks),
+                model=DEMO_TEXT_MODEL,
+                usage=None,
+            )
         if not self._settings.llm_api_key:
             raise MissingApiKeyError(
                 "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
@@ -207,6 +234,11 @@ class LlmClient:
         )
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
+        if self._settings.effective_mode == "demo":
+            raise DemoModeUnsupportedError(
+                "Image description is not available in demo mode. "
+                "Upload text documents or configure an LLM API key."
+            )
         if not self._settings.llm_api_key:
             raise MissingApiKeyError(
                 "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."

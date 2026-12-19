@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.config import Settings, load_settings
 from app.llm_client import (
     ChunkInput,
+    DemoModeUnsupportedError,
     LlmClient,
     MissingApiKeyError,
     UpstreamApiError,
@@ -68,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "api_key_configured": cfg.api_key_configured,
+            "mode": cfg.effective_mode,
             "embedding_model": cfg.embedding_model,
             "text_model": cfg.text_model,
             "embedding_url": cfg.embedding_url,
@@ -91,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=422, detail="Image file is empty.")
             try:
                 description = await client.describe_image(clean_name, raw, image_mime)
+            except DemoModeUnsupportedError as exc:
+                raise HTTPException(status_code=501, detail=exc.message) from exc
             except MissingApiKeyError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
             except UpstreamApiError as exc:
