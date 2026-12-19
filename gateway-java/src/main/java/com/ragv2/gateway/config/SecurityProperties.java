@@ -100,6 +100,16 @@ public record SecurityProperties(
         return isLocalExposure() ? anyApiKeyConfigured : true;
     }
 
+    @Override
+    public String toString() {
+        // Never include raw legacy key values (secret material).
+        return "SecurityProperties[authMode=" + authMode
+                + ", apiKeyPresent=" + (apiKey != null)
+                + ", apiKeyPreviousPresent=" + (apiKeyPrevious != null)
+                + ", exposure=" + exposure
+                + ", allowedHosts=" + allowedHosts + "]";
+    }
+
     public Set<String> allowedHostSet() {
         if (allowedHosts == null || allowedHosts.isBlank()) {
             return Set.of();

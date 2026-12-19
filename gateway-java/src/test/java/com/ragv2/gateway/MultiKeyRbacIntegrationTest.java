@@ -172,7 +172,8 @@ class MultiKeyRbacIntegrationTest {
         stubHealthyUpstreams();
         mockMvc.perform(get("/v1/not-real").header("Authorization", "Bearer " + READ_A))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("forbidden"));
+                .andExpect(jsonPath("$.code").value("forbidden"))
+                .andExpect(jsonPath("$.detail").value("API key lacks required permission 'admin'."));
         mockMvc.perform(get("/v1/not-real").header("Authorization", "Bearer " + ADMIN_A))
                 .andExpect(status().isNotFound());
     }

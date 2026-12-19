@@ -17,4 +17,11 @@ public record ApiKeysProperties(
     public ApiKeysProperties() {
         this("", "");
     }
+
+    @Override
+    public String toString() {
+        // Never include raw key JSON or file contents (secret material).
+        return "ApiKeysProperties[jsonPresent=" + (json != null && !json.isBlank())
+                + ", filePathPresent=" + (filePath != null && !filePath.isBlank()) + "]";
+    }
 }

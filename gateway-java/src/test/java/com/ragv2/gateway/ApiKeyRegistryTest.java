@@ -215,6 +215,39 @@ class ApiKeyRegistryTest {
     }
 
     @Test
+    void acceptsExactly256Entries() {
+        String many = IntStream.range(0, 256)
+                .mapToObj(i -> entry("k" + i, "key-" + i + "-0123456789abcdef0123456789ab", "tenant-a", "[\"read\"]"))
+                .collect(Collectors.joining(",", "[", "]"));
+        ApiKeyRegistry registry = registry(many, "", props(null, null));
+        assertThat(registry.hasAnyKey()).isTrue();
+        assertThat(registry.authenticate("key-255-0123456789abcdef0123456789ab")).isPresent();
+    }
+
+    @Test
+    void rejectsReservedLegacyPreviousNameWithoutLegacyKeys() {
+        String reserved = "[" + entry("legacy-previous", KEY_A, "tenant-a", "[\"admin\"]") + "]";
+        assertThatThrownBy(() -> registry(reserved, "", props(null, null)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageNotContaining(KEY_A);
+    }
+
+    @Test
+    void propertiesToStringNeverContainsRawKeysOrJson() {
+        ApiKeysProperties apiKeys = new ApiKeysProperties(
+                "[{\"name\":\"alpha\",\"key\":\"" + SENTINEL + "\",\"tenant\":\"tenant-a\",\"roles\":[\"admin\"]}]",
+                "/tmp/" + SENTINEL + ".json");
+        assertThat(apiKeys.toString())
+                .doesNotContain(SENTINEL)
+                .doesNotContain("tenant-a");
+
+        SecurityProperties security = new SecurityProperties("auto", SENTINEL, LEGACY, "public", null);
+        assertThat(security.toString())
+                .doesNotContain(SENTINEL)
+                .doesNotContain(LEGACY);
+    }
+
+    @Test
     void registryToStringNeverContainsKeysOrRawJson() {
         String json = "[" + entry("alpha", SENTINEL, "tenant-a", "[\"admin\"]") + "]";
         ApiKeyRegistry registry = registry(json, "", props(LEGACY, null));

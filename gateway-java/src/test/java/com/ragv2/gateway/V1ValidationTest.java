@@ -103,7 +103,7 @@ class V1ValidationTest {
             );
         });
         lenient().when(engineRustClient.deleteDocument(anyString(), anyString()))
-                .thenAnswer(invocation -> new Dtos.DeleteIndexResponse(invocation.getArgument(0), 1));
+                .thenAnswer(invocation -> new Dtos.DeleteIndexResponse(invocation.getArgument(1), 1));
         lenient().when(engineRustClient.search(any()))
                 .thenReturn(new Dtos.SearchResponse(List.of()));
     }
