@@ -5,8 +5,11 @@ import com.ragv2.gateway.repository.DocumentRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -22,6 +25,22 @@ class DocumentRepositoryTest {
 
     @Autowired
     private DocumentRepository repository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    private void insertAt(String tenantId, String docId, String createdAt) {
+        jdbcTemplate.update(
+                "INSERT INTO documents (tenant_id, doc_id, filename, content_type, size_bytes, status, "
+                        + "chunk_count, error_message, created_at) VALUES (?, ?, ?, ?, ?, 'READY', 1, NULL, ?)",
+                tenantId,
+                docId,
+                docId + ".md",
+                "text/markdown",
+                10L,
+                Timestamp.from(Instant.parse(createdAt))
+        );
+    }
 
     @Test
     void persistsLifecycleAndDeletesDocument() {
@@ -134,5 +153,46 @@ class DocumentRepositoryTest {
         assertThatThrownBy(() -> repository.findById("meta-bad", "bad-type"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageNotContaining("42");
+    }
+
+    @Test
+    void findPageOrdersByCreatedAtDescDocIdDescAndAppliesKeysetCursorAndTenantScope() {
+        jdbcTemplate.update("DELETE FROM documents WHERE tenant_id IN ('page-a', 'page-b', 'page-c')");
+        insertAt("page-a", "b3", "2026-03-01T00:00:00Z");
+        insertAt("page-a", "a3", "2026-03-01T00:00:00Z");
+        insertAt("page-a", "m2", "2026-02-01T00:00:00Z");
+        insertAt("page-a", "z1", "2026-01-01T00:00:00Z");
+        insertAt("page-b", "other", "2026-04-01T00:00:00Z");
+
+        List<String> firstPage = repository.findPage("page-a", null, null, 2).stream()
+                .map(Dtos.DocumentRecord::docId)
+                .toList();
+        assertThat(firstPage).containsExactly("b3", "a3");
+
+        List<String> afterA3 = repository.findPage(
+                "page-a", Instant.parse("2026-03-01T00:00:00Z"), "a3", 2
+        ).stream().map(Dtos.DocumentRecord::docId).toList();
+        assertThat(afterA3).containsExactly("m2", "z1");
+
+        List<String> afterB3 = repository.findPage(
+                "page-a", Instant.parse("2026-03-01T00:00:00Z"), "b3", 1
+        ).stream().map(Dtos.DocumentRecord::docId).toList();
+        assertThat(afterB3).containsExactly("a3");
+
+        List<String> afterM2 = repository.findPage(
+                "page-a", Instant.parse("2026-02-01T00:00:00Z"), "m2", 5
+        ).stream().map(Dtos.DocumentRecord::docId).toList();
+        assertThat(afterM2).containsExactly("z1");
+
+        assertThat(repository.findPage(
+                "page-a", Instant.parse("2026-01-01T00:00:00Z"), "z1", 5
+        )).isEmpty();
+
+        List<Dtos.DocumentRecord> tenantB = repository.findPage("page-b", null, null, 10);
+        assertThat(tenantB).extracting(Dtos.DocumentRecord::docId).containsExactly("other");
+        assertThat(tenantB.get(0).metadata()).isEmpty();
+        assertThat(repository.findPage("page-c", null, null, 10)).isEmpty();
+        assertThat(repository.findPage("page-a", null, null, 1)).hasSize(1)
+                .allSatisfy(doc -> assertThat(doc.metadata()).isEmpty());
     }
 }

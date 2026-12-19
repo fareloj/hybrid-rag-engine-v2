@@ -11,6 +11,7 @@ Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), 
 - **True hybrid retrieval:** exact dense cosine similarity + Okapi BM25 lexical search fused with Reciprocal Rank Fusion (RRF). The Unicode-aware chunker respects paragraph, sentence, and word boundaries.
 - **Plug-and-play by default:** one Docker Compose command runs the full stack. With no `.env` and no keys, `AI_MODE=auto` starts an offline demo with deterministic 384-d embeddings and extractive cited answers.
 - **External-service-ready API:** a strict `/v1` HTTP API for ingest, query, document management, and health, plus a static OpenAPI 3.1.1 contract.
+- **Search controls and pagination:** optional `/v1` document metadata and query filters, weighted hybrid RRF, deterministic MMR reranking (off by default), and tenant-scoped cursor pagination with `Link`/`X-Total-Count` headers.
 - **Safe defaults:** only the gateway is published (on loopback), single-key auth fails closed when exposed, limits and rate limits are built in, errors use RFC 9457 and are sanitized, and API keys never reach the AI service.
 - **Built-in web UI:** upload documents, manage the index, ask questions, inspect sources, and see per-service latency at `http://localhost:8080`.
 - **Clear service boundaries:** Java orchestrates API/UI/metadata, Python handles parsing/embeddings/generation, and Rust owns chunking/search/index persistence.

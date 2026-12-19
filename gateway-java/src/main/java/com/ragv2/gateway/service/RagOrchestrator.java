@@ -8,6 +8,7 @@ import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.repository.DocumentRepository;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -115,6 +116,27 @@ public class RagOrchestrator {
 
     public List<Dtos.DocumentRecord> listDocuments() {
         return listDocuments("default");
+    }
+
+    public int countDocuments(String tenantId) {
+        return repository.count(tenantOrDefault(tenantId));
+    }
+
+    public int countDocuments() {
+        return countDocuments("default");
+    }
+
+    public List<Dtos.DocumentRecord> listDocumentPage(
+            String tenantId,
+            Instant beforeCreatedAt,
+            String beforeDocId,
+            int fetchLimit
+    ) {
+        return repository.findPage(tenantOrDefault(tenantId), beforeCreatedAt, beforeDocId, fetchLimit);
+    }
+
+    public List<Dtos.DocumentRecord> listDocumentPage(Instant beforeCreatedAt, String beforeDocId, int fetchLimit) {
+        return listDocumentPage("default", beforeCreatedAt, beforeDocId, fetchLimit);
     }
 
     public Optional<Dtos.DocumentRecord> findDocument(String tenantId, String docId) {

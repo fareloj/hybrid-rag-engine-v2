@@ -195,20 +195,58 @@ paths:
       tags: [Documents]
       operationId: listDocuments
       summary: List documents
-      description: Lists document metadata with lowercase status (ready, processing, failed). error_message is omitted from /v1 responses.
+      description: |
+        Lists tenant-scoped document metadata with flat metadata and lowercase status (ready,
+        processing, failed); error_message is omitted from /v1 responses. Ordered newest first
+        by created_at DESC, then doc_id DESC (equal timestamps use doc_id as keyset
+        tie-breaker). Without limit, returns the complete list as a bare JSON array. With
+        limit (1..200), returns a keyset-paginated page; cursor is an opaque unpadded
+        base64url token of v1|<Instant.toString()>|<doc_id> (max 512 chars), valid only with
+        limit (cursor without limit returns 400 validation_error "cursor requires limit.";
+        malformed cursors return 400 "Invalid pagination cursor."). X-Total-Count is always
+        set to the tenant-scoped document count. When more rows exist, Link:
+        </v1/documents?limit=<limit>&cursor=<next_cursor>>; rel="next" is returned. Legacy
+        /api/documents remains an unpaginated full list.
       security:
         - bearerAuth: []
         - apiKeyAuth: []
         - {}
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: "Optional page size 1..200. Absent returns the complete list (existing unpaginated behavior). Values outside 1..200 return 400 validation_error 'limit must be between 1 and 200.'."
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          description: "Optional opaque keyset cursor (unpadded base64url of v1|<Instant.toString()>|<doc_id>, max 512 characters). Valid only with limit; cursor without limit returns 400 validation_error 'cursor requires limit.'; malformed values return 400 validation_error 'Invalid pagination cursor.'."
+          schema:
+            type: string
+            maxLength: 512
       responses:
         "200":
-          description: Documents ordered by creation time (newest first).
+          description: "Documents ordered by created_at DESC, doc_id DESC (bare JSON array; full list without limit or one paginated page with limit). Always includes X-Total-Count; includes Link when limit is used and more rows exist."
+          headers:
+            X-Total-Count:
+              description: Tenant-scoped total document count.
+              schema:
+                type: integer
+            Link:
+              description: "Present when limit pagination has more rows; format </v1/documents?limit=<limit>&cursor=<next_cursor>>; rel=\"next\"."
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -307,7 +345,7 @@ components:
       description: "Alias for Bearer; Bearer takes precedence when both are supplied. Query-string keys are never accepted."
   responses:
     BadRequest:
-      description: "400 validation_error - malformed JSON, unknown field (including url/callback_url), invalid doc_id/filename, blank question, question over 4000 chars, too many doc_ids, or invalid mode."
+      description: "400 validation_error - malformed JSON, unknown field (including url/callback_url), invalid doc_id/filename, invalid metadata or metadata_filters, invalid query options (mode, weights, rerank/rerank_lambda), invalid pagination limit/cursor (cursor requires limit), or other request validation failure."
       content:
         application/problem+json:
           schema:

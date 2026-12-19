@@ -10,10 +10,12 @@ import com.ragv2.gateway.service.FileSignatureValidator;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
 import com.ragv2.gateway.service.PayloadTooLargeException;
 import com.ragv2.gateway.security.RequestIdentity;
+import com.ragv2.gateway.service.DocumentCursor;
 import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -197,12 +199,53 @@ public class V1Controller {
     }
 
     @GetMapping("/documents")
-    public List<V1Dtos.Document> listDocuments(HttpServletRequest request) {
-        List<Dtos.DocumentRecord> records = orchestrator.listDocuments(RequestIdentity.from(request).tenant());
-        if (records == null) {
-            return List.of();
+    public ResponseEntity<List<V1Dtos.Document>> listDocuments(
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            HttpServletRequest request
+    ) {
+        if (limit == null && cursor != null) {
+            throw new IllegalArgumentException("cursor requires limit.");
         }
-        return records.stream().map(V1Controller::toV1Document).toList();
+        if (limit != null && (limit < 1 || limit > 200)) {
+            throw new IllegalArgumentException("limit must be between 1 and 200.");
+        }
+        DocumentCursor.Cursor decodedCursor = cursor == null ? null : DocumentCursor.decode(cursor);
+        String tenantId = RequestIdentity.from(request).tenant();
+        int totalCount = orchestrator.countDocuments(tenantId);
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("X-Total-Count", Integer.toString(totalCount));
+
+        List<Dtos.DocumentRecord> records;
+        if (limit == null) {
+            records = orchestrator.listDocuments(tenantId);
+        } else {
+            records = orchestrator.listDocumentPage(
+                    tenantId,
+                    decodedCursor == null ? null : decodedCursor.createdAt(),
+                    decodedCursor == null ? null : decodedCursor.docId(),
+                    limit + 1
+            );
+        }
+        if (records == null) {
+            records = List.of();
+        }
+        List<Dtos.DocumentRecord> pageRecords = records;
+        boolean hasMore = false;
+        if (limit != null && records.size() > limit) {
+            hasMore = true;
+            pageRecords = records.subList(0, limit);
+        }
+        List<V1Dtos.Document> body = pageRecords.stream().map(V1Controller::toV1Document).toList();
+        if (hasMore && !pageRecords.isEmpty()) {
+            Dtos.DocumentRecord last = pageRecords.get(pageRecords.size() - 1);
+            String nextCursor = DocumentCursor.encode(last.createdAt(), last.docId());
+            headers.set(
+                    HttpHeaders.LINK,
+                    "</v1/documents?limit=" + limit + "&cursor=" + nextCursor + ">; rel=\"next\""
+            );
+        }
+        return ResponseEntity.ok().headers(headers).body(body);
     }
 
     @GetMapping("/documents/{doc_id}")

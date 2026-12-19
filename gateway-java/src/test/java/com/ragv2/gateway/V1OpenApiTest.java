@@ -155,11 +155,38 @@ class V1OpenApiTest {
         // --- documents list ---
         Map<String, Object> listOp = asMap(mapAt(root, "paths", "/v1/documents").get("get"));
         assertProtectedOptionalAuth(listOp);
-        assertThat(asMap(listOp.get("responses"))).containsKeys("200", "401", "403");
+        assertThat(asMap(listOp.get("responses"))).containsKeys("200", "400", "401", "403", "500");
         Map<String, Object> listResponse = asMap(asMap(listOp.get("responses")).get("200"));
         Map<String, Object> listSchema = asMap(asMap(listResponse.get("content")).get("application/json"));
         assertThat(asMap(listSchema.get("schema")).get("type")).isEqualTo("array");
         assertRefSchema(asMap(asMap(listSchema.get("schema")).get("items")), "Document");
+        Map<String, Object> listHeaders = asMap(listResponse.get("headers"));
+        assertThat(listHeaders).containsKeys("X-Total-Count", "Link");
+        assertThat(asMap(asMap(listHeaders.get("X-Total-Count")).get("schema")).get("type"))
+                .isEqualTo("integer");
+        assertThat(asMap(asMap(listHeaders.get("Link")).get("schema")).get("type"))
+                .isEqualTo("string");
+        List<Object> listParams = asList(listOp.get("parameters"));
+        assertThat(listParams).hasSize(2);
+        Map<String, Object> limitParam = listParams.stream()
+                .map(V1OpenApiTest::asMap)
+                .filter(param -> "limit".equals(param.get("name")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(limitParam.get("in")).isEqualTo("query");
+        assertThat(limitParam.get("required")).isEqualTo(false);
+        assertThat(asMap(limitParam.get("schema")).get("type")).isEqualTo("integer");
+        assertThat(asMap(limitParam.get("schema")).get("minimum")).isEqualTo(1);
+        assertThat(asMap(limitParam.get("schema")).get("maximum")).isEqualTo(200);
+        Map<String, Object> cursorParam = listParams.stream()
+                .map(V1OpenApiTest::asMap)
+                .filter(param -> "cursor".equals(param.get("name")))
+                .findFirst()
+                .orElseThrow();
+        assertThat(cursorParam.get("in")).isEqualTo("query");
+        assertThat(cursorParam.get("required")).isEqualTo(false);
+        assertThat(asMap(cursorParam.get("schema")).get("type")).isEqualTo("string");
+        assertThat(asMap(cursorParam.get("schema")).get("maxLength")).isEqualTo(512);
 
         // --- document detail/delete ---
         Map<String, Object> documentPath = mapAt(root, "paths", "/v1/documents/{doc_id}");
@@ -360,7 +387,10 @@ class V1OpenApiTest {
                 .contains("aggregate")
                 .contains("admin")
                 .contains("metadata")
-                .contains("mmr");
+                .contains("mmr")
+                .contains("x-total-count")
+                .contains("link")
+                .contains("cursor");
 
         // 403 Forbidden documents both host/origin guards and RBAC permission denial.
         Map<String, Object> forbidden = mapAt(root, "components", "responses", "Forbidden");

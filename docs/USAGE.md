@@ -467,7 +467,7 @@ Provider errors, stack traces, SQL, internal hosts/URLs, and keys are never expo
 | `GET /v1/health` | Minimal aggregate health: `{status, documents, chunks}`; `200` when healthy, `503` with `status: "degraded"` otherwise. |
 | `POST /v1/ingest` | Ingest text via JSON or a file via multipart with optional flat metadata; creates (`201`) or replaces (`200`) by `doc_id`. |
 | `POST /v1/query` | Synchronous retrieval-augmented answer with cited sources. |
-| `GET /v1/documents` | List document metadata including flat `metadata` (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`. |
+| `GET /v1/documents` | List tenant-scoped document metadata including flat `metadata` (newest first); lowercase status (`ready`, `processing`, `failed`), no `error_message`; always sets `X-Total-Count`; optional `limit`/`cursor` pagination with `Link` next header (bare JSON array body). |
 | `GET /v1/documents/{doc_id}` | Get one document including `metadata` (always an object, `{}` by default); `404` when missing. |
 | `DELETE /v1/documents/{doc_id}` | Delete a document and its chunks; `204` on success, `404` when missing. |
 | `GET /v1/openapi.yaml` | Static OpenAPI 3.1.1 YAML contract. |
@@ -572,11 +572,33 @@ Response:
 
 With zero hits, `/v1/query` returns `200` with the fallback answer, `model: null`, and `sources: []`. Provider errors on `/v1` are sanitized into `502 upstream_unavailable` (or `503 service_unavailable` with `Retry-After: 1` for upstream rate limiting/availability issues).
 
+### Document listing and cursor pagination
+
+`GET /v1/documents` always returns a bare JSON array of the authenticated tenant's documents ordered by `created_at DESC, doc_id DESC` (the `doc_id` tie-breaker makes equal timestamps deterministic), and always includes `X-Total-Count` with the tenant-scoped total document count.
+
+```bash
+# Complete list (existing unpaginated behavior) with X-Total-Count
+curl -i http://localhost:8080/v1/documents
+
+# First page: at most 2 documents, Link header points to the next page when more exist
+curl -i "http://localhost:8080/v1/documents?limit=2"
+# Link: </v1/documents?limit=2&cursor=djF8MjAyNi0wNC0wMVQwMDowMDowMFp8ZDU>; rel="next"
+
+# Follow the opaque cursor; repeat until Link is absent
+curl -i "http://localhost:8080/v1/documents?limit=2&cursor=djF8MjAyNi0wNC0wMVQwMDowMDowMFp8ZDU"
+```
+
+- `limit` is optional and must be an integer from `1` to `200`; values outside that range return `400 validation_error` with detail `limit must be between 1 and 200.` (non-integer values are also `400 validation_error`). When `limit` is omitted, behavior is the complete list as before.
+- `cursor` is an opaque unpadded base64url token (max 512 characters) encoding `v1|<created_at Instant>|<doc_id>` and is valid only with `limit`. `cursor` without `limit` returns `400 validation_error` with detail `cursor requires limit.`; malformed cursors return `400 validation_error` with detail `Invalid pagination cursor.`.
+- When `limit` is present and more rows exist, the response includes `Link: </v1/documents?limit=<limit>&cursor=<next_cursor>>; rel="next"`. The final page (or an empty page beyond the end) has no `Link`; the body remains a bare JSON array in every case.
+- Pagination is tenant-scoped and keyset-based: a cursor cannot skip duplicates or omit rows across equal timestamps, and it never exposes another tenant's documents or count. The opaque cursor is not a secret and carries no authorization; tenant identity always comes from the API key.
+- Legacy `GET /api/documents` remains unchanged as an unpaginated full list for the UI (it ignores `limit`/`cursor` and does not set `X-Total-Count`/`Link`).
+
 ### Error codes
 
 | Status | `code` | Meaning |
 | --- | --- | --- |
-| `400` | `validation_error` | Malformed JSON, unknown field (including `url`/`callback_url`), invalid `doc_id`/filename, invalid metadata or metadata filters, blank/oversized question, too many `doc_ids`, or invalid query options such as `mode`. |
+| `400` | `validation_error` | Malformed JSON, unknown field (including `url`/`callback_url`), invalid `doc_id`/filename, invalid metadata or metadata filters, invalid query options (such as `mode`, weights, or rerank settings), or invalid pagination limit/cursor. |
 | `401` | `unauthorized` | Missing or invalid API key; includes `WWW-Authenticate: Bearer realm="ragv2"`. |
 | `403` | `forbidden_host` / `forbidden_origin` | Local-exposure `Host` allowlist or same-origin `Origin` check failed. |
 | `404` | `not_found` | Unknown route or document. |
@@ -597,7 +619,7 @@ The legacy `/api` contract and the built-in web UI are preserved for compatibili
 | Area | Endpoints | Notes |
 | --- | --- | --- |
 | `/v1` (public contract) | `GET /v1/health`, `POST /v1/ingest`, `POST /v1/query`, `GET /v1/documents`, `GET/DELETE /v1/documents/{doc_id}`, `GET /v1/openapi.yaml` | `snake_case`, strict validation, RFC 9457 errors, `X-Request-Id`, security headers, lean responses. |
-| `/api` (legacy/UI) | `GET /api/health`, `GET /api/documents`, `POST /api/documents` (multipart), `DELETE /api/documents/{docId}` (always `204`), `POST /api/query` | Uppercase statuses, exposes `error_message`, preserves upstream `detail`/`service` fields and legacy status mapping. |
+| `/api` (legacy/UI) | `GET /api/health`, `GET /api/documents` (unpaginated full list with additive `metadata`), `POST /api/documents` (multipart), `DELETE /api/documents/{docId}` (always `204`), `POST /api/query` (ignores new advanced search fields and keeps defaults) | Uppercase statuses, exposes `error_message`, preserves upstream `detail`/`service` fields and legacy status mapping. |
 
 Legacy examples:
 
@@ -682,6 +704,7 @@ Default limits (configurable in `.env` / Compose):
 | Chunks per document | 1000 (excess → `413`) | `RAG_MAX_CHUNKS_PER_DOC` |
 | Question length | 4000 characters | `RAG_MAX_QUERY_CHARS` |
 | `doc_ids` filter | 100 items, each ≤64 chars | `RAG_MAX_DOC_IDS` |
+| Document page size (`limit`) | 1–200 (omitted = full list); cursor max 512 chars | Query parameters on `GET /v1/documents` |
 | Concurrent ingests | 1 (busy → `503` + `Retry-After: 1`) | `RAG_MAX_CONCURRENT_INGESTS` |
 | Query rate limit | 60/min per client | `RAG_RATE_LIMIT_QUERY_PER_MINUTE` |
 | Ingest rate limit | 10/min per client | `RAG_RATE_LIMIT_INGEST_PER_MINUTE` |
@@ -700,6 +723,7 @@ Validation highlights:
 - Query `metadata_filters` uses the same count/key/value/serialized-size limits; every key/value pair must match (AND). JSON `null` or `{}` means no filter, and a missing key in a document's metadata excludes it. Filters only narrow results within the authenticated tenant.
 - Query `vector_weight`/`bm25_weight` default to `1.0` each, accept finite JSON numbers in `0..100` with a positive effective sum, and are ignored in `vector`/`bm25` modes. Strings, booleans, negative values, values above `100`, non-finite results (for example `1e999`), or a zero sum return `400 validation_error`.
 - Query `rerank` accepts `"none"` (default) or `"mmr"`; JSON `null` is treated as absent/none. `rerank_lambda` accepts a finite JSON number in `[0,1]`, defaults to `0.7` only with `rerank=mmr`, and returns `400` with `rerank_lambda requires rerank=mmr` when supplied without MMR. MMR with `mode=bm25` returns `400` with `rerank=mmr requires vector or hybrid mode`. MMR is deterministic, offline, needs no extra model weights, returns `top_k` distinct hits, and preserves original score fields. Legacy `/api/query` ignores advanced search fields and keeps defaults.
+- Document listing pagination: `limit` must be an integer `1..200` (otherwise `400` with `limit must be between 1 and 200.`); `cursor` is valid only with `limit` (`cursor requires limit.`) and malformed cursors return `400` with `Invalid pagination cursor.`. Cursors are opaque unpadded base64url strings (max 512 characters) and never bypass tenant scoping.
 - Tenant isolation comes from the authenticated key's tenant (section 9): `doc_ids` is only a retrieval filter within that tenant, not an authorization boundary. With only the legacy key or open-local mode, everything belongs to the `default` tenant, as before.
 
 ## 11. Configuration reference

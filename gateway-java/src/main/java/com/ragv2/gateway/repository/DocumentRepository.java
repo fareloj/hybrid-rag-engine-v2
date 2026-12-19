@@ -123,6 +123,40 @@ public class DocumentRepository {
                 .list();
     }
 
+    public List<Dtos.DocumentRecord> findPage(
+            String tenantId,
+            Instant beforeCreatedAt,
+            String beforeDocId,
+            int fetchLimit
+    ) {
+        if (beforeCreatedAt != null && beforeDocId != null) {
+            return jdbc.sql("""
+                    SELECT * FROM documents
+                    WHERE tenant_id = :tenantId
+                      AND (created_at < :beforeCreatedAt
+                           OR (created_at = :beforeCreatedAt AND doc_id < :beforeDocId))
+                    ORDER BY created_at DESC, doc_id DESC
+                    LIMIT :fetchLimit
+                    """)
+                    .param("tenantId", tenantId)
+                    .param("beforeCreatedAt", Timestamp.from(beforeCreatedAt))
+                    .param("beforeDocId", beforeDocId)
+                    .param("fetchLimit", fetchLimit)
+                    .query(this::mapRow)
+                    .list();
+        }
+        return jdbc.sql("""
+                SELECT * FROM documents
+                WHERE tenant_id = :tenantId
+                ORDER BY created_at DESC, doc_id DESC
+                LIMIT :fetchLimit
+                """)
+                .param("tenantId", tenantId)
+                .param("fetchLimit", fetchLimit)
+                .query(this::mapRow)
+                .list();
+    }
+
     public int count(String tenantId) {
         if (jdbc == null) {
             return findAll(tenantId).size();
