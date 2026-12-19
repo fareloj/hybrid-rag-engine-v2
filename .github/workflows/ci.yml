@@ -102,6 +102,9 @@ jobs:
           AI_PYTHON_WORKERS: "4"
         run: docker compose -f compose.yaml -f compose.ollama.yaml --profile pull config -q
 
+      - name: Test Bash setup script
+        run: bash scripts/test_setup.sh
+
   smoke:
     name: Docker smoke (dev compose, demo mode)
     runs-on: ubuntu-latest

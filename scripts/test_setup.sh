@@ -1,0 +1,503 @@
+#!/usr/bin/env bash
+# Tests for scripts/setup.sh. Uses only temporary env files and a stub docker.
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SETUP="$SCRIPT_DIR/setup.sh"
+
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+BIN_DIR="$TMP_ROOT/bin"
+mkdir -p "$BIN_DIR"
+cat > "$BIN_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+if [ -n "${DOCKER_STUB_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$DOCKER_STUB_LOG"
+fi
+exit 0
+STUB
+chmod +x "$BIN_DIR/docker"
+
+PASS=0
+FAIL=0
+CASE_NUM=0
+
+ok() {
+  PASS=$((PASS + 1))
+  printf 'ok - %s\n' "$1"
+}
+
+not_ok() {
+  FAIL=$((FAIL + 1))
+  printf 'not ok - %s\n' "$1" >&2
+}
+
+check_eq() {
+  local label="$1" actual="$2" expected="$3"
+  if [ "$actual" = "$expected" ]; then
+    ok "$label"
+  else
+    not_ok "$label (expected '$expected', got '$actual')"
+  fi
+}
+
+check_true() {
+  local label="$1"
+  shift
+  if "$@"; then
+    ok "$label"
+  else
+    not_ok "$label"
+  fi
+}
+
+check_contains() {
+  local label="$1" file="$2" pattern="$3"
+  if [ -f "$file" ] && grep -Fq -- "$pattern" "$file"; then
+    ok "$label"
+  else
+    not_ok "$label (missing '$pattern')"
+  fi
+}
+
+check_not_contains() {
+  local label="$1" file="$2" pattern="$3"
+  if [ -f "$file" ] && grep -Fq -- "$pattern" "$file"; then
+    not_ok "$label (unexpected '$pattern')"
+  else
+    ok "$label"
+  fi
+}
+
+new_case() {
+  CASE_NUM=$((CASE_NUM + 1))
+  CASE_DIR="$TMP_ROOT/case$CASE_NUM"
+  mkdir -p "$CASE_DIR"
+  ENV_FILE="$CASE_DIR/.env"
+  DOCKER_LOG="$CASE_DIR/docker.log"
+  OUT_FILE="$CASE_DIR/output.txt"
+}
+
+# Run setup in a clean environment (no inherited AI provider variables).
+run_clean_setup() {
+  local rc=0
+  (
+    for var in \
+      AI_MODE EMBEDDING_PROVIDER LLM_PROVIDER OLLAMA_BASE_URL OLLAMA_EMBEDDING_MODEL \
+      OPENCODE_GO_KEY LLM_API_KEY EMBEDDING_API_KEY LLM_CHAT_URL LLM_MODEL \
+      EMBEDDING_URL EMBEDDING_MODEL GATEWAY_PORT GATEWAY_BIND GATEWAY_HOST \
+      RAG_API_KEY RAG_AUTH_MODE; do
+      unset "$var" 2>/dev/null || true
+    done
+    export PATH="$BIN_DIR:$PATH"
+    export DOCKER_STUB_LOG="$DOCKER_LOG"
+    "$@"
+  ) >"$OUT_FILE" 2>&1 </dev/null || rc=$?
+  return "$rc"
+}
+
+env_file_get() {
+  local file="$1" key="$2" raw line value=""
+  [ -f "$file" ] || return 0
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    line="${raw%$'\r'}"
+    case "$line" in
+      "$key="*) value="${line#"$key="}" ;;
+    esac
+  done < "$file"
+  printf '%s' "$value"
+}
+
+env_active_count() {
+  local file="$1" key="$2" count
+  count="$(grep -c "^${key}=" "$file" 2>/dev/null || true)"
+  printf '%s' "${count:-0}"
+}
+
+check_env_value() {
+  local label="$1" file="$2" key="$3" expected="$4" actual
+  actual="$(env_file_get "$file" "$key")"
+  if [ "$actual" = "$expected" ]; then
+    ok "$label"
+  else
+    not_ok "$label (value mismatch for $key)"
+  fi
+}
+
+check_no_secret_in_output() {
+  local label="$1" secret="$2"
+  if grep -Fq -- "$secret" "$OUT_FILE"; then
+    not_ok "$label"
+  else
+    ok "$label"
+  fi
+}
+
+docker_call_count() {
+  local count
+  [ -f "$DOCKER_LOG" ] || { printf '0'; return 0; }
+  count="$(grep -c '' "$DOCKER_LOG" 2>/dev/null || true)"
+  printf '%s' "${count:-0}"
+}
+
+docker_call_line() {
+  local n="$1"
+  [ -f "$DOCKER_LOG" ] || { printf ''; return 0; }
+  sed -n "${n}p" "$DOCKER_LOG"
+}
+
+line_has() {
+  case "$1" in
+    *"$2"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+line_lacks() {
+  case "$1" in
+    *"$2"*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+check_backup_matches() {
+  local label="$1" original="$2" env_file="$3"
+  local backups=() b
+  for b in "$env_file".bak.*; do
+    [ -e "$b" ] || continue
+    backups+=("$b")
+  done
+  if [ "${#backups[@]}" -ne 1 ]; then
+    not_ok "$label (expected 1 backup, found ${#backups[@]})"
+    return
+  fi
+  case "${backups[0]}" in
+    "$env_file".bak.*) ;;
+    *) not_ok "$label (unexpected backup name)"; return ;;
+  esac
+  if cmp -s "$original" "${backups[0]}"; then
+    ok "$label"
+  else
+    not_ok "$label (backup content differs from original)"
+  fi
+}
+
+check_no_backups() {
+  local label="$1" env_file="$2" b found=0
+  for b in "$env_file".bak.*; do
+    [ -e "$b" ] || continue
+    found=1
+  done
+  check_eq "$label" "$found" "0"
+}
+
+# ---------------------------------------------------------------------------
+# 1. local + demo against an existing .env with unrelated settings and old cloud keys
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+# User-managed settings (must stay byte-for-byte)
+RAG_API_KEY=rag-existing-secret-key-0123456789abcdef
+GATEWAY_BIND=127.0.0.1
+GATEWAY_PORT=9090
+RAG_AUTH_MODE=api_key
+RAG_MAX_FILE_BYTES=123456
+CHUNK_SIZE=500
+
+# Old cloud settings left over from an earlier attempt
+AI_MODE=external
+EMBEDDING_PROVIDER=cloud
+LLM_PROVIDER=cloud
+LLM_API_KEY=sk-old-llm-secret-value
+LLM_CHAT_URL=https://old.example.invalid/v1/chat/completions
+LLM_MODEL=old-chat-model
+EMBEDDING_API_KEY=sk-old-embedding-secret
+EMBEDDING_URL=https://old.example.invalid/v1/embeddings
+EMBEDDING_MODEL=old-embedding-model
+OPENCODE_GO_KEY=sk-old-opencode-secret
+OLLAMA_BASE_URL=http://host.docker.internal:11434
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --embedding-tier 0.6b --generation demo || rc=$?
+check_eq "1: local+demo exits 0" "$rc" "0"
+check_backup_matches "1: backup preserves original content" "$CASE_DIR/original.env" "$ENV_FILE"
+check_env_value "1: AI_MODE=auto" "$ENV_FILE" AI_MODE auto
+check_env_value "1: EMBEDDING_PROVIDER=ollama" "$ENV_FILE" EMBEDDING_PROVIDER ollama
+check_env_value "1: LLM_PROVIDER=demo" "$ENV_FILE" LLM_PROVIDER demo
+check_env_value "1: OLLAMA_BASE_URL" "$ENV_FILE" OLLAMA_BASE_URL http://ollama:11434
+check_env_value "1: OLLAMA_EMBEDDING_MODEL" "$ENV_FILE" OLLAMA_EMBEDDING_MODEL qwen3-embedding:0.6b
+check_eq "1: managed keys appear once" "$(env_active_count "$ENV_FILE" AI_MODE)$(env_active_count "$ENV_FILE" EMBEDDING_PROVIDER)$(env_active_count "$ENV_FILE" LLM_PROVIDER)$(env_active_count "$ENV_FILE" OLLAMA_BASE_URL)$(env_active_count "$ENV_FILE" OLLAMA_EMBEDDING_MODEL)" "11111"
+grep -vE '^(AI_MODE|EMBEDDING_PROVIDER|LLM_PROVIDER|OLLAMA_BASE_URL|OLLAMA_EMBEDDING_MODEL)=' "$CASE_DIR/original.env" > "$CASE_DIR/unmanaged.orig"
+grep -vE '^(AI_MODE|EMBEDDING_PROVIDER|LLM_PROVIDER|OLLAMA_BASE_URL|OLLAMA_EMBEDDING_MODEL)=' "$ENV_FILE" > "$CASE_DIR/unmanaged.new"
+check_true "1: unrelated lines/comments kept in order byte-for-byte" cmp -s "$CASE_DIR/unmanaged.orig" "$CASE_DIR/unmanaged.new"
+check_contains "1: old cloud keys preserved (LLM)" "$ENV_FILE" "LLM_API_KEY=sk-old-llm-secret-value"
+check_contains "1: old cloud keys preserved (embedding)" "$ENV_FILE" "EMBEDDING_API_KEY=sk-old-embedding-secret"
+check_contains "1: old opencode key preserved" "$ENV_FILE" "OPENCODE_GO_KEY=sk-old-opencode-secret"
+check_eq "1: two docker calls" "$(docker_call_count)" "2"
+line1="$(docker_call_line 1)"
+line2="$(docker_call_line 2)"
+check_true "1: pull call uses compose.ollama" line_has "$line1" "-f compose.ollama.yaml"
+check_true "1: pull call uses --profile pull run --rm ollama-pull" line_has "$line1" "--profile pull run --rm ollama-pull"
+check_true "1: pull call has --env-file" line_has "$line1" "--env-file $ENV_FILE"
+check_true "1: pull call lacks up" line_lacks "$line1" "up -d"
+check_true "1: up call uses compose.ollama" line_has "$line2" "-f compose.ollama.yaml"
+check_true "1: up call uses up -d --wait" line_has "$line2" "up -d --wait"
+check_true "1: up call lacks ollama-pull" line_lacks "$line2" "ollama-pull"
+check_true "1: no dev overlay by default" line_lacks "$line1" "compose.dev.yaml"
+check_not_contains "1: no volume deletion invoked" "$DOCKER_LOG" " down"
+check_contains "1: embedding switch warning mentions incompatible" "$OUT_FILE" "incompatible"
+check_contains "1: warning mentions docker compose down -v" "$OUT_FILE" "docker compose down -v"
+check_contains "1: warning mentions re-ingest" "$OUT_FILE" "re-ingest"
+check_contains "1: output prints active model" "$OUT_FILE" "qwen3-embedding:0.6b"
+check_contains "1: output prints UI URL with preserved port" "$OUT_FILE" "http://localhost:9090"
+secret_index=0
+for secret in \
+  rag-existing-secret-key-0123456789abcdef sk-old-llm-secret-value \
+  sk-old-embedding-secret sk-old-opencode-secret; do
+  secret_index=$((secret_index + 1))
+  check_no_secret_in_output "1: output hides secret #$secret_index" "$secret"
+done
+
+# ---------------------------------------------------------------------------
+# 2. missing .env copies .env.example then applies managed keys
+# ---------------------------------------------------------------------------
+new_case
+ENV_FILE="$CASE_DIR/new.env"
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local || rc=$?
+check_eq "2: missing env file exits 0" "$rc" "0"
+check_true "2: env file created" test -f "$ENV_FILE"
+check_no_backups "2: no backup when env absent" "$ENV_FILE"
+check_contains "2: templates unrelated limits" "$ENV_FILE" "RAG_MAX_FILE_BYTES=20971520"
+check_contains "2: template comments preserved" "$ENV_FILE" "# --- Gateway bind/exposure & authentication ---"
+check_env_value "2: AI_MODE=auto" "$ENV_FILE" AI_MODE auto
+check_eq "2: AI_MODE single active line" "$(env_active_count "$ENV_FILE" AI_MODE)" "1"
+check_env_value "2: EMBEDDING_PROVIDER=ollama" "$ENV_FILE" EMBEDDING_PROVIDER ollama
+check_env_value "2: LLM_PROVIDER=demo default" "$ENV_FILE" LLM_PROVIDER demo
+check_env_value "2: OLLAMA_BASE_URL" "$ENV_FILE" OLLAMA_BASE_URL http://ollama:11434
+check_env_value "2: default model tier 0.6b" "$ENV_FILE" OLLAMA_EMBEDDING_MODEL qwen3-embedding:0.6b
+check_not_contains "2: fresh env has no switch warning" "$OUT_FILE" "incompatible existing vectors"
+check_eq "2: local runs pull then up" "$(docker_call_count)" "2"
+check_true "2: pull call present" line_has "$(docker_call_line 1)" "--profile pull run --rm ollama-pull"
+check_true "2: up call present" line_has "$(docker_call_line 2)" "up -d --wait"
+
+# ---------------------------------------------------------------------------
+# 3. model tier switch warns, never deletes volumes, writes 4b tag
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+AI_MODE=auto
+EMBEDDING_PROVIDER=ollama
+LLM_PROVIDER=demo
+OLLAMA_BASE_URL=http://ollama:11434
+OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --embedding-tier 4b --generation demo || rc=$?
+check_eq "3: tier change exits 0" "$rc" "0"
+check_env_value "3: new 4b model tag written" "$ENV_FILE" OLLAMA_EMBEDDING_MODEL qwen3-embedding:4b
+check_backup_matches "3: backup preserves original" "$CASE_DIR/original.env" "$ENV_FILE"
+check_contains "3: warning mentions old model" "$OUT_FILE" "qwen3-embedding:0.6b"
+check_contains "3: warning mentions new model" "$OUT_FILE" "qwen3-embedding:4b"
+check_contains "3: warning mentions incompatible vectors" "$OUT_FILE" "incompatible"
+check_contains "3: warning mentions docker compose down -v" "$OUT_FILE" "docker compose down -v"
+check_contains "3: warning mentions re-ingest" "$OUT_FILE" "re-ingest"
+if grep -Eq '(^| )(down|volume|rm)( |$)|(^| )-v( |$)' "$DOCKER_LOG" 2>/dev/null; then
+  not_ok "3: docker never runs down/volume deletion"
+else
+  ok "3: docker never runs down/volume deletion"
+fi
+check_eq "3: only pull and up executed" "$(docker_call_count)" "2"
+
+# ---------------------------------------------------------------------------
+# 4. local embeddings + cloud generic generation (no embedding key required)
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+RAG_API_KEY=rag-keep-secret-local-cloud
+AI_MODE=auto
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env LLM_API_KEY=sk-local-cloud-secret-123 "$SETUP" \
+  --env-file "$ENV_FILE" --mode local --embedding-tier 0.6b \
+  --generation cloud --provider generic || rc=$?
+check_eq "4: local+cloud generic exits 0" "$rc" "0"
+check_env_value "4: AI_MODE=auto" "$ENV_FILE" AI_MODE auto
+check_env_value "4: EMBEDDING_PROVIDER=ollama" "$ENV_FILE" EMBEDDING_PROVIDER ollama
+check_env_value "4: LLM_PROVIDER=cloud" "$ENV_FILE" LLM_PROVIDER cloud
+check_env_value "4: model tier" "$ENV_FILE" OLLAMA_EMBEDDING_MODEL qwen3-embedding:0.6b
+check_env_value "4: LLM_API_KEY written" "$ENV_FILE" LLM_API_KEY sk-local-cloud-secret-123
+check_env_value "4: generic LLM_CHAT_URL default" "$ENV_FILE" LLM_CHAT_URL "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+check_env_value "4: generic LLM_MODEL default" "$ENV_FILE" LLM_MODEL "gemini-2.5-flash"
+check_eq "4: no embedding key written" "$(env_active_count "$ENV_FILE" EMBEDDING_API_KEY)" "0"
+check_eq "4: no embedding URL written" "$(env_active_count "$ENV_FILE" EMBEDDING_URL)" "0"
+check_eq "4: no embedding model written" "$(env_active_count "$ENV_FILE" EMBEDDING_MODEL)" "0"
+check_env_value "4: RAG_API_KEY preserved" "$ENV_FILE" RAG_API_KEY rag-keep-secret-local-cloud
+check_eq "4: local docker calls include pull" "$(docker_call_count)" "2"
+check_true "4: pull has compose.ollama" line_has "$(docker_call_line 1)" "-f compose.ollama.yaml"
+check_true "4: pull uses profile" line_has "$(docker_call_line 1)" "--profile pull run --rm ollama-pull"
+check_true "4: up waits" line_has "$(docker_call_line 2)" "up -d --wait"
+check_no_secret_in_output "4: output hides LLM key" "sk-local-cloud-secret-123"
+check_no_secret_in_output "4: output hides RAG key" "rag-keep-secret-local-cloud"
+
+# ---------------------------------------------------------------------------
+# 5. cloud OpenCode via OPENCODE_GO_KEY, then fallback via LLM_API_KEY
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+RAG_API_KEY=rag-keep-secret-cloud-opencode
+GATEWAY_PORT=8088
+AI_MODE=auto
+EMBEDDING_PROVIDER=ollama
+LLM_PROVIDER=demo
+OLLAMA_BASE_URL=http://ollama:11434
+OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env OPENCODE_GO_KEY=sk-opencode-secret-123 "$SETUP" \
+  --env-file "$ENV_FILE" --mode cloud --provider opencode || rc=$?
+check_eq "5: cloud opencode exits 0" "$rc" "0"
+check_env_value "5: AI_MODE=external" "$ENV_FILE" AI_MODE external
+check_env_value "5: EMBEDDING_PROVIDER=cloud" "$ENV_FILE" EMBEDDING_PROVIDER cloud
+check_env_value "5: LLM_PROVIDER=cloud" "$ENV_FILE" LLM_PROVIDER cloud
+check_env_value "5: OLLAMA_BASE_URL managed" "$ENV_FILE" OLLAMA_BASE_URL http://ollama:11434
+check_env_value "5: LLM_API_KEY written" "$ENV_FILE" LLM_API_KEY sk-opencode-secret-123
+check_env_value "5: LLM_CHAT_URL OpenCode default" "$ENV_FILE" LLM_CHAT_URL "https://opencode.ai/inference/go/openai/v1/chat/completions"
+check_env_value "5: LLM_MODEL OpenCode default" "$ENV_FILE" LLM_MODEL "deepseek-v4.1-flash"
+check_env_value "5: EMBEDDING_API_KEY reuses key" "$ENV_FILE" EMBEDDING_API_KEY sk-opencode-secret-123
+check_env_value "5: EMBEDDING_URL OpenCode default" "$ENV_FILE" EMBEDDING_URL "https://opencode.ai/inference/go/openai/v1/embeddings"
+check_env_value "5: EMBEDDING_MODEL OpenCode default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
+check_env_value "5: RAG_API_KEY preserved" "$ENV_FILE" RAG_API_KEY rag-keep-secret-cloud-opencode
+check_env_value "5: GATEWAY_PORT preserved" "$ENV_FILE" GATEWAY_PORT 8088
+check_backup_matches "5: backup preserves original" "$CASE_DIR/original.env" "$ENV_FILE"
+check_eq "5: cloud runs single up" "$(docker_call_count)" "1"
+cloud_line="$(docker_call_line 1)"
+check_true "5: cloud up has env-file" line_has "$cloud_line" "--env-file $ENV_FILE"
+check_true "5: cloud up uses compose.yaml" line_has "$cloud_line" "-f compose.yaml"
+check_true "5: cloud up waits" line_has "$cloud_line" "up -d --wait"
+check_true "5: cloud up excludes ollama overlay" line_lacks "$cloud_line" "compose.ollama.yaml"
+check_true "5: cloud up excludes pull" line_lacks "$cloud_line" "ollama-pull"
+check_true "5: cloud up excludes pull profile" line_lacks "$cloud_line" "--profile"
+check_no_secret_in_output "5: output hides OpenCode key" "sk-opencode-secret-123"
+check_no_secret_in_output "5: output hides RAG key" "rag-keep-secret-cloud-opencode"
+check_contains "5: switch warning mentions down -v" "$OUT_FILE" "docker compose down -v"
+check_contains "5: output prints gateway URL" "$OUT_FILE" "http://localhost:8088"
+
+# 5b: OpenCode cloud accepts LLM_API_KEY as the source key
+ENV_FILE="$CASE_DIR/fallback.env"
+DOCKER_LOG="$CASE_DIR/docker-fallback.log"
+OUT_FILE="$CASE_DIR/output-fallback.txt"
+rc=0
+run_clean_setup env LLM_API_KEY=sk-opencode-fallback-secret "$SETUP" \
+  --env-file "$ENV_FILE" --mode cloud --provider opencode || rc=$?
+check_eq "5b: cloud opencode with LLM_API_KEY exits 0" "$rc" "0"
+check_env_value "5b: LLM_API_KEY written" "$ENV_FILE" LLM_API_KEY sk-opencode-fallback-secret
+check_env_value "5b: EMBEDDING_API_KEY reuses key" "$ENV_FILE" EMBEDDING_API_KEY sk-opencode-fallback-secret
+check_env_value "5b: LLM_CHAT_URL OpenCode default" "$ENV_FILE" LLM_CHAT_URL "https://opencode.ai/inference/go/openai/v1/chat/completions"
+check_env_value "5b: LLM_MODEL OpenCode default" "$ENV_FILE" LLM_MODEL "deepseek-v4.1-flash"
+check_env_value "5b: EMBEDDING_MODEL OpenCode default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
+check_eq "5b: cloud runs single up" "$(docker_call_count)" "1"
+check_true "5b: no ollama overlay" line_lacks "$(docker_call_line 1)" "compose.ollama.yaml"
+check_no_secret_in_output "5b: output hides key" "sk-opencode-fallback-secret"
+
+# ---------------------------------------------------------------------------
+# 6. invalid arguments and missing cloud key leave .env unchanged
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+# keep me untouched
+AI_MODE=auto
+RAG_API_KEY=rag-secret-unchanged-0123456789
+RAG_AUTH_MODE=auto
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+
+assert_unchanged_after_failure() {
+  local label="$1"
+  check_true "$label: env unchanged" cmp -s "$CASE_DIR/original.env" "$ENV_FILE"
+  check_no_backups "$label: no backup created" "$ENV_FILE"
+  check_eq "$label: no docker calls" "$(docker_call_count)" "0"
+}
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode banana || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: invalid --mode exits nonzero"; else not_ok "6: invalid --mode exits nonzero"; fi
+assert_unchanged_after_failure "6 invalid mode"
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --embedding-tier 9b || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: invalid --embedding-tier exits nonzero"; else not_ok "6: invalid --embedding-tier exits nonzero"; fi
+assert_unchanged_after_failure "6 invalid tier"
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --generation sometimes || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: invalid --generation exits nonzero"; else not_ok "6: invalid --generation exits nonzero"; fi
+assert_unchanged_after_failure "6 invalid generation"
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider generic || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: missing cloud key (generic) exits nonzero"; else not_ok "6: missing cloud key (generic) exits nonzero"; fi
+assert_unchanged_after_failure "6 missing generic key"
+check_contains "6: missing generic key explains requirement" "$OUT_FILE" "LLM_API_KEY"
+check_not_contains "6: error does not leak RAG key" "$OUT_FILE" "rag-secret-unchanged-0123456789"
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider opencode || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: missing cloud key (opencode) exits nonzero"; else not_ok "6: missing cloud key (opencode) exits nonzero"; fi
+assert_unchanged_after_failure "6 missing opencode key"
+check_contains "6: missing opencode key explains requirement" "$OUT_FILE" "OPENCODE_GO_KEY"
+check_not_contains "6: missing opencode error hides RAG key" "$OUT_FILE" "rag-secret-unchanged-0123456789"
+
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --unknown-flag || rc=$?
+if [ "$rc" -ne 0 ]; then ok "6: unknown flag exits nonzero"; else not_ok "6: unknown flag exits nonzero"; fi
+assert_unchanged_after_failure "6 unknown flag"
+
+# ---------------------------------------------------------------------------
+# 7. --dry-run updates env and prints commands without calling docker
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+RAG_API_KEY=rag-keep-secret-dry-run
+AI_MODE=auto
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --embedding-tier 0.6b --generation demo --dry-run || rc=$?
+check_eq "7: dry-run exits 0" "$rc" "0"
+check_env_value "7: dry-run still updates env" "$ENV_FILE" EMBEDDING_PROVIDER ollama
+check_env_value "7: dry-run writes model" "$ENV_FILE" OLLAMA_EMBEDDING_MODEL qwen3-embedding:0.6b
+check_env_value "7: dry-run preserves RAG key" "$ENV_FILE" RAG_API_KEY rag-keep-secret-dry-run
+check_backup_matches "7: dry-run still backs up" "$CASE_DIR/original.env" "$ENV_FILE"
+check_eq "7: dry-run executes no docker" "$(docker_call_count)" "0"
+check_contains "7: dry-run prints pull command" "$OUT_FILE" "--profile pull run --rm ollama-pull"
+check_contains "7: dry-run prints up command" "$OUT_FILE" "up -d --wait"
+check_contains "7: dry-run mentions docker compose" "$OUT_FILE" "docker compose"
+check_contains "7: dry-run prints env-file path" "$OUT_FILE" "--env-file $ENV_FILE"
+check_no_secret_in_output "7: dry-run output hides secret" "rag-keep-secret-dry-run"
+
+# ---------------------------------------------------------------------------
+# 8. --dev includes compose.dev.yaml in both local commands
+# ---------------------------------------------------------------------------
+new_case
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --dev --embedding-tier 0.6b --generation demo || rc=$?
+check_eq "8: local --dev exits 0" "$rc" "0"
+check_eq "8: two docker calls" "$(docker_call_count)" "2"
+dev_pull="$(docker_call_line 1)"
+dev_up="$(docker_call_line 2)"
+check_true "8: pull includes dev overlay" line_has "$dev_pull" "-f compose.dev.yaml"
+check_true "8: pull includes ollama overlay" line_has "$dev_pull" "-f compose.ollama.yaml"
+check_true "8: pull includes profile" line_has "$dev_pull" "--profile pull run --rm ollama-pull"
+check_true "8: up includes dev overlay" line_has "$dev_up" "-f compose.dev.yaml"
+check_true "8: up includes ollama overlay" line_has "$dev_up" "-f compose.ollama.yaml"
+check_true "8: up waits" line_has "$dev_up" "up -d --wait"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
