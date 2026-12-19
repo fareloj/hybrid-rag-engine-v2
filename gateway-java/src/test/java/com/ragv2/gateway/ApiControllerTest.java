@@ -48,6 +48,9 @@ class ApiControllerTest {
     @MockitoBean
     private IngestJobService ingestJobService;
 
+    @MockitoBean
+    private com.ragv2.gateway.client.AiPythonClient aiPythonClient;
+
     @BeforeEach
     void stubLocalAnonymous() {
         when(apiKeyRegistry.localAnonymous()).thenReturn(ApiKeyIdentity.localAnonymous());

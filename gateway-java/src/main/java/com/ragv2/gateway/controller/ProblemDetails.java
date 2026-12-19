@@ -37,6 +37,9 @@ public final class ProblemDetails {
             String detail,
             Map<String, Object> extra
     ) {
+        if (OpenAiErrors.isOpenAiPath(OpenAiErrors.requestPath(request))) {
+            return OpenAiErrors.body(status, code, detail);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("type", PROBLEM_TYPE_PREFIX + code.replace('_', '-'));
         body.put("title", status.getReasonPhrase());
@@ -77,8 +80,9 @@ public final class ProblemDetails {
             Map<String, Object> extra,
             Map<String, String> headers
     ) {
+        boolean openAi = OpenAiErrors.isOpenAiPath(OpenAiErrors.requestPath(request));
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(status)
-                .contentType(MediaType.APPLICATION_PROBLEM_JSON);
+                .contentType(openAi ? MediaType.APPLICATION_JSON : MediaType.APPLICATION_PROBLEM_JSON);
         if (headers != null) {
             headers.forEach(builder::header);
         }
@@ -95,9 +99,12 @@ public final class ProblemDetails {
             Map<String, Object> extra,
             Map<String, String> headers
     ) throws IOException {
+        boolean openAi = OpenAiErrors.isOpenAiPath(OpenAiErrors.requestPath(request));
         response.setStatus(status.value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        response.setContentType(openAi
+                ? MediaType.APPLICATION_JSON_VALUE
+                : MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         if (headers != null) {
             headers.forEach(response::setHeader);
         }
