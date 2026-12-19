@@ -1,6 +1,7 @@
 package com.ragv2.gateway.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragv2.gateway.controller.OpenAiController;
 import com.ragv2.gateway.controller.V1Controller;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.core.MethodParameter;
@@ -32,9 +33,19 @@ public class QueryStreamingReturnValueHandler implements HandlerMethodReturnValu
 
     @Override
     public boolean supportsReturnType(MethodParameter returnType) {
-        return ResponseEntity.class.isAssignableFrom(returnType.getParameterType())
-                && V1Controller.class.isAssignableFrom(returnType.getContainingClass())
-                && "query".equals(returnType.getMethod().getName());
+        if (!ResponseEntity.class.isAssignableFrom(returnType.getParameterType())) {
+            return false;
+        }
+        Class<?> containing = returnType.getContainingClass();
+        String methodName = returnType.getMethod().getName();
+        if (containing == null) {
+            return false;
+        }
+        if (V1Controller.class.isAssignableFrom(containing) && "query".equals(methodName)) {
+            return true;
+        }
+        return OpenAiController.class.isAssignableFrom(containing)
+                && "chatCompletions".equals(methodName);
     }
 
     @Override

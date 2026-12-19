@@ -38,4 +38,51 @@ public final class OpenAiDtos {
             List<ModelEntry> data
     ) {
     }
+
+    public record ChatMessage(
+            String role,
+            String content
+    ) {
+    }
+
+    public record ChatChoice(
+            int index,
+            ChatMessage message,
+            @JsonProperty("finish_reason") String finishReason
+    ) {
+    }
+
+    public record ChatCompletionResponse(
+            String id,
+            String object,
+            long created,
+            String model,
+            List<ChatChoice> choices,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> usage
+    ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ChatDelta(
+            @JsonInclude(JsonInclude.Include.NON_NULL) String role,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String content
+    ) {
+    }
+
+    public record ChatChunkChoice(
+            int index,
+            ChatDelta delta,
+            @JsonProperty("finish_reason") String finishReason
+    ) {
+    }
+
+    public record ChatCompletionChunk(
+            String id,
+            String object,
+            long created,
+            String model,
+            List<ChatChunkChoice> choices,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Map<String, Object> usage
+    ) {
+    }
 }

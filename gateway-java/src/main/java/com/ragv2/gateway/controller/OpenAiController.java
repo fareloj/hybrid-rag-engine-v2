@@ -1,33 +1,63 @@
 package com.ragv2.gateway.controller;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.client.AiPythonClient;
+import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.OpenAiDtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
+import com.ragv2.gateway.security.RequestIdentity;
+import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 @RestController
 public class OpenAiController {
+    private static final Logger LOG = LoggerFactory.getLogger(OpenAiController.class);
     private static final String SERVICE = "ai-python";
     private static final String DEFAULT_MODEL = "ragv2";
     private static final String MODEL_OWNER = "hybrid-rag-engine-v2";
+    private static final String NO_HITS_ANSWER = RagOrchestrator.NO_HITS_ANSWER;
 
     private final AiPythonClient aiPythonClient;
+    private final RagOrchestrator orchestrator;
+    private final LimitsProperties limits;
+    private final ObjectMapper objectMapper;
 
-    public OpenAiController(AiPythonClient aiPythonClient) {
+    public OpenAiController(
+            AiPythonClient aiPythonClient,
+            RagOrchestrator orchestrator,
+            LimitsProperties limits,
+            ObjectMapper objectMapper
+    ) {
         this.aiPythonClient = aiPythonClient;
+        this.orchestrator = orchestrator;
+        this.limits = limits;
+        this.objectMapper = objectMapper;
     }
 
     @PostMapping("/v1/embeddings")
@@ -50,10 +80,7 @@ public class OpenAiController {
             data.add(new OpenAiDtos.EmbeddingData("embedding", i, vector));
         }
         String model = resolveModel(response.model(), input.model());
-        Map<String, Object> usage = response.usage();
-        if (usage != null && usage.isEmpty()) {
-            usage = null;
-        }
+        Map<String, Object> usage = normalizeUsage(response.usage());
         return ResponseEntity.ok(new OpenAiDtos.EmbeddingResponse("list", data, model, usage));
     }
 
@@ -74,6 +101,171 @@ public class OpenAiController {
             addDiscoveredModel(data, seen, health.get("text_model"));
         }
         return new OpenAiDtos.ModelList("list", data);
+    }
+
+    @PostMapping("/v1/chat/completions")
+    public ResponseEntity<?> chatCompletions(
+            @RequestBody JsonNode body,
+            HttpServletRequest request
+    ) {
+        OpenAiValidation.ChatInput chat = OpenAiValidation.parseChatRequest(body, limits);
+        String tenantId = RequestIdentity.from(request).tenant();
+        Dtos.QueryRequest queryRequest = new Dtos.QueryRequest(chat.question(), null, null, null);
+        String id = "chatcmpl-" + UUID.randomUUID();
+        long created = Instant.now().getEpochSecond();
+
+        if (!chat.stream()) {
+            RagOrchestrator.QueryOutcome outcome = orchestrator.queryWithUsage(tenantId, queryRequest);
+            Map<String, Object> usage = normalizeUsage(outcome.usage());
+            String model = resolveModel(outcome.response().model(), chat.model());
+            OpenAiDtos.ChatCompletionResponse response = new OpenAiDtos.ChatCompletionResponse(
+                    id,
+                    "chat.completion",
+                    created,
+                    model,
+                    List.of(new OpenAiDtos.ChatChoice(
+                            0,
+                            new OpenAiDtos.ChatMessage("assistant", outcome.response().answer()),
+                            "stop"
+                    )),
+                    usage
+            );
+            return ResponseEntity.ok(response);
+        }
+
+        RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(tenantId, queryRequest);
+        String requestId = ProblemDetails.requestId(request);
+        String streamingModel = chat.model() != null && !chat.model().isBlank()
+                ? chat.model()
+                : DEFAULT_MODEL;
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("X-Accel-Buffering", "no")
+                .body((StreamingResponseBody) output -> writeChatStream(
+                        output, retrieval, requestId, id, created, streamingModel));
+    }
+
+    private void writeChatStream(
+            OutputStream output,
+            RagOrchestrator.RetrievalResult retrieval,
+            String requestId,
+            String id,
+            long created,
+            String model
+    ) {
+        try {
+            MDC.put("request_id", requestId);
+            writeChatData(output, chunk(id, created, model,
+                    new OpenAiDtos.ChatDelta("assistant", null), null, null));
+
+            if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
+                writeChatData(output, chunk(id, created, model,
+                        new OpenAiDtos.ChatDelta(null, NO_HITS_ANSWER), null, null));
+                writeChatData(output, chunk(id, created, model,
+                        new OpenAiDtos.ChatDelta(null, null), "stop", null));
+                writeChatDone(output);
+                return;
+            }
+
+            AtomicReference<Map<String, Object>> capturedUsage = new AtomicReference<>();
+            try {
+                orchestrator.streamAnswer(retrieval, new AiPythonClient.StreamHandler() {
+                    @Override
+                    public void onDelta(String text) {
+                        if (text == null || text.isEmpty()) {
+                            return;
+                        }
+                        writeChatData(output, chunk(id, created, model,
+                                new OpenAiDtos.ChatDelta(null, text), null, null));
+                    }
+
+                    @Override
+                    public void onDone(String doneModel, Map<String, Object> usage) {
+                        capturedUsage.set(normalizeUsage(usage));
+                    }
+                });
+            } catch (StreamClientDisconnectedException ex) {
+                // Client disconnected: stop silently without an error event or [DONE].
+                return;
+            } catch (RuntimeException ex) {
+                LOG.warn(
+                        "Chat stream failed request_id={} error_type={}",
+                        requestId,
+                        ex.getClass().getSimpleName()
+                );
+                try {
+                    Map<String, Object> errorDetails = new LinkedHashMap<>();
+                    errorDetails.put("message", "Upstream generation failed.");
+                    errorDetails.put("type", "server_error");
+                    errorDetails.put("code", "upstream_unavailable");
+                    Map<String, Object> errorEvent = new LinkedHashMap<>();
+                    errorEvent.put("error", errorDetails);
+                    writeChatData(output, errorEvent);
+                    writeChatDone(output);
+                } catch (StreamClientDisconnectedException ignored) {
+                    // Client went away while writing the error event.
+                } catch (RuntimeException ignored) {
+                    // Do not propagate write failures on a dead socket.
+                }
+                return;
+            }
+
+            writeChatData(output, chunk(id, created, model,
+                    new OpenAiDtos.ChatDelta(null, null), "stop", capturedUsage.get()));
+            writeChatDone(output);
+        } catch (StreamClientDisconnectedException ex) {
+            // Client disconnected while writing initial/final chunks: stop silently.
+        } finally {
+            MDC.remove("request_id");
+        }
+    }
+
+    private static OpenAiDtos.ChatCompletionChunk chunk(
+            String id,
+            long created,
+            String model,
+            OpenAiDtos.ChatDelta delta,
+            String finishReason,
+            Map<String, Object> usage
+    ) {
+        return new OpenAiDtos.ChatCompletionChunk(
+                id,
+                "chat.completion.chunk",
+                created,
+                model,
+                List.of(new OpenAiDtos.ChatChunkChoice(0, delta, finishReason)),
+                usage
+        );
+    }
+
+    private void writeChatData(OutputStream output, Object payload) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize chat SSE payload.", ex);
+        }
+        byte[] bytes = ("data: " + json + "\n\n").getBytes(StandardCharsets.UTF_8);
+        try {
+            output.write(bytes);
+            output.flush();
+        } catch (IOException ex) {
+            throw new StreamClientDisconnectedException("Client disconnected while streaming chat response.", ex);
+        }
+    }
+
+    private static void writeChatDone(OutputStream output) {
+        byte[] bytes = "data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8);
+        try {
+            output.write(bytes);
+            output.flush();
+        } catch (IOException ex) {
+            throw new StreamClientDisconnectedException("Client disconnected while streaming chat response.", ex);
+        }
+    }
+
+    private static Map<String, Object> normalizeUsage(Map<String, Object> usage) {
+        return usage == null || usage.isEmpty() ? null : usage;
     }
 
     private static UpstreamServiceException mismatch() {

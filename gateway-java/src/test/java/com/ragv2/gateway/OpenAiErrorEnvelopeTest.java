@@ -95,6 +95,15 @@ class OpenAiErrorEnvelopeTest {
         assertOpenAiEnvelope(
                 result, 400, "invalid_request_error", "validation_error",
                 "Field 'input' must be a non-empty string or array of non-empty strings.");
+
+        MvcResult chatResult = mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[]}"))
+                .andReturn();
+        assertOpenAiEnvelope(
+                chatResult, 400, "invalid_request_error", "validation_error",
+                "Field 'tools' is not supported.");
     }
 
     @Test
