@@ -10,12 +10,19 @@ use serde::Deserialize;
 
 use crate::chunker::{chunk_text, DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE};
 use crate::index::{HybridIndex, IndexError};
+use crate::metrics::Metrics;
 use crate::models::{
     default_tenant, ChunkRequest, ChunkResponse, DeleteResponse, ErrorResponse, HealthResponse,
     IndexRequest, IndexResponse, SearchRequest, SearchResponse,
 };
 
 pub type SharedIndex = Arc<RwLock<HybridIndex>>;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub index: SharedIndex,
+    pub metrics: Arc<Metrics>,
+}
 
 fn map_index_error(err: IndexError) -> Response {
     match err {
@@ -41,8 +48,8 @@ fn map_index_error(err: IndexError) -> Response {
     }
 }
 
-pub async fn health(State(state): State<SharedIndex>) -> impl IntoResponse {
-    let guard = state.read().expect("index rwlock poisoned");
+pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let guard = state.index.read().expect("index rwlock poisoned");
     Json(HealthResponse {
         status: "ok".to_string(),
         document_count: guard.document_count(),
@@ -51,7 +58,11 @@ pub async fn health(State(state): State<SharedIndex>) -> impl IntoResponse {
     })
 }
 
-pub async fn chunk_handler(Json(req): Json<ChunkRequest>) -> Response {
+pub async fn chunk_handler(
+    State(state): State<AppState>,
+    Json(req): Json<ChunkRequest>,
+) -> Response {
+    state.metrics.record_chunk();
     if req.doc_id.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -71,36 +82,63 @@ pub async fn chunk_handler(Json(req): Json<ChunkRequest>) -> Response {
 }
 
 pub async fn index_handler(
-    State(state): State<SharedIndex>,
+    State(state): State<AppState>,
     Json(req): Json<IndexRequest>,
 ) -> Response {
     let doc_id = req.doc_id.clone();
     let dim = req.dim;
-    let mut guard = state.write().expect("index rwlock poisoned");
+    let mut guard = state.index.write().expect("index rwlock poisoned");
     match guard.upsert_document(req) {
-        Ok(indexed_chunks) => (
-            StatusCode::OK,
-            Json(IndexResponse {
-                doc_id,
-                indexed_chunks,
-                total_chunks: guard.chunk_count(),
-                dim,
-            }),
-        )
-            .into_response(),
+        Ok(indexed_chunks) => {
+            state.metrics.record_index_change("upsert");
+            (
+                StatusCode::OK,
+                Json(IndexResponse {
+                    doc_id,
+                    indexed_chunks,
+                    total_chunks: guard.chunk_count(),
+                    dim,
+                }),
+            )
+                .into_response()
+        }
         Err(err) => map_index_error(err),
     }
 }
 
 pub async fn search_handler(
-    State(state): State<SharedIndex>,
+    State(state): State<AppState>,
     Json(req): Json<SearchRequest>,
 ) -> Response {
-    let guard = state.read().expect("index rwlock poisoned");
+    let guard = state.index.read().expect("index rwlock poisoned");
     match guard.search(&req) {
-        Ok(results) => (StatusCode::OK, Json(SearchResponse { results })).into_response(),
-        Err(err) => map_index_error(err),
+        Ok(results) => {
+            state.metrics.record_search("success");
+            (StatusCode::OK, Json(SearchResponse { results })).into_response()
+        }
+        Err(err) => {
+            state.metrics.record_search("error");
+            map_index_error(err)
+        }
     }
+}
+
+pub async fn metrics_handler(State(state): State<AppState>) -> Response {
+    let (docs, chunks, dim) = {
+        let guard = state.index.read().expect("index rwlock poisoned");
+        (
+            guard.document_count(),
+            guard.chunk_count(),
+            guard.embedding_dim(),
+        )
+    };
+    let body = state.metrics.render(docs, chunks, dim);
+    (
+        StatusCode::OK,
+        [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+        body,
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,20 +148,23 @@ pub struct DeleteQuery {
 }
 
 pub async fn delete_document_handler(
-    State(state): State<SharedIndex>,
+    State(state): State<AppState>,
     Path(doc_id): Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Response {
-    let mut guard = state.write().expect("index rwlock poisoned");
+    let mut guard = state.index.write().expect("index rwlock poisoned");
     match guard.delete_document(&query.tenant_id, &doc_id) {
-        Ok(removed_chunks) => (
-            StatusCode::OK,
-            Json(DeleteResponse {
-                doc_id,
-                removed_chunks,
-            }),
-        )
-            .into_response(),
+        Ok(removed_chunks) => {
+            state.metrics.record_index_change("delete");
+            (
+                StatusCode::OK,
+                Json(DeleteResponse {
+                    doc_id,
+                    removed_chunks,
+                }),
+            )
+                .into_response()
+        }
         Err(err) => map_index_error(err),
     }
 }
