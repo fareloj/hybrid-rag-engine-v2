@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 import os
 import uuid
@@ -53,6 +54,15 @@ def _is_token_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_valid_stream_usage(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return all(
+        _is_token_count(value.get(key))
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    )
+
+
 @dataclass(frozen=True)
 class ChunkInput:
     citation_id: int
@@ -73,6 +83,16 @@ class GenerateResult:
     answer: str
     model: str
     usage: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class StreamEvent:
+    kind: str
+    text: str = ""
+    model: str | None = None
+    usage: dict[str, Any] | None = None
+    status: int | None = None
+    message: str | None = None
 
 
 class LlmClient:
@@ -367,6 +387,170 @@ class LlmClient:
             model=str(model or self._settings.text_model),
             usage=usage,
         )
+
+    def check_generate_ready(self) -> None:
+        if self._settings.generation_mode == "demo":
+            return
+        if not self._settings.llm_api_key:
+            raise MissingApiKeyError(
+                "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
+            )
+
+    async def generate_stream(
+        self, question: str, chunks: list[ChunkInput]
+    ) -> AsyncIterator[StreamEvent]:
+        if self._settings.generation_mode == "demo":
+            answer = demo_generate(question, chunks)
+            for start in range(0, len(answer), 32):
+                piece = answer[start : start + 32]
+                if piece:
+                    yield StreamEvent(kind="delta", text=piece)
+            yield StreamEvent(kind="done", model=DEMO_TEXT_MODEL, usage=None)
+            return
+
+        self.check_generate_ready()
+        context_lines = [
+            f"[{c.citation_id}] ({c.filename})\n{c.text}" for c in chunks
+        ]
+        user_prompt = (
+            "Context:\n"
+            + "\n\n".join(context_lines)
+            + f"\n\nQuestion: {question}\n\nAnswer:"
+        )
+        payload = {
+            "model": self._settings.text_model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.2,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        headers = {
+            "Authorization": f"Bearer {self._settings.llm_api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "hybrid-rag-ai-python/0.1",
+            "x-opencode-session": self._session_id,
+        }
+        resolved_model = self._settings.text_model
+        captured_usage: dict[str, Any] | None = None
+
+        try:
+            async with self._client_scope() as client:
+                async with client.stream(
+                    "POST",
+                    self._settings.chat_url,
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        detail = self._extract_error_detail(response)
+                        yield StreamEvent(
+                            kind="error",
+                            status=response.status_code,
+                            message=self._settings.sanitize(detail),
+                        )
+                        return
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.rstrip("\r")
+                        if not line or line.startswith(":") or line.startswith("event:"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data_text = line[5:].strip()
+                        if data_text == "[DONE]":
+                            break
+                        try:
+                            data = json.loads(data_text)
+                        except ValueError:
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+                        if not isinstance(data, dict):
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+
+                        model = data.get("model")
+                        if model is not None:
+                            if not isinstance(model, str):
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            resolved_model = model
+
+                        usage = data.get("usage")
+                        usage_valid = _is_valid_stream_usage(usage)
+                        choices = data.get("choices")
+                        if not isinstance(choices, list):
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+                        if not choices:
+                            if not usage_valid:
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            captured_usage = dict(usage)
+                            continue
+                        first = choices[0]
+                        if not isinstance(first, dict):
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+                        delta = first.get("delta")
+                        if delta is None:
+                            delta = {}
+                        elif not isinstance(delta, dict):
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+                        if usage_valid:
+                            captured_usage = dict(usage)
+                        content = delta.get("content")
+                        if content is None:
+                            continue
+                        if not isinstance(content, str):
+                            yield StreamEvent(
+                                kind="error",
+                                status=502,
+                                message="Chat completion streaming API returned malformed data.",
+                            )
+                            return
+                        if content:
+                            yield StreamEvent(kind="delta", text=content)
+        except httpx.HTTPError:
+            yield StreamEvent(
+                kind="error",
+                status=503,
+                message="Chat completion streaming service is unavailable.",
+            )
+            return
+
+        yield StreamEvent(kind="done", model=resolved_model, usage=captured_usage)
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
         if self._settings.generation_mode == "demo":

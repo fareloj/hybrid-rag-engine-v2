@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import json
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings, load_settings
@@ -149,6 +151,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except UpstreamApiError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         return GenerateResponse(answer=res.answer, model=res.model, usage=res.usage)
+
+    @app.post("/generate/stream")
+    async def generate_stream_endpoint(req: GenerateRequest) -> StreamingResponse:
+        chunks = [
+            ChunkInput(citation_id=c.citation_id, filename=c.filename, text=c.text)
+            for c in req.chunks
+        ]
+        try:
+            client.check_generate_ready()
+        except MissingApiKeyError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        async def event_stream():
+            async for event in client.generate_stream(req.question, chunks):
+                if event.kind == "delta":
+                    payload: dict[str, Any] = {"type": "delta", "text": event.text}
+                elif event.kind == "done":
+                    payload = {"type": "done", "model": event.model, "usage": event.usage}
+                else:
+                    payload = {
+                        "type": "error",
+                        "status": event.status,
+                        "message": event.message,
+                    }
+                yield (
+                    "data: "
+                    + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    + "\n\n"
+                )
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return app
 
