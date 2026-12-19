@@ -239,6 +239,7 @@ jobs:
           set -euo pipefail
           base_url="http://localhost:8080"
           token="ragbackup${GITHUB_RUN_ID:-local}$(date +%s)"
+          token_after="ragafter${GITHUB_RUN_ID:-local}$(date +%s)"
           backup_parent="${RUNNER_TEMP}/rag-backups"
 
           echo "Ingesting backup-doc (unique token ${token})"
@@ -247,6 +248,11 @@ jobs:
           if [ "$code" != "201" ] && [ "$code" != "200" ]; then
             echo "FAIL: ingest backup-doc expected 200/201, got ${code}" >&2
             cat /tmp/rag-backup-ingest.json >&2 || true
+            exit 1
+          fi
+          code="$(curl -sS -o /dev/null -w '%{http_code}' "${base_url}/v1/documents/backup-doc")"
+          if [ "$code" != "200" ]; then
+            echo "FAIL: backup-doc should be readable before backup, got ${code}" >&2
             exit 1
           fi
 
@@ -258,8 +264,8 @@ jobs:
           test -f "${backup_dir}/gateway-data.tar.gz"
           test -f "${backup_dir}/rust-index-data.tar.gz"
 
-          echo "Ingesting after-backup-doc"
-          body="$(printf '{"text":"Document ingested after the backup; restore must remove it.","filename":"after-backup-doc.md","doc_id":"after-backup-doc"}')"
+          echo "Ingesting after-backup-doc (unique token ${token_after})"
+          body="$(printf '{"text":"Document ingested after the backup with unique token %s; restore must remove it from metadata and index.","filename":"after-backup-doc.md","doc_id":"after-backup-doc"}' "$token_after")"
           code="$(curl -sS -o /tmp/rag-after-ingest.json -w '%{http_code}' -X POST "${base_url}/v1/ingest" -H "Content-Type: application/json" -d "$body")"
           if [ "$code" != "201" ] && [ "$code" != "200" ]; then
             echo "FAIL: ingest after-backup-doc expected 200/201, got ${code}" >&2
@@ -321,6 +327,27 @@ jobs:
           sources = [s.get("doc_id") for s in data.get("sources", [])]
           assert "backup-doc" in sources, f"BM25 query after restore did not return backup-doc: sources={sources}"
           print("BM25 query after restore returned backup-doc (Rust index restored)")
+          PY
+
+          # Negative proof: the after-backup token existed only in
+          # after-backup-doc, which was ingested after the backup. If the
+          # Rust index were not actually restored, this token would still
+          # match; after a real restore it must match nothing.
+          query_body="$(printf '{"question":"%s","mode":"bm25","top_k":5}' "$token_after")"
+          code="$(curl -sS -o /tmp/rag-restore-query-after.json -w '%{http_code}' -X POST "${base_url}/v1/query" -H "Content-Type: application/json" -d "$query_body")"
+          if [ "$code" != "200" ]; then
+            echo "FAIL: POST /v1/query (after-backup token) expected 200 after restore, got ${code}" >&2
+            cat /tmp/rag-restore-query-after.json >&2 || true
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          with open("/tmp/rag-restore-query-after.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          sources = [s.get("doc_id") for s in data.get("sources", [])]
+          assert "after-backup-doc" not in sources, f"BM25 query for after-backup token still returned after-backup-doc after restore: sources={sources}"
+          assert sources == [], f"expected no BM25 sources for the after-backup token after restore, got {sources}"
+          print("BM25 query for after-backup token returned no sources (Rust index absence proven)")
           PY
           echo "Backup/restore end-to-end verified"
 
