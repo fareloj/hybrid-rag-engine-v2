@@ -141,7 +141,11 @@ projects. `--dry-run` validates and prints the plan without stopping or
 writing anything. Bash uses streaming stdin/stdout tar helpers and
 requires Python 3 (`python3`, falling back to `python`) for manifest JSON;
 PowerShell uses a forward-slash bind-mounted backup directory
-(`<host>:/backup`) and native JSON. Bash on Ubuntu is the reference path
+(`<host>:/backup`, read-only for tar validation),
+native `ConvertTo-Json`/`ConvertFrom-Json`, and JSON `docker inspect`
+output (avoiding PowerShell 5.1 native-argument quoting pitfalls with Go
+templates). The PowerShell scripts are PowerShell 5.1-compatible (no
+PS7-only operators). Bash on Ubuntu is the reference path
 for real Docker E2E (CI smoke, section 5); PowerShell real-mount behavior
 is stub-tested in CI and manually validated otherwise. Stub suites:
 `scripts/test_backup_restore.sh` and `scripts/test_backup_restore.ps1`.
