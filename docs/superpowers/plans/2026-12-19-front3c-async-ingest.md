@@ -15,6 +15,7 @@
 - English content/docs; preserve sync `/v1/ingest` (201/200, busy 503) and legacy `/api`; tenant isolation + RBAC from 3A apply to jobs and idempotency keys.
 - Inputs (idempotency key, job id, payloads) validated before enqueue; no raw keys/secrets logged; single gateway instance assumption documented.
 - TDD; local commits only; no real `.env` access; no new external services/brokers.
+- Cross-model workflow: coordinator owns dispatch; implementers/reviewers must not dispatch subagents; every agent runs Muse Ember 1.1 or DeepSeek V4.1 Flash 1214 at max effort; DeepSeek-authored work reviewed by Ember and Ember-authored work by DeepSeek per `AGENTS.md`.
 
 ## Review Focus
 
@@ -68,11 +69,11 @@
 - Modify tests: `RagOrchestratorTest`
 
 **Interfaces:**
-- `IngestConcurrencyGuard`: existing methods `boolean tryAcquire()`, `void release()` preserved; add `void acquire() throws InterruptedException` using a fair `Semaphore(maxConcurrentIngests)`; `release()` throws IllegalStateException or no-op? preserve existing behavior; tests ensure permit counts accurate (e.g., add `int availablePermits()`? avoid exposing if not needed; tests can call tryAcquire/acquire threads).
+- `IngestConcurrencyGuard`: existing methods `boolean tryAcquire()`, `void release()` preserved with existing release behavior; add `void acquire() throws InterruptedException` using a fair `Semaphore(maxConcurrentIngests)` (replaces current counter so all paths share permits; `release()` releases one permit); do not add `availablePermits()`; tests verify permit counts through tryAcquire/acquire threads and release behavior.
 - `RagOrchestrator.IngestStageListener` functional interface `void onStage(String stage)` with `IngestStageListener NOOP = stage -> {}`; overload:
   `IngestOutcome ingestWithDocId(String tenantId, String requestedDocId, String filename, String contentType, byte[] bytes, Map<String,String> metadata, IngestStageListener listener)`.
   Existing overloads (tenant+metadata, tenant+default metadata, default tenant) delegate to new method with `NOOP`.
-  Call `listener.onStage("parse")` before parse, `"chunk"` before chunk, `"embed"` before embed, `"index"` before index; exceptions from listener propagate? Design says worker catches update errors itself; orchestrator calls directly. Tests verify order on success and failure (stages called up to failure point).
+  Call `listener.onStage("parse")` before parse, `"chunk"` before chunk, `"embed"` before embed, `"index"` before index. Orchestrator invokes the listener directly and lets listener exceptions propagate (no try/catch in orchestrator); the job worker is responsible for isolating stage-update errors in `updateStageSafely` (Task 3). Tests verify order on success and failure (stages called up to failure point).
 - Sync `V1Controller`/`ApiController` keep using existing overloads; concurrency guard behavior unchanged.
 
 - [ ] **Step 1: Write failing tests:** guard blocking acquire waits until release (two threads/latch), tryAcquire fails when permit held and succeeds after release with max=2 semantics; orchestrator test with mocked clients/listener records stage order `parse,chunk,embed,index` and stops on failure; default/no-op behavior unchanged.
@@ -89,7 +90,7 @@
 - Create: `gateway-java/src/main/java/com/ragv2/gateway/config/JobProperties.java` (`@ConfigurationProperties(prefix="rag.jobs")`)
 - Create: `gateway-java/src/main/java/com/ragv2/gateway/service/IngestJobService.java`
 - Create: `gateway-java/src/test/java/com/ragv2/gateway/IngestJobServiceTest.java`
-- Modify: `gateway-java/src/main/java/com/ragv2/gateway/GatewayApplication.java` (`@EnableConfigurationProperties` add `JobProperties`; `@EnableScheduling` on service/config)
+- Modify: `gateway-java/src/main/java/com/ragv2/gateway/GatewayApplication.java` (`@EnableConfigurationProperties` add `JobProperties`; add `@EnableScheduling` on `GatewayApplication`—not on the service/config class)
 - Modify: `gateway-java/src/main/resources/application.yml` (`rag.jobs.*` env placeholders; `spring.task.scheduling` not required)
 - Modify `V1Dtos.java`: add `IngestJobError`, `IngestJobResponse` records (response mapper in service/controller shared):
   `record IngestJobResponse(@JsonProperty("job_id") String jobId, String status, String stage, @JsonProperty("doc_id") String docId, String filename, Boolean created, Integer chunks, IngestJobError error, @JsonProperty("created_at") Instant createdAt, @JsonProperty("updated_at") Instant updatedAt)`
@@ -103,7 +104,7 @@
 - Records `record Submission(V1Dtos.IngestJobResponse job, boolean replayed)`.
 - Methods:
   - `Submission submit(String tenantId, String requestedDocId, String filename, String contentType, byte[] bytes, Map<String,String> metadata, String idempotencyKey)`
-  - `V1Dtos.IngestJobResponse get(String tenantId, String jobId)` throws `ApiProblemException(404, "not_found", "Ingest job not found.")`
+  - `V1Dtos.IngestJobResponse get(String tenantId, String jobId)` throws `ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Ingest job not found.")`
   - `int queuedCount()`, `int runningCount()` (for tests/front 4 metrics)
   - `void cleanupExpired()` (deletes terminal finished older than clock.instant().minus(retentionHours))
   - lifecycle: `@PostConstruct void start()` (markRunningInterrupted with code `interrupted`/message exact from design; start `workers` threads; signal), `@PreDestroy void stop()` (set running false, signal, interrupt/await up to 30s; test hook).
@@ -112,20 +113,21 @@
 - Submission behavior (under queue lock):
   1. Validate idempotencyKey format if non-null (`^[A-Za-z0-9._-]{1,128}$`) → IllegalArgumentException otherwise.
   2. Compute hash with requested docId (null normalized as empty marker) etc.
-  3. If key present, lookup `findByIdempotencyKey(tenant, key)`: exists → same hash return `(toResponse(current), true)`; different hash throw `ApiProblemException(409, "idempotency_conflict", "Idempotency-Key was already used with a different request.")`.
-  4. If `countQueued() >= queueCapacity` → throw `ApiProblemException(503, "service_unavailable", "Async ingest queue is full. Try again later.", Map.of("Retry-After", "5"))` before insert.
+  3. If key present, lookup `findByIdempotencyKey(tenant, key)`: exists → same hash return `(toResponse(current), true)`; different hash throw `ApiProblemException(HttpStatus.CONFLICT, "idempotency_conflict", "Idempotency-Key was already used with a different request.")`.
+  4. If `countQueued() >= queueCapacity` → throw `ApiProblemException(HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable", "Async ingest queue is full. Try again later.", Map.of("Retry-After", "5"))` before insert (import `org.springframework.http.HttpStatus`; constructor takes `HttpStatus`, not int).
   5. Resolve docId (UUID if null, validate pattern for provided; reuse same rules as orchestrator `^[A-Za-z0-9._-]{1,64}$` and reject `.`/`..`; controller already validates), generate jobId UUID, metadata JSON compact, insert QUEUED; sign condition; return `(toResponse(record), false)`.
   6. Catch `DuplicateKeyException` (concurrent same key): re-lookup idempotency key; same hash → replay current; diff → 409; if no key (shouldn't happen) rethrow.
 - Worker loop:
-  - Wait under lock until running is false or queuedCount > 0 (use Condition/short wait with predicate; avoid lost signals); when queued >0: `guard.acquire()` (interruptible; if interrupted while waiting exit loop unless still running? design: shutdown interrupts; exit cleanly, job stays QUEUED unless claimed; mark interrupted on next startup if RUNNING). Then under lock find oldest QUEUED, `markRunning` conditional; if none release guard and continue waiting; if claimed, process outside lock (payload bytes stored in memory; clear reference after).
-  - Processing: `try { orchestrator.ingestWithDocId(tenantId, docId, filename, contentType, payload, metadata, stage -> updateStageSafely(...)); markSucceeded(...); } catch (RuntimeException ex) { map error; markFailed(...); log sanitized; } finally { guard.release(); }`
-  - Stage mapping lowercase stage to uppercase DB (`updateStage` takes lowercase or uppercase? pin repository stores uppercase stage names corresponding to API lowercase; service passes `stage.toUpperCase(Locale.ROOT)` after allowlist parse/chunk/embed/index; response mapping lowercases).
-  - Error mapping exact design §6.1: `UpstreamServiceException` status 429/503 → code `service_unavailable`, 409 → `conflict`, else `upstream_unavailable`; detail `u.getDetail()` sanitized/truncated 1000; `PayloadTooLargeException` → `payload_too_large`; `IllegalArgumentException` → `validation_error`; unexpected → `internal_error`, message `"Ingest failed."` and log class only (no raw message). Always truncate stored message ≤1000 and strip control chars? At least truncate; sanitize CR/LF to spaces for log safety? Tests assert no raw secret/stack; implement `sanitizeErrorMessage` replacing control chars with space and truncating.
+  - Wait under lock until running is false or queuedCount > 0 (use Condition/short wait with predicate; avoid lost signals); when queued >0: `guard.acquire()` (interruptible; if interrupted while waiting exit loop; shutdown interrupts; job stays QUEUED unless claimed; mark interrupted on next startup if RUNNING). Then under lock find oldest QUEUED, `markRunning` conditional; if none release guard and continue waiting; if claimed, process outside lock (payload bytes stored in memory; clear reference after). Permit is always acquired **before** claiming/marking RUNNING.
+  - Processing: set MDC `request_id = jobId` (clear/restore in finally); `try { orchestrator.ingestWithDocId(tenantId, docId, filename, contentType, payload, metadata, stage -> updateStageSafely(tenantId, jobId, stage)); markSucceeded(...); } catch (RuntimeException ex) { map error; markFailed(...); log sanitized; } finally { guard.release(); }`
+  - `updateStageSafely` catches all `RuntimeException` from stage mapping/DB update, logs a warning with job_id/request_id (never payload), and never propagates; a stage update failure must not fail the job.
+  - Stage mapping: repository stores uppercase stage names (`PARSE|CHUNK|EMBED|INDEX`); service accepts only lowercase allowlist `parse|chunk|embed|index` and passes `stage.toUpperCase(Locale.ROOT)`; response mapper lowercases stored stage; unknown stage ignored/logged warn in `updateStageSafely`.
+  - Error mapping pinned per design §6.1: `UpstreamServiceException` status 429/503 → code `service_unavailable`, 409 → `conflict`, else `upstream_unavailable`; detail `u.getDetail()` sanitized/truncated 1000; `PayloadTooLargeException` → `payload_too_large`; `IllegalArgumentException` → `validation_error`; unexpected → `internal_error`, message `"Ingest failed."` and log class only (no raw message). `sanitizeErrorMessage` replaces ISO control chars/CR/LF with spaces and truncates to 1000 chars; tests assert no raw secret/stack.
 - Thread-safety/tests with Mockito mocked orchestrator and latches; use test `JobProperties` small workers/queue; tests might need direct `start()`/`stop()` or Spring context; unit test construct service manually + call start/stop; avoid background thread leaks with `@AfterEach stop()`.
 
 - [ ] **Step 1: Write failing `IngestJobServiceTest` cases:**
-  - Submit new job returns queued response, replayed false, persists row; auto docId non-null; provided docId preserved; idempotency replay returns original docId and replayed true (with mocked orchestrator blocked/succeeded); same key different payload/docId/metadata/filename/bytes → 409; same key in other tenant separate job; invalid idempotency key/tenant? jobId validation service; queue capacity: with worker blocked in orchestrator (latch), submit capacity queued jobs then next 503 with Retry-After header/exception; failed insert no row.
-  - Worker processes job: stage listener updates stage (orchestrator mock invokes listener parse/chunk/embed/index), success marks SUCCEEDED/chunk_count/created, payload null; failure mapping for Upstream 503/409/404, PayloadTooLarge, IllegalArgumentException, unexpected generic; concurrency guard: with max 1, a second job waits until first finishes (mock latches), sync tryAcquire fails while async running; permit released after success/failure.
+  - Submit new job returns queued response, replayed false, persists row; auto docId non-null; provided docId preserved; idempotency replay returns original docId and replayed true (with mocked orchestrator blocked/succeeded); same key different payload/docId/metadata/filename/bytes → 409; same key in other tenant separate job; invalid idempotency key/blank tenant rejected; malformed explicit docId rejected by service validation; queue capacity: with worker blocked in orchestrator (latch), submit capacity queued jobs then next 503 with Retry-After header/exception; failed insert no row.
+  - Worker processes job: stage listener updates stage (orchestrator mock invokes listener parse/chunk/embed/index), success marks SUCCEEDED/chunk_count/created, payload null; listener/DB stage-update exception is swallowed and job still succeeds; failure mapping for Upstream 503/409/404, PayloadTooLarge, IllegalArgumentException, unexpected generic; concurrency guard: with max 1, a second job waits until first finishes (mock latches), sync tryAcquire fails while async running; permit released after success/failure; MDC request_id equals job_id during processing and is cleared after; jobs are not marked RUNNING until permit acquired.
   - Startup recovery: pre-insert RUNNING row + payload, QUEUED row; start service; RUNNING becomes FAILED interrupted payload null; QUEUED processed.
   - Cleanup: expired terminal removed, recent/queued/running kept.
   - Shutdown: stop interrupts/joins; background threads terminated (test no hang).
@@ -144,7 +146,7 @@
 - Modify: `gateway-java/src/main/java/com/ragv2/gateway/controller/JsonBodyLimitFilter.java` (`isIngestJson` includes `/v1/ingest/jobs`)
 - Modify: `gateway-java/src/main/java/com/ragv2/gateway/security/AuthorizationPolicy.java`, `RateLimitService.java` (verify paths already added in 3A; adjust tests)
 - Modify: `gateway-java/src/main/java/com/ragv2/gateway/controller/V1Validation.java` (`validateJobId` canonical UUID regex; extract shared ingest validation helpers if useful)
-- Modify tests: `V1ApiTest`/new `V1IngestJobsTest`, `JsonBodyLimitFilterTest`/security tests, `V1SecurityFoundationTest`, `V1OpenApiTest`; maybe `V1ValidationTest`.
+- Modify tests: `V1ApiTest`/new `V1IngestJobsTest`, `JsonBodyLimitFilterTest`/security tests, `V1SecurityFoundationTest`, `V1OpenApiTest`, and `V1ValidationTest` (job id validation).
 - Modify OpenAPI `/v1/ingest/jobs`, `/v1/ingest/jobs/{job_id}`, schemas `IngestJobResponse`, `IngestJobError`, headers Idempotency-Key/Location/Idempotent-Replayed, 202/200/409/503; `.env.example` (jobs env vars), `compose.yaml` gateway env pass-through for four job env vars, `docs/USAGE.md` async ingest section/examples.
 
 **Interfaces:**
@@ -154,7 +156,7 @@
   - `@PostMapping(value="/ingest/jobs", consumes=MULTIPART_FORM_DATA_VALUE)`: reuse/extract multipart validation from sync (declared length ≤ MAX_MULTIPART_REQUEST_BYTES, reject unknown fields allowing `file`,`doc_id`,`metadata`, file/doc/mime/size/magic validation, parse optional metadata field via `V1Validation.parseMetadataString`); submit.
   - `@GetMapping("/ingest/jobs/{job_id}")`: `V1Validation.validateJobId(jobId)` canonical UUID (36 chars hyphenated; invalid → IllegalArgumentException -> 400 validation_error); tenant from identity; `jobService.get`.
 - `JsonBodyLimitFilter.isIngestJson` returns true for `/v1/ingest` and `/v1/ingest/jobs`; add test via MockMvc/unit sending oversize JSON to jobs path -> 413 before controller.
-- Verify AuthorizationPolicy maps POST ingest jobs → INGEST and GET job → READ; test with query/read/ingest/admin keys; rate limit ingest bucket counts submissions and shared with sync ingest; idempotent replay still consumes ingest token? (filter runs before controller; yes; test optional).
+- Verify AuthorizationPolicy maps POST ingest jobs → INGEST and GET job → READ; test with query/read/ingest/admin keys; rate limit ingest bucket counts submissions and is shared with sync ingest; idempotent replay still consumes an ingest token because RateLimitService filter runs before controller (add test assertion).
 - Docs/OpenAPI examples include polling loop, curl `Idempotency-Key`, replay/conflict, async metadata, retention/recovery notes; `.env.example` documents job env vars; compose gateway env only.
 
 - [ ] **Step 1: Write failing MockMvc/integration tests (`V1IngestJobsTest` etc.):**
@@ -162,5 +164,5 @@
   - OpenAPI test asserts new paths/schemas/headers/status codes; existing assertions preserved.
 - [ ] **Step 2: Run failing tests.**
 - [ ] **Step 3: Implement** controller endpoints/shared validation/limit/policy/tests/OpenAPI/docs/env/compose.
-- [ ] **Step 4: Verify** full Java suite, Python/Rust unaffected sanity if needed, setup tests if env docs changed, Compose config with temp env, `git diff --check`.
+- [ ] **Step 4: Verify** full Java suite (all tests), setup tests (because `.env.example` docs/tests may touch env preservation), Compose config with temp env/no real `.env`, `git diff --check`.
 - [ ] **Step 5: Commit:** `git add gateway-java compose.yaml .env.example docs/USAGE.md && git commit -m "feat(api): expose async ingest jobs with idempotency"`.

@@ -17,6 +17,7 @@
 - Preserve `/v1` and legacy `/api` contracts, existing tests, demo mode, and RAG_API_KEY isolation (never passed to ai-python/Ollama).
 - Do not pull Ollama images/models locally (disk constrained); Ollama hardened-container validation is via CI `ollama-smoke`.
 - Follow TDD for script/behavior changes; run focused tests and `git diff --check` per task.
+- Cross-model workflow: coordinator owns dispatch; implementers/reviewers must not dispatch subagents; every agent runs Muse Ember 1.1 or DeepSeek V4.1 Flash 1214 at max effort; DeepSeek-authored work reviewed by Ember and Ember-authored work by DeepSeek per `AGENTS.md`.
 
 ## Review Focus
 
@@ -40,18 +41,18 @@
 
 **Interfaces:**
 - Consumes: existing Maven wrapper-less test commands.
-- Produces: `sh gateway-java/mvn-retry.sh <maven args...>` honoring `MVN_RETRY_ATTEMPTS` (default 5) and `MVN_RETRY_BASE_DELAY` (default 2 seconds, `0` allowed for tests); exits with last Maven status.
+- Produces: `sh gateway-java/mvn-retry.sh <maven args...>` honoring `MVN_RETRY_ATTEMPTS` (default 5, positive integer) and `MVN_RETRY_BASE_DELAY` (default 2 seconds, non-negative integer; reject fractional/negative values, `0` allowed for tests); exits with last Maven status.
 
 - [ ] **Step 1: Write the failing test** `scripts/test_mvn_retry.sh` with a temporary fake `mvn` on `PATH` that records calls and fails until `FAIL_COUNT`:
   - `first_attempt_succeeds`: `FAIL_COUNT=0 sh gateway-java/mvn-retry.sh -q test` exits 0, fake log has 1 line containing `-B -q test`.
   - `third_attempt_succeeds`: `FAIL_COUNT=2 MVN_RETRY_ATTEMPTS=4 MVN_RETRY_BASE_DELAY=0` exits 0, 3 calls.
   - `exhausted_attempts_fail`: `FAIL_COUNT=9 MVN_RETRY_ATTEMPTS=3 MVN_RETRY_BASE_DELAY=0` exits non-zero, 3 calls.
 - [ ] **Step 2: Run test to verify it fails:** `bash scripts/test_mvn_retry.sh` → fails because `gateway-java/mvn-retry.sh` is missing.
-- [ ] **Step 3: Implement** `gateway-java/mvn-retry.sh` (`#!/bin/sh`, `set -u`; validate positive integer attempts, non-negative numeric delay; loop `attempt=1..attempts`, run `mvn -B "$@"`, on failure print attempt/status to stderr, if last attempt exit status, sleep `delay` then double). Make it executable.
+- [ ] **Step 3: Implement** `gateway-java/mvn-retry.sh` (`#!/bin/sh`, `set -u`; validate positive integer attempts, non-negative integer delay; loop `attempt=1..attempts`, run `mvn -B "$@"`, on failure print attempt/status to stderr, if last attempt exit status, sleep `delay` then integer-double). Make it executable.
 - [ ] **Step 4: Update Dockerfiles and CI:**
-  - `gateway-java/Dockerfile`: `# syntax=docker/dockerfile:1.7`; `COPY pom.xml mvn-retry.sh ./`; `RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q dependency:go-offline`; `RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q package -DskipTests`.
+  - `gateway-java/Dockerfile`: `# syntax=docker/dockerfile:1.7`; `ARG TARGETARCH` in builder stage; `COPY pom.xml mvn-retry.sh ./`; `RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q dependency:go-offline`; `RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q package -DskipTests`.
   - `ai-python/Dockerfile`: add `ARG TARGETARCH` in build stage and cache mount `--mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv` on `uv sync`.
-  - `engine-rust/Dockerfile`: `ARG TARGETARCH` in builder; cache mounts `id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry` and `id=cargo-target-${TARGETARCH},target=/app/target` on cargo build steps.
+  - `engine-rust/Dockerfile`: `ARG TARGETARCH` in builder; cache mounts `id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry` and `id=cargo-target-${TARGETARCH},target=/cache/target`; set `CARGO_TARGET_DIR=/cache/target` on both cargo build steps; after the release build, within the same `RUN`, copy `/cache/target/release/engine-rust` to `/app/engine-rust-bin` (outside the cache mount); runtime `COPY --from=builder /app/engine-rust-bin /usr/local/bin/engine-rust`. (Mounting `/app/target` directly loses the binary because BuildKit cache mounts are not committed into the layer.)
   - `.github/workflows/ci.yml` Java job runs `sh ./mvn-retry.sh test` from `gateway-java` (replace direct `mvn -B test`; keep `mvnw` fallback not needed).
 - [ ] **Step 5: Verify:** `bash scripts/test_mvn_retry.sh`, `git diff --check`; in `gateway-java`: `sh ./mvn-retry.sh test` if Maven/network available (or rely on CI; record result).
 - [ ] **Step 6: Commit:** `git add gateway-java/mvn-retry.sh gateway-java/Dockerfile ai-python/Dockerfile engine-rust/Dockerfile scripts/test_mvn_retry.sh .github/workflows/ci.yml && git commit -m "build: add Maven retry wrapper and BuildKit caches"`.
@@ -161,7 +162,7 @@
 - [ ] **Step 2: Run compose config locally:** `docker compose -f compose.yaml config -q`, `-f compose.ollama.yaml config -q`, `--profile pull config -q` (use temp empty env or no `.env` access; never read real `.env`). The new assertions cannot pass until implementation.
 - [ ] **Step 3: Implement Dockerfile/compose changes** exactly per design §3.4:
   - gateway alpine: add group/user 10001, `/app` and `/data` ownership, `USER 10001:10001`.
-  - ai-python: create user 10001, chown `/app`, `ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1`, `CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]`, `USER 10001:10001`.
+  - ai-python: create user 10001, chown `/app`, `ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app`, `CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]`, `USER 10001:10001`.
   - engine-rust runtime: install `ca-certificates curl tar`, create user/group 10001 and own `/app`/`/data`, `USER 10001:10001`.
   - Compose app services add `read_only: true`, `tmpfs: ["/tmp:rw,noexec,nosuid,size=128m"]`, `cap_drop: ["ALL"]`; Ollama overlay hardening per design incl. `ollama-pull` tmpfs `/tmp` and `/root/.ollama`.
   - Document one-time ownership fix for ≤0.2.0 volumes in `docs/USAGE.md` (without `down -v`) and read-only/non-root notes.
@@ -207,16 +208,17 @@
 - Consumes: release build-push-action; lockfiles (`uv.lock`, `Cargo.lock`, `pom.xml`).
 - Produces: SBOM/provenance attestations on release images; scheduled security/CodeQL workflows; Dependabot config.
 
+- [ ] **Step 0: Trivy rollout inventory (local/CI dry inventory):** before finalizing ignore policy, run Trivy config + vuln scans against the repo (locally if Trivy is available, otherwise via a throwaway `workflow_dispatch`/first CI run) and enumerate the day-one findings in the task report. Fix all actionable findings in Dockerfiles/Compose; any accepted finding must have an exact narrow Trivy ID (e.g., `DS002` or `AVD-H2-0001`) added to `.trivyignore` with a one-line justification committed in the same change and acknowledged by cross-family review; never glob-ignore a severity/scanner. Record the inventory in the task report (`.superpowers/` scratch, not committed).
 - [ ] **Step 1: Update release workflow** `build-push-action` with `sbom: true` and `provenance: mode=max`; keep all tags/build args/labels/cache.
 - [ ] **Step 2: Add `security.yml`:**
   - on push/pull_request/schedule (weekly cron)/workflow_dispatch; permissions `contents: read`, `security-events: write`.
   - checkout; Trivy FS vuln scan (`aquasecurity/trivy-action` pinned version, `scan-type: fs`, `scanners: vuln`, `severity: CRITICAL,HIGH`, `ignore-unfixed: true`, `format: sarif`, `output: trivy-fs.sarif`, `exit-code: 1`); upload-sarif `github/codeql-action/upload-sarif@v3`.
-  - Trivy config scan (`scanners: misconfig`, severity CRITICAL,HIGH, sarif upload, fail on findings); if accepted finding occurs, review and either fix Dockerfiles/Compose or add narrow documented `.trivyignore` entry (no blanket ignores).
+  - Trivy config scan (`scanners: misconfig`, severity CRITICAL,HIGH, sarif upload, fail on findings); apply only the pre-approved narrow ignore IDs from Step 0 if any, otherwise fix findings.
   - CycloneDX SBOM generation (`trivy-action` or `trivy fs --format cyclonedx --output ragv2-sbom.cdx.json .`) and `actions/upload-artifact@v4` (name `ragv2-sbom`, path file, retention 30 days). Ensure `.env`/`.superpowers` not included (not in checkout).
   - Pin actions to major versions used in repo (`@v3` etc.) consistent with existing; avoid unpinned `main`.
 - [ ] **Step 3: Add `codeql.yml`:**
   - triggers push/PR + weekly schedule; permissions `contents: read`, `security-events: write`, `actions: read`.
-  - matrix job for `python` and `javascript-typescript` with `github/codeql-action/init@v3` `build-mode: none`, `autobuild` omitted, `analyze@v3`; separate `java-kotlin` job: checkout, setup-java 21 temurin, init build-mode manual, run `mvn -B -DskipTests package` (working-directory `gateway-java`; optionally `sh ./mvn-retry.sh -DskipTests package`? wrapper adds retries; use `sh ./mvn-retry.sh -DskipTests package` from task 1), analyze.
+  - matrix job for `python` and `javascript-typescript` with `github/codeql-action/init@v3` `build-mode: none`, `autobuild` omitted, `analyze@v3`; separate `java-kotlin` job: checkout, setup-java 21 temurin, init build-mode manual, run `sh ./mvn-retry.sh -DskipTests package` from `gateway-java` (reuses Task 1 retry wrapper), analyze.
 - [ ] **Step 4: Add `.github/dependabot.yml`:** version 2; weekly Monday updates; groups minor/patch; ecosystems: `github-actions` `/`, `docker` `/gateway-java`, `/ai-python`, `/engine-rust`, `maven` `/gateway-java`, `uv` `/ai-python` (if invalid use pip), `cargo` `/engine-rust`; open-pull-requests-limit 5.
 - [ ] **Step 5: Docs:** USAGE security section mentions Trivy/CodeQL/Dependabot, how to inspect image SBOM/provenance with `docker buildx imagetools inspect`, and read-only container/volume ownership migration from Task 5 if not already.
 - [ ] **Step 6: Verify:** parse YAML locally (e.g., Python `yaml.safe_load` if available or Ruby/Node; note result); `git diff --check`; do not push/trigger.
