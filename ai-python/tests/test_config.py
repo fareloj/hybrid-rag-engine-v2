@@ -58,3 +58,41 @@ def test_sanitize_redacts_secrets(monkeypatch):
     sanitized = settings.sanitize("Upstream failed for key sk-super-secret-12345")
     assert "sk-super-secret-12345" not in sanitized
     assert "[REDACTED]" in sanitized
+
+
+def _key_settings(llm_key: str, embedding_key: str) -> Settings:
+    return Settings(
+        llm_api_key=llm_key,
+        embedding_api_key=embedding_key,
+        chat_url="https://api.example.test/v1/chat/completions",
+        embedding_url="https://api.example.test/v1/embeddings",
+        text_model="deepseek-v4.1-flash",
+        embedding_model="gemini-embedding-2",
+    )
+
+
+def test_key_configuration_flags_are_independent():
+    only_llm = _key_settings("sk-llm-only", "")
+    assert only_llm.llm_api_key_configured is True
+    assert only_llm.embedding_api_key_configured is False
+    assert only_llm.api_key_configured is False
+
+    only_embedding = _key_settings("", "sk-embedding-only")
+    assert only_embedding.llm_api_key_configured is False
+    assert only_embedding.embedding_api_key_configured is True
+    assert only_embedding.api_key_configured is False
+
+    both = _key_settings("sk-both-llm", "sk-both-embedding")
+    assert both.llm_api_key_configured is True
+    assert both.embedding_api_key_configured is True
+    assert both.api_key_configured is True
+
+    none = _key_settings("", "")
+    assert none.llm_api_key_configured is False
+    assert none.embedding_api_key_configured is False
+    assert none.api_key_configured is False
+
+    whitespace = _key_settings("   ", " \t ")
+    assert whitespace.llm_api_key_configured is False
+    assert whitespace.embedding_api_key_configured is False
+    assert whitespace.api_key_configured is False

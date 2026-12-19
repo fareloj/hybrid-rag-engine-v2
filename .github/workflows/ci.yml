@@ -103,6 +103,9 @@ jobs:
       - name: Test PowerShell setup script
         run: pwsh -NoProfile -File scripts/test_setup.ps1
 
+      - name: Test UI status labels
+        run: node scripts/test_ui_status.mjs
+
   smoke:
     name: Docker smoke (dev compose, demo mode)
     runs-on: ubuntu-latest

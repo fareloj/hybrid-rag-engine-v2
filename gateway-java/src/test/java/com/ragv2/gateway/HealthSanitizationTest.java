@@ -76,6 +76,8 @@ class HealthSanitizationTest {
                         {
                           "status":"ok",
                           "api_key_configured":true,
+                          "llm_api_key_configured":true,
+                          "embedding_api_key_configured":false,
                           "mode":"demo",
                           "embedding_mode":"ollama",
                           "generation_mode":"demo",
@@ -115,12 +117,16 @@ class HealthSanitizationTest {
                 .containsExactlyInAnyOrder(
                         "status",
                         "api_key_configured",
+                        "llm_api_key_configured",
+                        "embedding_api_key_configured",
                         "mode",
                         "embedding_mode",
                         "generation_mode"
                 );
         assertThat(node.path("ai_python").path("status").asText()).isEqualTo("ok");
         assertThat(node.path("ai_python").path("api_key_configured").asBoolean()).isTrue();
+        assertThat(node.path("ai_python").path("llm_api_key_configured").asBoolean()).isTrue();
+        assertThat(node.path("ai_python").path("embedding_api_key_configured").asBoolean()).isFalse();
         assertThat(node.path("ai_python").path("mode").asText()).isEqualTo("demo");
         assertThat(node.path("ai_python").path("embedding_mode").asText()).isEqualTo("ollama");
         assertThat(node.path("ai_python").path("generation_mode").asText()).isEqualTo("demo");
@@ -169,12 +175,16 @@ class HealthSanitizationTest {
                 .containsExactlyInAnyOrder(
                         "status",
                         "api_key_configured",
+                        "llm_api_key_configured",
+                        "embedding_api_key_configured",
                         "mode",
                         "embedding_mode",
                         "generation_mode"
                 );
         assertThat(node.path("ai_python").path("status").asText()).isEqualTo("unreachable");
         assertThat(node.path("ai_python").path("api_key_configured").asBoolean()).isFalse();
+        assertThat(node.path("ai_python").path("llm_api_key_configured").asBoolean()).isFalse();
+        assertThat(node.path("ai_python").path("embedding_api_key_configured").asBoolean()).isFalse();
         assertThat(node.path("ai_python").has("mode")).isTrue();
         assertThat(node.path("ai_python").path("mode").isNull()).isTrue();
         assertThat(node.path("ai_python").has("embedding_mode")).isTrue();
@@ -216,6 +226,9 @@ class HealthSanitizationTest {
         JsonNode node = MAPPER.readTree(body);
         assertThat(node.path("status").asText()).isEqualTo("ok");
         assertThat(node.path("ai_python").path("mode").asText()).isEqualTo("demo");
+        assertThat(node.path("ai_python").path("api_key_configured").asBoolean()).isFalse();
+        assertThat(node.path("ai_python").path("llm_api_key_configured").asBoolean()).isFalse();
+        assertThat(node.path("ai_python").path("embedding_api_key_configured").asBoolean()).isFalse();
         assertThat(node.path("ai_python").has("embedding_url")).isFalse();
         assertThat(node.path("engine_rust").has("error")).isFalse();
         assertThat(body).doesNotContain("internal-ai").doesNotContain("internal");
@@ -233,6 +246,8 @@ class HealthSanitizationTest {
                         {
                           "status":"ok",
                           "api_key_configured":true,
+                          "llm_api_key_configured":true,
+                          "embedding_api_key_configured":false,
                           "mode":"demo",
                           "embedding_mode":"ollama",
                           "generation_mode":"demo",
@@ -263,10 +278,14 @@ class HealthSanitizationTest {
                 .containsExactlyInAnyOrder(
                         "status",
                         "api_key_configured",
+                        "llm_api_key_configured",
+                        "embedding_api_key_configured",
                         "mode",
                         "embedding_mode",
                         "generation_mode"
                 );
+        assertThat(aiPython.path("llm_api_key_configured").asBoolean()).isTrue();
+        assertThat(aiPython.path("embedding_api_key_configured").asBoolean()).isFalse();
         assertThat(aiPython.path("embedding_mode").asText()).isEqualTo("ollama");
         assertThat(aiPython.path("generation_mode").asText()).isEqualTo("demo");
         assertThat(body)
@@ -292,6 +311,8 @@ class HealthSanitizationTest {
                         {
                           "status":"ok",
                           "api_key_configured":false,
+                          "llm_api_key_configured":"true",
+                          "embedding_api_key_configured":1,
                           "mode":"demo",
                           "embedding_mode":123,
                           "generation_mode":"   ",
@@ -314,10 +335,14 @@ class HealthSanitizationTest {
                 .containsExactlyInAnyOrder(
                         "status",
                         "api_key_configured",
+                        "llm_api_key_configured",
+                        "embedding_api_key_configured",
                         "mode",
                         "embedding_mode",
                         "generation_mode"
                 );
+        assertThat(aiPython.path("llm_api_key_configured").asBoolean()).isFalse();
+        assertThat(aiPython.path("embedding_api_key_configured").asBoolean()).isFalse();
         assertThat(aiPython.has("embedding_mode")).isTrue();
         assertThat(aiPython.path("embedding_mode").isNull()).isTrue();
         assertThat(aiPython.has("generation_mode")).isTrue();

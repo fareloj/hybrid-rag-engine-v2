@@ -355,7 +355,7 @@ Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto`
 
 ### Health fields and UI labels
 
-`ai-python` `GET /health` (internal-only) keeps its existing fields and adds `embedding_mode` (`demo|cloud|ollama`) and `generation_mode` (`demo|cloud`); it still contains internal models/URLs. The gateway's sanitized `GET /api/health` exposes them under `ai_python` without URLs, models, or keys:
+`ai-python` `GET /health` (internal-only) keeps its existing fields and adds `embedding_mode` (`demo|cloud|ollama`), `generation_mode` (`demo|cloud`), `llm_api_key_configured`, and `embedding_api_key_configured` (each `true` when the corresponding key is non-empty); it still contains internal models/URLs. The gateway's sanitized `GET /api/health` exposes the mode and key booleans under `ai_python` without URLs, models, or keys:
 
 ```json
 {
@@ -364,6 +364,8 @@ Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto`
   "ai_python": {
     "status": "ok",
     "api_key_configured": false,
+    "llm_api_key_configured": false,
+    "embedding_api_key_configured": false,
     "mode": "demo",
     "embedding_mode": "ollama",
     "generation_mode": "demo"
@@ -378,8 +380,19 @@ Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto`
 ```
 
 - `mode` keeps the legacy `demo|external` value; use `embedding_mode` and `generation_mode` for the effective per-capability modes.
-- `api_key_configured` is `true` only when **both** the LLM key and the embedding key are non-empty (the embedding key falls back to the LLM key). In local-embedding + demo generation it is normally `false` and that is expected (no cloud key is needed). In local-embedding + cloud generation, the LLM key satisfies both and it is `true`. In cloud mode with only one of two distinct keys set, it can be `false` while one capability works; it is informational only, not the mode authority.
-- The web UI shows `DEMO (extractive)` for demo/demo, `Local embeddings · DEMO` for Ollama embeddings with demo answers, `Local embeddings · External AI` (or `(no API key)`) for Ollama embeddings with cloud answers, and `External AI` / `External AI (no API key)` for cloud/cloud. Older gateways without the new fields fall back to legacy `mode` labels.
+- `llm_api_key_configured` and `embedding_api_key_configured` report each capability independently. `api_key_configured` stays additive legacy data: `true` only when **both** the LLM key and the embedding key are non-empty (the embedding key falls back to the LLM key). In local-embedding + demo generation all key flags are normally `false` and that is expected (no cloud key is needed).
+- The web UI labels each effective mode pair and uses only the relevant key booleans for health styling:
+
+  | Embedding / generation | UI label | Pill |
+  | --- | --- | --- |
+  | `demo` / `demo` | `DEMO (extractive)` | warn |
+  | `ollama` / `demo` | `Local embeddings · DEMO` | ok |
+  | `ollama` / `cloud` | `Local embeddings · Cloud generation` | ok when `llm_api_key_configured`, otherwise warn |
+  | `cloud` / `demo` | `Cloud embeddings · Demo generation` | ok when `embedding_api_key_configured`, otherwise warn |
+  | `cloud` / `cloud` | `Cloud embeddings · Cloud generation` | ok when both key flags are true, otherwise warn |
+  | `demo` / `cloud` | `Demo embeddings · Cloud generation` | ok when `llm_api_key_configured`, otherwise warn |
+
+  Unreachable or unknown modes keep the safe `offline` / legacy `mode` fallbacks (older gateways without the new key booleans fall back to `api_key_configured`).
 
 ### Switching providers, reset, and dimension 409
 
@@ -577,7 +590,7 @@ curl -X POST http://localhost:8080/api/query \
 
 When `RAG_API_KEY` is configured, add `-H "Authorization: Bearer $RAG_API_KEY"` or enter the key in the UI's **API key** field. The UI stores the key only in the tab's `sessionStorage` and sends it in `Authorization: Bearer`; it never appears in URLs or logs.
 
-`/api/health` returns sanitized fields only: `status`, `gateway {status, documents_in_db}`, `ai_python {status, api_key_configured, mode, embedding_mode, generation_mode}`, and `engine_rust {status, document_count, chunk_count, embedding_dim}` (no URLs, models, or raw errors). It returns `200` only when both upstreams are `ok`, otherwise `503` with `status: "degraded"`. See [Health fields and UI labels](#health-fields-and-ui-labels) for mode values and UI labels.
+`/api/health` returns sanitized fields only: `status`, `gateway {status, documents_in_db}`, `ai_python {status, api_key_configured, llm_api_key_configured, embedding_api_key_configured, mode, embedding_mode, generation_mode}`, and `engine_rust {status, document_count, chunk_count, embedding_dim}` (no URLs, models, or raw errors). It returns `200` only when both upstreams are `ok`, otherwise `503` with `status: "degraded"`. See [Health fields and UI labels](#health-fields-and-ui-labels) for mode values and UI labels.
 
 Legacy `/api` error responses preserve the legacy `detail` and `service` fields additively while still using Problem Details JSON.
 

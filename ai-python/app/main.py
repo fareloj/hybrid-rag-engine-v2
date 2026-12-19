@@ -69,6 +69,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "api_key_configured": cfg.api_key_configured,
+            "llm_api_key_configured": cfg.llm_api_key_configured,
+            "embedding_api_key_configured": cfg.embedding_api_key_configured,
             "mode": cfg.effective_mode,
             "embedding_model": cfg.embedding_model,
             "text_model": cfg.text_model,

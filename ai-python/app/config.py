@@ -45,8 +45,16 @@ class Settings:
             )
 
     @property
+    def llm_api_key_configured(self) -> bool:
+        return bool(self.llm_api_key.strip())
+
+    @property
+    def embedding_api_key_configured(self) -> bool:
+        return bool(self.embedding_api_key.strip())
+
+    @property
     def api_key_configured(self) -> bool:
-        return bool(self.llm_api_key.strip() and self.embedding_api_key.strip())
+        return self.llm_api_key_configured and self.embedding_api_key_configured
 
     @property
     def effective_mode(self) -> str:

@@ -25,11 +25,55 @@ def test_health_exposes_models_and_endpoints_never_keys():
     body = resp.json()
     assert body["status"] == "ok"
     assert body["api_key_configured"] is True
+    assert body["llm_api_key_configured"] is True
+    assert body["embedding_api_key_configured"] is True
     assert body["embedding_model"] == "gemini-embedding-2"
     assert body["text_model"] == "deepseek-v4.1-flash"
     assert body["embedding_url"] == "https://api.example.test/v1/embeddings"
     assert body["chat_url"] == "https://api.example.test/v1/chat/completions"
     assert "sk-super-secret-xyz" not in resp.text
+
+
+def test_health_reports_separate_key_flags():
+    llm_only = TestClient(
+        create_app(
+            Settings(
+                llm_api_key="sk-llm-only-secret",
+                embedding_api_key="",
+                chat_url="https://api.example.test/v1/chat/completions",
+                embedding_url="https://api.example.test/v1/embeddings",
+                text_model="deepseek-v4.1-flash",
+                embedding_model="gemini-embedding-2",
+            )
+        )
+    )
+    resp = llm_only.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["api_key_configured"] is False
+    assert body["llm_api_key_configured"] is True
+    assert body["embedding_api_key_configured"] is False
+    assert "sk-llm-only-secret" not in resp.text
+
+    embedding_only = TestClient(
+        create_app(
+            Settings(
+                llm_api_key="",
+                embedding_api_key="sk-embedding-only-secret",
+                chat_url="https://api.example.test/v1/chat/completions",
+                embedding_url="https://api.example.test/v1/embeddings",
+                text_model="deepseek-v4.1-flash",
+                embedding_model="gemini-embedding-2",
+            )
+        )
+    )
+    resp = embedding_only.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["api_key_configured"] is False
+    assert body["llm_api_key_configured"] is False
+    assert body["embedding_api_key_configured"] is True
+    assert "sk-embedding-only-secret" not in resp.text
 
 
 def test_parse_endpoint_accepts_markdown_and_rejects_unsupported():

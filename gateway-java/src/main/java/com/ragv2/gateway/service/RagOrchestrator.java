@@ -83,6 +83,8 @@ public class RagOrchestrator {
         Object status = raw != null ? raw.get("status") : null;
         out.put("status", status instanceof String s && !s.isBlank() ? s : "unreachable");
         out.put("api_key_configured", raw != null && Boolean.TRUE.equals(raw.get("api_key_configured")));
+        out.put("llm_api_key_configured", raw != null && Boolean.TRUE.equals(raw.get("llm_api_key_configured")));
+        out.put("embedding_api_key_configured", raw != null && Boolean.TRUE.equals(raw.get("embedding_api_key_configured")));
         Object mode = raw != null ? raw.get("mode") : null;
         out.put("mode", mode instanceof String m && !m.isBlank() ? m : null);
         Object embeddingMode = raw != null ? raw.get("embedding_mode") : null;
