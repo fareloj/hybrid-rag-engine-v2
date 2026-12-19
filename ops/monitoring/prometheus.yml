@@ -1,0 +1,33 @@
+# Prometheus scrape config for Hybrid RAG Engine v2.
+# Run Prometheus on the same Docker network as the Compose stack so the
+# service names below resolve (for example with an extra Compose service
+# that mounts this file). No new host-published ports are required.
+#
+# Gateway metrics token: when RAG_METRICS_TOKEN is set on gateway-java,
+# /metrics requires a bearer token. Supply it through a credentials file
+# (never inline in this file), for example by uncommenting:
+#   authorization:
+#     credentials_file: /etc/prometheus/ragv2-metrics-token
+# The credentials file holds the RAG_METRICS_TOKEN value only and must be
+# readable solely by Prometheus. With local exposure and no token set, the
+# gateway job below needs no authorization block.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: gateway-java
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway-java:8080"]
+
+  - job_name: ai-python
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ai-python:8001"]
+
+  - job_name: engine-rust
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["engine-rust:8002"]
