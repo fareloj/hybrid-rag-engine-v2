@@ -116,8 +116,8 @@ Demo mode on the released `0.1.0` images, measured on one local Windows 11 + Doc
 - **[docs/USAGE.md](docs/USAGE.md)** — full guide: deployment, demo vs external AI, `/v1` and legacy `/api` references, auth/security, limits, backup/restore, tests, and troubleshooting.
 - **[docs/OPERATIONS.md](docs/OPERATIONS.md)** — operations guide: Prometheus `/metrics` scraping and alerts (`ops/monitoring/`), structured logs/`X-Request-Id`, validated backup/restore scripts, soak tests, and the CI matrix.
 - **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — reproducible `/v1` benchmark harness and v0.1.0 demo-mode results.
-- **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`), benchmark harness (`python -m unittest discover -s scripts -p "test_benchmark.py" -v`).
-- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all three test suites, validates Compose without `.env`, runs a demo-mode Docker smoke test, and runs an Ollama end-to-end smoke job. Tags `v*` trigger the GHCR release workflow.
+- **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`), benchmark harness (`python -m unittest discover -s scripts -p "test_benchmark.py" -v`), soak harness (`python -m unittest discover -s scripts -p "test_soak.py" -v`), and monitoring (`python scripts/test_monitoring.py`).
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all three test suites, validates Compose without `.env`, runs a demo-mode Docker smoke test, and runs an Ollama end-to-end smoke job. [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs the gateway soak harness against the dev demo stack and uploads its JSON report. Tags `v*` trigger the GHCR release workflow.
 
 | Path | Role |
 | --- | --- |

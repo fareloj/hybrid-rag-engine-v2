@@ -161,23 +161,81 @@ as a fallback reference.
 
 ## 4. Soak tests
 
-The soak harness (`scripts/soak_test.py`, stdlib only, added with the
-remaining Front 4 tasks) exercises the published gateway:
-periodic health/query cycles plus ingest/read/delete cycles, reporting
-request counts, error rate, and p50/p95/p99 latencies, and failing on the
-configured error-rate/p95 thresholds. Raise the gateway rate limits
-(`RAG_RATE_LIMIT_*`) for load runs and never print the API key. A nightly
-workflow will run it against the demo stack and upload the JSON report;
-see `scripts/test_soak.py` for the harness tests once added.
+`scripts/soak_test.py` (Python standard library only) exercises the published
+gateway without calling an LLM. Each worker loops until the deadline:
+
+1. `GET /v1/health` (expects `200` and `status: "ok"`),
+2. `POST /v1/query` with `{"question":"soak-no-match-zzz","mode":"bm25","top_k":5}`
+   (expects `200`; BM25 no-match never invokes generation),
+3. every `--ingest-every` cycles, a unique JSON document
+   `soak-<runid>-<worker>-<n>` is ingested (`POST /v1/ingest`, expects
+   `200`/`201`), read (`GET /v1/documents/{doc_id}`, expects `200`), and
+   deleted (`DELETE /v1/documents/{doc_id}`, expects `204`). Failed deletes
+   are counted as errors and queued for one best-effort cleanup attempt after
+   the workers stop.
+
+Options and defaults: `--base-url` (`http://localhost:8080`), `--api-key` or
+`RAG_API_KEY` (sent only as `Authorization: Bearer`; never printed, logged, or
+written to the report), `--duration` seconds > 0 (`30`), `--concurrency` > 0
+(`4`), `--interval` seconds >= 0 (`0.2`, sleep is interruptible),
+`--ingest-every` >= 1 (`5`), `--max-error-rate` in `0..1` (`0.01`),
+`--max-p95-ms` > 0 (`2000`), `--json-report PATH` (atomic write), and
+`--no-ingest` (health/query only). Invalid values exit `2` with a clear
+message. Any unexpected status, network/timeout error, or unhealthy health
+body counts as an error; the fixed HTTP timeout is 10 seconds. On `SIGINT` the
+workers stop, a partial summary is printed, and the process exits `130`
+without writing a JSON report and without a traceback.
+
+The script exits `0` only when at least one request completed, the error rate
+is at most `--max-error-rate`, and overall p95 latency is at most
+`--max-p95-ms`; otherwise it prints the summary and exits `1` (the JSON
+report is still written when requested). The report schema is `config` (never
+the API key), `generated_at` (UTC ISO-8601), `summary` (`total_requests`,
+`cycles`, `errors`, `error_rate`, `rps`, `p50_ms`, `p95_ms`, `p99_ms`,
+`status_counts` keyed by HTTP status string or `network_error`), and
+`by_endpoint` (`GET /v1/health`, `POST /v1/query`, `POST /v1/ingest`,
+`GET /v1/documents/{id}`, `DELETE /v1/documents/{id}`) with `requests`,
+`errors`, `p50_ms`, `p95_ms`, and `p99_ms`.
+
+The default gateway limits (60 queries/min, 10 ingests/min) will trigger
+`429` errors under soak load. Start the stack with raised limits (in-memory
+buckets reset on restart) and scope the overrides to that run, for example:
+
+```bash
+RAG_RATE_LIMIT_QUERY_PER_MINUTE=10000 \
+RAG_RATE_LIMIT_INGEST_PER_MINUTE=10000 \
+RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE=10000 \
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
+
+RAG_API_KEY="$RAG_API_KEY" python scripts/soak_test.py \
+  --base-url http://localhost:8080 --duration 30 --concurrency 4 \
+  --json-report soak-report.json
+```
+
+Omit `RAG_API_KEY`/`--api-key` for loopback demo mode without auth. Keep the
+soak limits and credentials out of committed files; see
+[`docs/BENCHMARKS.md`](BENCHMARKS.md) for the benchmark harness and its
+higher-load overrides, and [`scripts/load_test.py`](../scripts/load_test.py)
+for the async per-service load generator.
+
+Harness tests: `python -m unittest discover -s scripts -p "test_soak.py" -v`
+(standard library `unittest` against a fake `ThreadingHTTPServer` gateway).
+CI runs the explicit benchmark, soak, and monitoring harness test commands;
+the daily [`nightly.yml`](../.github/workflows/nightly.yml) workflow (03:00
+UTC schedule plus `workflow_dispatch`, `contents: read`) starts the dev demo
+stack with loopback `127.0.0.1:8080` and the raised `RAG_RATE_LIMIT_*`
+overrides above, runs the soak harness for 15 seconds at concurrency 4 with a
+JSON report, uploads `soak-report.json` as an artifact whenever it exists
+(even on failure), prints stack logs on failure, and always removes the
+disposable CI stack with `down -v --remove-orphans`.
 
 ## 5. CI matrix and Docker smoke
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the Python, Java, and
-Rust unit suites, benchmark-harness tests, setup-script tests, Compose
-config validation (with no `.env`), and — on Ubuntu — Docker smoke jobs.
-The monitoring/backup-restore stub suites are run locally for now; wiring
-them (and the full Linux/Windows matrix) into CI lands with the remaining
-Front 4 tasks (Task 12). The smoke job additionally exercises real
+Rust unit suites, benchmark/soak/monitoring harness tests, setup-script
+tests, Compose config validation (with no `.env`), and — on Ubuntu — Docker
+smoke jobs. Backup/restore stub suites and the full Linux/Windows test matrix
+are wired in with the Task 12 matrix change. The smoke job additionally exercises real
 backup/restore on the dev stack: ingest `backup-doc` (containing a unique
 token; asserted readable before backup), run
 `bash scripts/backup.sh --output "$RUNNER_TEMP/rag-backups" --yes`, ingest

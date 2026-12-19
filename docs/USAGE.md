@@ -892,7 +892,7 @@ Default limits (configurable in `.env` / Compose):
 | Embedding inputs | 1..256 non-empty items (string or array); encoding_format `float` only | `POST /v1/embeddings` |
 | Chat messages/content | 1..32 messages; 32000 chars per message; last user message ≤ query max | `POST /v1/chat/completions`, `RAG_MAX_QUERY_CHARS` |
 
-Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket).
+Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket). Load, benchmark, and soak runs against a running gateway need raised limits for the test stack only (`RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`); see [BENCHMARKS.md](BENCHMARKS.md) and [OPERATIONS.md §4](OPERATIONS.md#4-soak-tests).
 
 Validation highlights:
 
@@ -1092,9 +1092,27 @@ python scripts/benchmark.py --base-url http://localhost:8080 \
 
 The default gateway limits (60 queries/min, 10 ingests/min) will return `429` under benchmark load; use the benchmark-only overrides documented in [BENCHMARKS.md](BENCHMARKS.md).
 
+Soak-test the running stack (public `/v1` path, standard library only; see [OPERATIONS.md §4](OPERATIONS.md#4-soak-tests) for options, report schema, and the nightly workflow):
+
+```bash
+# Harness tests
+python -m unittest discover -s scripts -p "test_soak.py" -v
+
+# Raise the gateway rate limits for the test stack, then run the soak harness
+RAG_RATE_LIMIT_QUERY_PER_MINUTE=10000 \
+RAG_RATE_LIMIT_INGEST_PER_MINUTE=10000 \
+RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE=10000 \
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
+python scripts/soak_test.py --base-url http://localhost:8080 \
+  --duration 30 --concurrency 4 --json-report soak-report.json
+```
+
+The soak harness cycles `/v1/health` and BM25 no-match `/v1/query` requests, periodically ingests/reads/deletes unique `soak-*` documents (disabled by `--no-ingest`), and exits nonzero when the error-rate or p95-latency thresholds are exceeded. It never prints or writes the API key: pass `--api-key` or set `RAG_API_KEY` (sent only as `Authorization: Bearer`), never in the URL.
+
 CI and release:
 
-- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env`, tests the Maven retry wrapper, Bash/PowerShell setup scripts (including a Windows PowerShell job), and UI status labels, executes a demo-mode Docker smoke test with the local-build overlay that asserts non-root/read-only containers, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, validates hardened `ollama-pull`, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo` and read-only Ollama, and runs the end-to-end smoke test.
+- `.github/workflows/ci.yml` runs all three test suites, benchmark/soak/monitoring harness tests, validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env`, tests the Maven retry wrapper, Bash/PowerShell setup scripts (including a Windows PowerShell job), and UI status labels, executes a demo-mode Docker smoke test with the local-build overlay that asserts non-root/read-only containers, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, validates hardened `ollama-pull`, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo` and read-only Ollama, and runs the end-to-end smoke test.
+- `.github/workflows/nightly.yml` runs daily (03:00 UTC) and on `workflow_dispatch`: it starts the dev demo stack with raised `RAG_RATE_LIMIT_*` overrides, runs `scripts/soak_test.py` for 15 seconds at concurrency 4, uploads `soak-report.json` whenever it exists, prints stack logs on failure, and removes the disposable stack with `down -v --remove-orphans`.
 - `.github/workflows/security.yml` and `.github/workflows/codeql.yml` run scheduled Trivy, CodeQL, and SBOM checks; see [Supply chain checks, attestations, and dependency updates](#supply-chain-checks-attestations-and-dependency-updates). `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags plus SBOM/provenance attestations.
 
 Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.yaml` when building locally; `docker compose config` works without a `.env` file.
