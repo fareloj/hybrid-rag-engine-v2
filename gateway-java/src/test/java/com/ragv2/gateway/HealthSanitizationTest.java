@@ -77,10 +77,14 @@ class HealthSanitizationTest {
                           "status":"ok",
                           "api_key_configured":true,
                           "mode":"demo",
+                          "embedding_mode":"ollama",
+                          "generation_mode":"demo",
                           "text_model":"secret-text-model",
                           "embedding_model":"secret-embedding-model",
                           "embedding_url":"http://10.1.2.3:9999/secret",
                           "chat_url":"http://10.1.2.3:8888/secret",
+                          "ollama_base_url":"http://10.1.2.3:11434/secret",
+                          "api_key":"secret-api-key",
                           "error":"raw upstream stack trace"
                         }
                         """));
@@ -108,10 +112,18 @@ class HealthSanitizationTest {
         assertThat(node.path("gateway").path("documents_in_db").asInt()).isEqualTo(5);
 
         assertThat(node.path("ai_python").fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("status", "api_key_configured", "mode");
+                .containsExactlyInAnyOrder(
+                        "status",
+                        "api_key_configured",
+                        "mode",
+                        "embedding_mode",
+                        "generation_mode"
+                );
         assertThat(node.path("ai_python").path("status").asText()).isEqualTo("ok");
         assertThat(node.path("ai_python").path("api_key_configured").asBoolean()).isTrue();
         assertThat(node.path("ai_python").path("mode").asText()).isEqualTo("demo");
+        assertThat(node.path("ai_python").path("embedding_mode").asText()).isEqualTo("ollama");
+        assertThat(node.path("ai_python").path("generation_mode").asText()).isEqualTo("demo");
 
         assertThat(node.path("engine_rust").fieldNames()).toIterable()
                 .containsExactlyInAnyOrder("status", "document_count", "chunk_count", "embedding_dim");
@@ -123,7 +135,10 @@ class HealthSanitizationTest {
         assertThat(json)
                 .doesNotContain("secret-text-model")
                 .doesNotContain("secret-embedding-model")
+                .doesNotContain("secret-api-key")
                 .doesNotContain("10.1.2.3")
+                .doesNotContain("11434")
+                .doesNotContain("ollama_base_url")
                 .doesNotContain("raw upstream stack trace")
                 .doesNotContain("raw rust error")
                 .doesNotContain("index.json");
@@ -151,9 +166,21 @@ class HealthSanitizationTest {
 
         assertThat(health.get("status")).isEqualTo("degraded");
         assertThat(node.path("ai_python").fieldNames()).toIterable()
-                .containsExactlyInAnyOrder("status", "api_key_configured", "mode");
+                .containsExactlyInAnyOrder(
+                        "status",
+                        "api_key_configured",
+                        "mode",
+                        "embedding_mode",
+                        "generation_mode"
+                );
         assertThat(node.path("ai_python").path("status").asText()).isEqualTo("unreachable");
         assertThat(node.path("ai_python").path("api_key_configured").asBoolean()).isFalse();
+        assertThat(node.path("ai_python").has("mode")).isTrue();
+        assertThat(node.path("ai_python").path("mode").isNull()).isTrue();
+        assertThat(node.path("ai_python").has("embedding_mode")).isTrue();
+        assertThat(node.path("ai_python").path("embedding_mode").isNull()).isTrue();
+        assertThat(node.path("ai_python").has("generation_mode")).isTrue();
+        assertThat(node.path("ai_python").path("generation_mode").isNull()).isTrue();
         assertThat(node.path("engine_rust").path("status").asText()).isEqualTo("ok");
         assertThat(json)
                 .doesNotContain("error")
@@ -192,6 +219,113 @@ class HealthSanitizationTest {
         assertThat(node.path("ai_python").has("embedding_url")).isFalse();
         assertThat(node.path("engine_rust").has("error")).isFalse();
         assertThat(body).doesNotContain("internal-ai").doesNotContain("internal");
+    }
+
+    @Test
+    void apiHealthEndpointExposesEmbeddingAndGenerationModesSafely() throws Exception {
+        aiServer = new MockWebServer();
+        rustServer = new MockWebServer();
+        aiServer.start();
+        rustServer.start();
+        aiServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {
+                          "status":"ok",
+                          "api_key_configured":true,
+                          "mode":"demo",
+                          "embedding_mode":"ollama",
+                          "generation_mode":"demo",
+                          "embedding_model":"secret-embedding-model",
+                          "text_model":"secret-text-model",
+                          "embedding_url":"http://internal-ai:8001",
+                          "ollama_base_url":"http://internal-ollama:11434",
+                          "api_key":"secret-api-key",
+                          "error":"raw upstream stack trace"
+                        }
+                        """));
+        rustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"status":"ok","document_count":2,"chunk_count":4,"embedding_dim":384,"error":"raw rust error"}
+                        """));
+        RagOrchestrator orchestrator = orchestratorFor(aiServer.url("/").toString(), rustServer.url("/").toString());
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new ApiController(orchestrator)).build();
+
+        MvcResult result = mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        JsonNode node = MAPPER.readTree(body);
+        JsonNode aiPython = node.path("ai_python");
+        assertThat(aiPython.fieldNames()).toIterable()
+                .containsExactlyInAnyOrder(
+                        "status",
+                        "api_key_configured",
+                        "mode",
+                        "embedding_mode",
+                        "generation_mode"
+                );
+        assertThat(aiPython.path("embedding_mode").asText()).isEqualTo("ollama");
+        assertThat(aiPython.path("generation_mode").asText()).isEqualTo("demo");
+        assertThat(body)
+                .doesNotContain("internal-ai")
+                .doesNotContain("internal-ollama")
+                .doesNotContain("11434")
+                .doesNotContain("secret-embedding-model")
+                .doesNotContain("secret-text-model")
+                .doesNotContain("secret-api-key")
+                .doesNotContain("raw upstream stack trace")
+                .doesNotContain("raw rust error");
+    }
+
+    @Test
+    void nonStringOrBlankModesBecomeNullAndUnknownFieldsAreDropped() throws Exception {
+        aiServer = new MockWebServer();
+        rustServer = new MockWebServer();
+        aiServer.start();
+        rustServer.start();
+        aiServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {
+                          "status":"ok",
+                          "api_key_configured":false,
+                          "mode":"demo",
+                          "embedding_mode":123,
+                          "generation_mode":"   ",
+                          "embedding_url":"http://hidden-upstream:8001",
+                          "unknown_field":"surprise-value"
+                        }
+                        """));
+        rustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"status":"ok","document_count":0,"chunk_count":0,"embedding_dim":null}
+                        """));
+        RagOrchestrator orchestrator = orchestratorFor(aiServer.url("/").toString(), rustServer.url("/").toString());
+        Map<String, Object> health = orchestrator.health();
+        String json = MAPPER.writeValueAsString(health);
+        JsonNode node = MAPPER.readTree(json);
+
+        JsonNode aiPython = node.path("ai_python");
+        assertThat(aiPython.fieldNames()).toIterable()
+                .containsExactlyInAnyOrder(
+                        "status",
+                        "api_key_configured",
+                        "mode",
+                        "embedding_mode",
+                        "generation_mode"
+                );
+        assertThat(aiPython.has("embedding_mode")).isTrue();
+        assertThat(aiPython.path("embedding_mode").isNull()).isTrue();
+        assertThat(aiPython.has("generation_mode")).isTrue();
+        assertThat(aiPython.path("generation_mode").isNull()).isTrue();
+        assertThat(json)
+                .doesNotContain("hidden-upstream")
+                .doesNotContain("unknown_field")
+                .doesNotContain("surprise-value");
     }
 
     @Test

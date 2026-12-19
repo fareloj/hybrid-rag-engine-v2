@@ -90,6 +90,8 @@ async function fetchHealth() {
     const pyOk = py.status === "ok";
     const pyKey = Boolean(py.api_key_configured);
     const pyMode = py.mode || "";
+    const pyEmbeddingMode = py.embedding_mode || "";
+    const pyGenerationMode = py.generation_mode || "";
     const rsOk = rs.status === "ok";
     const chunks = rs.chunk_count ?? 0;
 
@@ -98,6 +100,20 @@ async function fetchHealth() {
     if (!pyOk) {
       pyLabel = "offline";
       pyClass = "pill-err";
+    } else if (pyEmbeddingMode === "demo" && pyGenerationMode === "demo") {
+      pyLabel = "DEMO (extractive)";
+      pyClass = "pill-warn";
+    } else if (pyEmbeddingMode === "ollama" && pyGenerationMode === "demo") {
+      pyLabel = "Local embeddings · DEMO";
+      pyClass = "pill-ok";
+    } else if (pyEmbeddingMode === "ollama" && pyGenerationMode === "cloud") {
+      pyLabel = pyKey
+        ? "Local embeddings · External AI"
+        : "Local embeddings · External AI (no API key)";
+      pyClass = pyKey ? "pill-ok" : "pill-warn";
+    } else if (pyEmbeddingMode === "cloud" && pyGenerationMode === "cloud") {
+      pyLabel = pyKey ? "External AI" : "External AI (no API key)";
+      pyClass = pyKey ? "pill-ok" : "pill-warn";
     } else if (pyMode === "demo") {
       pyLabel = "DEMO (extractive)";
       pyClass = "pill-warn";

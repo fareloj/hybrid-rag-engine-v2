@@ -85,6 +85,10 @@ public class RagOrchestrator {
         out.put("api_key_configured", raw != null && Boolean.TRUE.equals(raw.get("api_key_configured")));
         Object mode = raw != null ? raw.get("mode") : null;
         out.put("mode", mode instanceof String m && !m.isBlank() ? m : null);
+        Object embeddingMode = raw != null ? raw.get("embedding_mode") : null;
+        out.put("embedding_mode", embeddingMode instanceof String m && !m.isBlank() ? m : null);
+        Object generationMode = raw != null ? raw.get("generation_mode") : null;
+        out.put("generation_mode", generationMode instanceof String m && !m.isBlank() ? m : null);
         return out;
     }
 
