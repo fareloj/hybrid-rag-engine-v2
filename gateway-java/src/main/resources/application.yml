@@ -66,6 +66,11 @@ rag:
     enabled: ${RAG_METRICS_ENABLED:true}
     token: ${RAG_METRICS_TOKEN:}
 
+logging:
+  structured:
+    format:
+      console: logstash
+
 management:
   endpoints:
     web:

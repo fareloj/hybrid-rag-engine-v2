@@ -441,7 +441,7 @@ Public endpoints: `GET /healthz`, `GET /v1/health`, `GET /v1/openapi.yaml`, `GET
 ### Request and response conventions
 
 - `POST /v1/ingest`, `POST /v1/ingest/jobs`, `POST /v1/query`, the OpenAI-compatible endpoints (`POST /v1/embeddings`, `POST /v1/chat/completions`, `GET /v1/models`), and document endpoints accept optional auth via `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`.
-- `X-Request-Id` is accepted when it matches `[A-Za-z0-9._-]{1,64}`; otherwise the gateway generates a UUID. It is echoed in responses and included in Problem Details and logs; AiPythonClient/EngineRustClient propagate it to upstream calls when present.
+- `X-Request-Id` is accepted when it matches `[A-Za-z0-9._-]{1,64}`; otherwise the gateway generates a UUID. It is echoed in responses and included in Problem Details and logs; AiPythonClient/EngineRustClient propagate it to upstream calls when present. Gateway logs are single-line JSON (`@timestamp`, `level`, `logger_name`, `message`, and top-level `request_id` from MDC) with a `request completed` entry per request carrying `method`, `path` without query string, `status`, and `duration_ms`. Request-scoped upstream calls inherit `request_id`; background health fan-out (`RagOrchestrator.health()` virtual threads) does not propagate `request_id` (known gap), so those upstream health checks carry no `X-Request-Id`.
 - API responses include `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`. CORS is configurable and disabled by default (empty `RAG_CORS_ALLOWED_ORIGINS` sends no CORS headers); see [CORS and streaming](#cors-and-streaming).
 - Errors on non-OpenAI paths use RFC 9457 `application/problem+json`:
 
