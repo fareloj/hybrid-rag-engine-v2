@@ -16,6 +16,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SOAK_SCRIPT = SCRIPTS_DIR / "soak_test.py"
@@ -35,6 +36,9 @@ class FakeGatewayState:
         self.delay_seconds: float = 0.0
         self.fail_first_delete: bool = False
         self.drop_connections: bool = False
+        self.health_mode: Optional[str] = None
+        self.ingest_status: Optional[int] = None
+        self.fail_get_doc: bool = False
 
 
 class FakeGatewayHandler(BaseHTTPRequestHandler):
@@ -79,6 +83,16 @@ class FakeGatewayHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    def _send_raw(self, status: int, body: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
     def _send_empty(self, status: int) -> None:
         self.send_response(status)
         self.send_header("Content-Length", "0")
@@ -92,7 +106,14 @@ class FakeGatewayHandler(BaseHTTPRequestHandler):
         self._record("GET")
         if self.path == "/v1/health":
             with self.state.lock:
+                mode = self.state.health_mode
                 docs = len(self.state.active_docs)
+            if mode == "non_json":
+                self._send_raw(200, b"not-json-health-body", "text/plain")
+                return
+            if mode == "degraded":
+                self._send_json(200, {"status": "degraded", "documents": docs})
+                return
             self._send_json(200, {"status": "ok", "documents": docs, "chunks": docs})
             return
         prefix = "/v1/documents/"
@@ -100,7 +121,10 @@ class FakeGatewayHandler(BaseHTTPRequestHandler):
             doc_id = self.path[len(prefix):]
             with self.state.lock:
                 exists = doc_id in self.state.active_docs
-            if exists:
+                fail_get = self.state.fail_get_doc
+            if fail_get:
+                self._send_json(500, {"title": "error", "status": 500})
+            elif exists:
                 self._send_json(
                     200,
                     {"doc_id": doc_id, "filename": f"{doc_id}.md", "metadata": {}},
@@ -134,6 +158,11 @@ class FakeGatewayHandler(BaseHTTPRequestHandler):
             )
             return
         if self.path == "/v1/ingest":
+            with self.state.lock:
+                ingest_status = self.state.ingest_status
+            if ingest_status is not None:
+                self._send_json(ingest_status, {"title": "error", "status": ingest_status})
+                return
             try:
                 payload = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
@@ -583,6 +612,240 @@ class SoakTestCase(unittest.TestCase):
                 self.assertIn(needle, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_base_url_rejects_malformed_credentials_path_query_fragment(self) -> None:
+        cases = [
+            "http://[::1",
+            "http://user:s3cr3t-pass@127.0.0.1:8080",
+            "http://user@127.0.0.1:8080",
+            "http://127.0.0.1:8080/some/path",
+            "http://127.0.0.1:8080/?token=s3cr3t-query",
+            "http://127.0.0.1:8080/?",
+            "http://127.0.0.1:8080/#s3cr3t-fragment",
+            "http://127.0.0.1:8080/#",
+            "ftp://127.0.0.1:8080",
+            "http:///nohost",
+            "http://:8080",
+        ]
+        for url in cases:
+            with self.subTest(url=url):
+                result = self.run_cli(
+                    "--duration",
+                    "0.1",
+                    "--no-ingest",
+                    "--base-url",
+                    url,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("--base-url", result.stderr)
+                self.assertNotIn("Traceback", result.stderr + result.stdout)
+                self.assertNotIn("s3cr3t", result.stderr + result.stdout)
+
+    def test_health_200_invalid_or_degraded_body_counts_as_error(self) -> None:
+        for mode in ("non_json", "degraded"):
+            with self.subTest(mode=mode):
+                self.state.health_mode = mode
+                report_path = Path(self.tmpdir.name) / f"health-{mode}.json"
+                result = self.run_cli(
+                    "--base-url",
+                    self.base_url,
+                    "--duration",
+                    "0.2",
+                    "--concurrency",
+                    "1",
+                    "--interval",
+                    "0",
+                    "--no-ingest",
+                    "--json-report",
+                    str(report_path),
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                report, _ = self.read_report(report_path)
+                health = report["by_endpoint"]["GET /v1/health"]
+                self.assertGreater(health["errors"], 0)
+                self.assertEqual(health["errors"], health["requests"])
+                self.assertEqual(
+                    report["by_endpoint"]["POST /v1/query"]["errors"], 0
+                )
+                self.assertGreater(report["summary"]["status_counts"].get("200", 0), 0)
+
+    def test_ingest_failure_skips_document_read_and_delete(self) -> None:
+        self.state.ingest_status = 500
+        report_path = Path(self.tmpdir.name) / "ingest-failure.json"
+        result = self.run_cli(
+            "--base-url",
+            self.base_url,
+            "--duration",
+            "0.25",
+            "--concurrency",
+            "1",
+            "--interval",
+            "0",
+            "--ingest-every",
+            "1",
+            "--max-error-rate",
+            "1",
+            "--json-report",
+            str(report_path),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report, _ = self.read_report(report_path)
+        self.assertGreater(report["by_endpoint"]["POST /v1/ingest"]["errors"], 0)
+        self.assertNotIn("GET /v1/documents/{id}", report["by_endpoint"])
+        self.assertNotIn("DELETE /v1/documents/{id}", report["by_endpoint"])
+        self.assertEqual(self.state.delete_attempts, {})
+        self.assertEqual(self.state.active_docs, set())
+        for request in self.state.requests:
+            self.assertNotIn("/v1/documents/", request["path"])
+
+    def test_get_document_failure_still_deletes_document(self) -> None:
+        self.state.fail_get_doc = True
+        report_path = Path(self.tmpdir.name) / "get-failure.json"
+        result = self.run_cli(
+            "--base-url",
+            self.base_url,
+            "--duration",
+            "0.3",
+            "--concurrency",
+            "1",
+            "--interval",
+            "0",
+            "--ingest-every",
+            "1",
+            "--max-error-rate",
+            "1",
+            "--json-report",
+            str(report_path),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report, _ = self.read_report(report_path)
+        get_entry = report["by_endpoint"]["GET /v1/documents/{id}"]
+        delete_entry = report["by_endpoint"]["DELETE /v1/documents/{id}"]
+        self.assertGreater(get_entry["errors"], 0)
+        self.assertGreater(delete_entry["requests"], 0)
+        self.assertEqual(delete_entry["errors"], 0)
+        self.assertEqual(self.state.active_docs, set())
+        self.assertTrue(self.state.delete_attempts)
+        for attempts in self.state.delete_attempts.values():
+            self.assertEqual(attempts, 1)
+
+    def test_report_write_failure_exits_one_without_traceback(self) -> None:
+        existing_dir = Path(self.tmpdir.name) / "cannot-replace-with-file"
+        existing_dir.mkdir()
+        result = self.run_cli(
+            "--base-url",
+            self.base_url,
+            "--duration",
+            "0.2",
+            "--concurrency",
+            "1",
+            "--interval",
+            "0",
+            "--no-ingest",
+            "--json-report",
+            str(existing_dir),
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Failed to write JSON report", result.stderr)
+        self.assertNotIn("Traceback", result.stderr + result.stdout)
+        self.assertIn("Soak summary:", result.stdout)
+        self.assertEqual(
+            [p.name for p in Path(self.tmpdir.name).iterdir()],
+            [existing_dir.name],
+        )
+
+    def test_proxy_environment_variables_are_ignored(self) -> None:
+        result = self.run_cli(
+            "--base-url",
+            self.base_url,
+            "--duration",
+            "0.2",
+            "--concurrency",
+            "1",
+            "--interval",
+            "0",
+            "--no-ingest",
+            env_extra={
+                "http_proxy": "http://127.0.0.1:1",
+                "https_proxy": "http://127.0.0.1:1",
+                "no_proxy": "",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(self.state.requests)
+
+    def test_sigint_exits_130_cleans_up_failed_delete_and_writes_no_report(self) -> None:
+        self.state.fail_first_delete = True
+        report_path = Path(self.tmpdir.name) / "interrupted.json"
+        trigger_path = Path(self.tmpdir.name) / "interrupt.trigger"
+        wrapper = Path(self.tmpdir.name) / "run_interrupted_soak.py"
+        argv = [
+            "--base-url",
+            self.base_url,
+            "--duration",
+            "10",
+            "--concurrency",
+            "1",
+            "--interval",
+            "0.02",
+            "--ingest-every",
+            "1",
+            "--max-error-rate",
+            "1",
+            "--json-report",
+            str(report_path),
+        ]
+        wrapper.write_text(
+            "import os, signal, sys, threading, time\n"
+            f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+            "import soak_test\n"
+            f"trigger = {str(trigger_path)!r}\n"
+            "def wait_and_interrupt():\n"
+            "    while not os.path.exists(trigger):\n"
+            "        time.sleep(0.01)\n"
+            "    signal.raise_signal(signal.SIGINT)\n"
+            "threading.Thread(target=wait_and_interrupt, daemon=True).start()\n"
+            f"sys.exit(soak_test.main({argv!r}))\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env.pop("RAG_API_KEY", None)
+        process = subprocess.Popen(
+            [sys.executable, str(wrapper)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        try:
+            wait_deadline = time.monotonic() + 10.0
+            saw_failed_delete = False
+            while time.monotonic() < wait_deadline:
+                with self.state.lock:
+                    saw_failed_delete = any(
+                        attempts >= 1
+                        for attempts in self.state.delete_attempts.values()
+                    )
+                if saw_failed_delete or process.poll() is not None:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(saw_failed_delete, "soak child never attempted a failed DELETE")
+            trigger_path.write_text("interrupt", encoding="utf-8")
+            stdout, stderr = process.communicate(timeout=10)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+        combined = stdout + stderr
+        self.assertEqual(process.returncode, 130, combined)
+        self.assertFalse(report_path.exists())
+        self.assertNotIn("Traceback", combined)
+        self.assertIn("interrupted", combined.lower())
+        self.assertEqual(self.state.active_docs, set())
+        self.assertTrue(self.state.delete_attempts)
+        self.assertTrue(
+            any(attempts >= 2 for attempts in self.state.delete_attempts.values())
+        )
+
 
 class SoakUnitTests(unittest.TestCase):
     def test_cli_defaults(self) -> None:
@@ -611,6 +874,15 @@ class SoakUnitTests(unittest.TestCase):
             environ={},
         )
         self.assertEqual(args.base_url, "http://localhost:9000")
+        args = soak_test.parse_args(
+            ["--base-url", "HTTP://[::1]:8080/"],
+            environ={},
+        )
+        self.assertEqual(args.base_url, "http://[::1]:8080")
+
+    def test_main_returns_130_silently_on_keyboard_interrupt(self) -> None:
+        with mock.patch.object(soak_test, "run_soak", side_effect=KeyboardInterrupt):
+            self.assertEqual(soak_test.main(["--duration", "0.1"]), 130)
 
     def test_percentile_math_and_empty_latencies(self) -> None:
         self.assertEqual(soak_test.percentile([], 50), 0.0)
@@ -712,6 +984,12 @@ class SoakUnitTests(unittest.TestCase):
             soak_test.write_report_atomic(str(target), {"a": 2})
             self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"a": 2})
             self.assertEqual([p.name for p in target.parent.iterdir()], ["report.json"])
+
+    def test_http_request_handles_request_value_error_as_network_error(self) -> None:
+        outcome = soak_test.http_request("GET", "http://[::1")
+        self.assertIsNone(outcome.status)
+        self.assertEqual(outcome.body, b"")
+        self.assertGreaterEqual(outcome.latency_ms, 0.0)
 
 
 if __name__ == "__main__":

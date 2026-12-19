@@ -143,14 +143,32 @@ def parse_args(
 
 def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     raw_base_url = (args.base_url or "").strip()
-    args.base_url = raw_base_url.rstrip("/")
-    parsed_url = urllib.parse.urlsplit(args.base_url)
-    if (
-        not args.base_url
-        or parsed_url.scheme not in ("http", "https")
-        or not parsed_url.netloc
-    ):
+    if not raw_base_url:
         parser.error("--base-url must be an http:// or https:// URL")
+    if "?" in raw_base_url or "#" in raw_base_url:
+        parser.error("--base-url must not include a query string or fragment")
+    candidate = raw_base_url.rstrip("/")
+    try:
+        parsed_url = urllib.parse.urlsplit(candidate)
+        username = parsed_url.username
+        password = parsed_url.password
+        hostname = parsed_url.hostname
+        port = parsed_url.port
+    except ValueError:
+        parser.error("--base-url is not a valid http:// or https:// URL")
+    if parsed_url.scheme.lower() not in ("http", "https"):
+        parser.error("--base-url must be an http:// or https:// URL")
+    if username is not None or password is not None or "@" in parsed_url.netloc:
+        parser.error("--base-url must not include credentials")
+    if parsed_url.path:
+        parser.error("--base-url must not include a path")
+    if parsed_url.query or parsed_url.fragment:
+        parser.error("--base-url must not include a query string or fragment")
+    if not parsed_url.netloc or not hostname:
+        parser.error("--base-url must be an http:// or https:// URL with a host")
+    if port is not None and not (0 < port < 65536):
+        parser.error("--base-url has an invalid port")
+    args.base_url = f"{parsed_url.scheme.lower()}://{parsed_url.netloc}"
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("--duration must be a finite number greater than 0")
     if args.concurrency <= 0:
@@ -171,6 +189,9 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         parser.error("--json-report must be a non-empty file path")
 
 
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def http_request(
     method: str,
     url: str,
@@ -178,7 +199,7 @@ def http_request(
     api_key: Optional[str] = None,
     timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> HttpOutcome:
-    """Perform one HTTP request with a fixed timeout; never logs headers or keys."""
+    """Perform one direct HTTP request with a fixed timeout; never logs headers or keys."""
     headers: Dict[str, str] = {"Accept": "application/json"}
     data: Optional[bytes] = None
     if payload is not None:
@@ -186,10 +207,13 @@ def http_request(
         headers["Content-Type"] = "application/json"
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
     start = time.perf_counter()
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    except ValueError:
+        return HttpOutcome(None, b"", (time.perf_counter() - start) * 1000.0)
+    try:
+        with _OPENER.open(request, timeout=timeout) as response:
             body = response.read()
             status = int(response.getcode())
         return HttpOutcome(status, body, (time.perf_counter() - start) * 1000.0)
@@ -205,7 +229,13 @@ def http_request(
             except Exception:
                 pass
         return HttpOutcome(status, body, (time.perf_counter() - start) * 1000.0)
-    except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+    except (
+        ValueError,
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        http.client.HTTPException,
+    ):
         return HttpOutcome(None, b"", (time.perf_counter() - start) * 1000.0)
 
 
@@ -510,48 +540,122 @@ def run_soak(args: argparse.Namespace) -> int:
     previous_handler = None
     installed = False
     try:
-        previous_handler = signal.getsignal(signal.SIGINT)
-        signal.signal(signal.SIGINT, handler)
-        installed = True
-    except (ValueError, OSError):
-        installed = False
+        try:
+            previous_handler = signal.getsignal(signal.SIGINT)
+            signal.signal(signal.SIGINT, handler)
+            installed = True
+        except (ValueError, OSError):
+            installed = False
 
-    stats = StatsCollector()
-    failed_deletes: List[str] = []
-    failed_deletes_lock = threading.Lock()
-    run_id = uuid.uuid4().hex[:8]
-    start = time.monotonic()
-    deadline = start + args.duration
-    workers = [
-        threading.Thread(
-            target=_worker_loop,
-            args=(
-                index,
-                args,
-                run_id,
-                stats,
-                stop_event,
-                deadline,
-                failed_deletes,
-                failed_deletes_lock,
-            ),
-            name=f"soak-worker-{index}",
-            daemon=True,
+        stats = StatsCollector()
+        failed_deletes: List[str] = []
+        failed_deletes_lock = threading.Lock()
+        run_id = uuid.uuid4().hex[:8]
+        start = time.monotonic()
+        deadline = start + args.duration
+        workers = [
+            threading.Thread(
+                target=_worker_loop,
+                args=(
+                    index,
+                    args,
+                    run_id,
+                    stats,
+                    stop_event,
+                    deadline,
+                    failed_deletes,
+                    failed_deletes_lock,
+                ),
+                name=f"soak-worker-{index}",
+                daemon=True,
+            )
+            for index in range(args.concurrency)
+        ]
+        try:
+            for worker in workers:
+                worker.start()
+            while not stop_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_event.set()
+                    break
+                stop_event.wait(min(remaining, 0.1))
+            stop_event.set()
+            for worker in workers:
+                worker.join()
+        except KeyboardInterrupt:
+            interrupted_event.set()
+            stop_event.set()
+            for worker in workers:
+                worker.join()
+
+        elapsed = time.monotonic() - start
+        records, cycles = stats.snapshot()
+        generated_at = (
+            datetime.datetime.now(datetime.timezone.utc)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
-        for index in range(args.concurrency)
-    ]
-    try:
-        for worker in workers:
-            worker.start()
-        while not stop_event.is_set():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                stop_event.set()
-                break
-            stop_event.wait(min(remaining, 0.1))
-        stop_event.set()
-        for worker in workers:
-            worker.join()
+        report = build_report(
+            _report_config(args),
+            records,
+            cycles,
+            elapsed,
+            generated_at=generated_at,
+        )
+        summary = report["summary"]
+
+        # Best-effort cleanup runs for both normal completion and interrupts.
+        if failed_deletes:
+            attempted = cleanup_failed_deletes(args.base_url, args.api_key, failed_deletes)
+            if attempted:
+                print(f"Best-effort cleanup attempted for {attempted} document(s).")
+
+        if interrupted_event.is_set():
+            print_summary(report)
+            print("Soak interrupted; partial summary printed and no JSON report written.")
+            return 130
+
+        write_error: Optional[str] = None
+        if args.json_report:
+            try:
+                write_report_atomic(args.json_report, report)
+            except OSError as exc:
+                write_error = str(exc)
+                print(
+                    f"Failed to write JSON report to {args.json_report}: {exc}",
+                    file=sys.stderr,
+                )
+
+        print_summary(report)
+        passed = evaluate_thresholds(
+            summary["total_requests"],
+            summary["error_rate"],
+            summary["p95_ms"],
+            args.max_error_rate,
+            args.max_p95_ms,
+        )
+        if write_error is not None:
+            passed = False
+        if passed:
+            print("Soak result: PASS")
+            return 0
+
+        reasons: List[str] = []
+        if summary["total_requests"] <= 0:
+            reasons.append("no requests completed")
+        if summary["error_rate"] > args.max_error_rate:
+            reasons.append(
+                f"error rate {summary['error_rate']:.4f} > {args.max_error_rate}"
+            )
+        if summary["p95_ms"] > args.max_p95_ms:
+            reasons.append(
+                f"p95 latency {summary['p95_ms']:.2f}ms > {args.max_p95_ms}ms"
+            )
+        if write_error is not None:
+            reasons.append("JSON report write failed")
+        print("Soak result: FAIL (" + "; ".join(reasons) + ")")
+        return 1
     finally:
         stop_event.set()
         if installed:
@@ -560,77 +664,13 @@ def run_soak(args: argparse.Namespace) -> int:
             except (ValueError, OSError):
                 pass
 
-    elapsed = time.monotonic() - start
-    records, cycles = stats.snapshot()
-    generated_at = (
-        datetime.datetime.now(datetime.timezone.utc)
-        .isoformat()
-        .replace("+00:00", "Z")
-    )
-    report = build_report(
-        _report_config(args),
-        records,
-        cycles,
-        elapsed,
-        generated_at=generated_at,
-    )
-    summary = report["summary"]
-
-    if interrupted_event.is_set():
-        print_summary(report)
-        print("Soak interrupted; partial summary printed and no JSON report written.")
-        return 130
-
-    if failed_deletes:
-        attempted = cleanup_failed_deletes(args.base_url, args.api_key, failed_deletes)
-        if attempted:
-            print(f"Best-effort cleanup attempted for {attempted} document(s).")
-
-    write_error: Optional[str] = None
-    if args.json_report:
-        try:
-            write_report_atomic(args.json_report, report)
-        except OSError as exc:
-            write_error = str(exc)
-            print(
-                f"Failed to write JSON report to {args.json_report}: {exc}",
-                file=sys.stderr,
-            )
-
-    print_summary(report)
-    passed = evaluate_thresholds(
-        summary["total_requests"],
-        summary["error_rate"],
-        summary["p95_ms"],
-        args.max_error_rate,
-        args.max_p95_ms,
-    )
-    if write_error is not None:
-        passed = False
-    if passed:
-        print("Soak result: PASS")
-        return 0
-
-    reasons: List[str] = []
-    if summary["total_requests"] <= 0:
-        reasons.append("no requests completed")
-    if summary["error_rate"] > args.max_error_rate:
-        reasons.append(
-            f"error rate {summary['error_rate']:.4f} > {args.max_error_rate}"
-        )
-    if summary["p95_ms"] > args.max_p95_ms:
-        reasons.append(
-            f"p95 latency {summary['p95_ms']:.2f}ms > {args.max_p95_ms}ms"
-        )
-    if write_error is not None:
-        reasons.append("JSON report write failed")
-    print("Soak result: FAIL (" + "; ".join(reasons) + ")")
-    return 1
-
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
-    return run_soak(args)
+    try:
+        args = parse_args(sys.argv[1:] if argv is None else argv)
+        return run_soak(args)
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

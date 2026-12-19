@@ -1107,7 +1107,7 @@ python scripts/soak_test.py --base-url http://localhost:8080 \
   --duration 30 --concurrency 4 --json-report soak-report.json
 ```
 
-The soak harness cycles `/v1/health` and BM25 no-match `/v1/query` requests, periodically ingests/reads/deletes unique `soak-*` documents (disabled by `--no-ingest`), and exits nonzero when the error-rate or p95-latency thresholds are exceeded. It never prints or writes the API key: pass `--api-key` or set `RAG_API_KEY` (sent only as `Authorization: Bearer`), never in the URL.
+The soak harness cycles `/v1/health` and BM25 no-match `/v1/query` requests, periodically ingests/reads/deletes unique `soak-*` documents (disabled by `--no-ingest`), and exits nonzero when the error-rate or p95-latency thresholds are exceeded. Deadline checks are cooperative: an in-flight cycle finishes before its worker exits (bounded by the 10-second per-request timeout), so runs may end slightly after `--duration`. Percentiles use nearest-rank (same as `benchmark.py`); an empty sample is `0.0`. Report-write failures print an error and exit `1`; requests use direct connections ignoring `http_proxy`/`https_proxy`/system proxy settings. On `SIGINT` workers stop, queued failed-delete cleanup is attempted, a partial summary is printed, and the process exits `130` without writing a JSON report or traceback. It never prints or writes the API key: pass `--api-key` or explicitly export `RAG_API_KEY` in the shell (`export RAG_API_KEY="<gateway-api-key>"`; `soak_test.py` does not read `.env`), sent only as `Authorization: Bearer`, never in the URL.
 
 ### Testing matrix
 
@@ -1119,7 +1119,7 @@ CI (`.github/workflows/ci.yml`) runs the same assertions on Ubuntu and Windows w
 | Windows (CI) | Python, Java, and Rust unit suites; benchmark, soak, and monitoring harness tests; PowerShell setup/backup-restore stub tests under both `pwsh` and Windows PowerShell 5.1 (mandatory); Java runs `sh ./mvn-retry.sh test` via Git Bash (`shell: bash`) | None — Compose validation, Docker smoke, backup/restore E2E, and Ollama smoke are Ubuntu-only |
 | Windows (local) | Same unit/harness and PowerShell script tests (PowerShell 5.1 and `pwsh` if installed); Bash script tests and Java retry wrapper via Git Bash | Manual Docker Desktop checks only; CI Docker E2E remains Ubuntu-only |
 
-`*.sh` files are pinned to LF in `.gitattributes` so `mvn-retry.sh` works under Git Bash on Windows; PowerShell scripts stay Windows PowerShell 5.1-compatible. The Python/Java/Rust matrix uses `ubuntu-latest` and `windows-latest`; the scripts job matrix runs Bash tests on Ubuntu and PowerShell tests on Ubuntu `pwsh`, Windows `pwsh`, and Windows PowerShell 5.1.
+`*.sh` files are pinned to LF in `.gitattributes` so `mvn-retry.sh` works under Git Bash on Windows; on a pre-existing Windows worktree run `git add --renormalize .` (or re-checkout) once, while fresh checkouts/CI get LF. PowerShell scripts stay Windows PowerShell 5.1-compatible. The Python/Java/Rust matrix uses `ubuntu-latest` and `windows-latest`; the scripts job matrix runs Bash tests on Ubuntu and PowerShell tests on Ubuntu `pwsh`, Windows `pwsh`, and Windows PowerShell 5.1.
 
 CI and release:
 

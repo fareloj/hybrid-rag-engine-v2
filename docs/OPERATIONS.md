@@ -163,7 +163,10 @@ reference.
 ## 4. Soak tests
 
 `scripts/soak_test.py` (Python standard library only) exercises the published
-gateway without calling an LLM. Each worker loops until the deadline:
+gateway without calling an LLM. Each worker loops until the deadline
+(cooperative deadline checks: a cycle in flight finishes before the worker
+exits, and the interval sleep is bounded by the deadline, so a run can end
+slightly after `--duration`, bounded by the per-request timeout):
 
 1. `GET /v1/health` (expects `200` and `status: "ok"`),
 2. `POST /v1/query` with `{"question":"soak-no-match-zzz","mode":"bm25","top_k":5}`
@@ -175,26 +178,36 @@ gateway without calling an LLM. Each worker loops until the deadline:
    are counted as errors and queued for one best-effort cleanup attempt after
    the workers stop.
 
-Options and defaults: `--base-url` (`http://localhost:8080`), `--api-key` or
-`RAG_API_KEY` (sent only as `Authorization: Bearer`; never printed, logged, or
-written to the report), `--duration` seconds > 0 (`30`), `--concurrency` > 0
-(`4`), `--interval` seconds >= 0 (`0.2`, sleep is interruptible),
-`--ingest-every` >= 1 (`5`), `--max-error-rate` in `0..1` (`0.01`),
-`--max-p95-ms` > 0 (`2000`), `--json-report PATH` (atomic write), and
-`--no-ingest` (health/query only). Invalid values exit `2` with a clear
-message. Any unexpected status, network/timeout error, or unhealthy health
-body counts as an error; the fixed HTTP timeout is 10 seconds. On `SIGINT` the
-workers stop, a partial summary is printed, and the process exits `130`
-without writing a JSON report and without a traceback.
+Options and defaults: `--base-url` (`http://localhost:8080`; must be an
+`http`/`https` URL with a host and no credentials, path, query string, or
+fragment, normalized to `scheme://netloc`), `--api-key` or `RAG_API_KEY`
+(sent only as `Authorization: Bearer`; never printed, logged, or written to
+the report), `--duration` seconds > 0 (`30`), `--concurrency` > 0 (`4`),
+`--interval` seconds >= 0 (`0.2`, sleep is interruptible), `--ingest-every`
+>= 1 (`5`), `--max-error-rate` in `0..1` (`0.01`), `--max-p95-ms` > 0
+(`2000`), `--json-report PATH` (atomic write), and `--no-ingest`
+(health/query only). Invalid values (including malformed IPv6/credentials/
+path/query/fragment URLs) exit `2` with a clear message and no traceback. Any
+unexpected status, non-JSON or non-`ok` health body, network/timeout error,
+or request-construction failure counts as an error; the fixed HTTP timeout is
+10 seconds, and requests use direct connections that ignore `http_proxy`,
+`https_proxy`, and system proxy settings. On `SIGINT` workers stop, queued
+failed-delete cleanup is attempted, a partial summary is printed, and the
+process exits `130` without writing a JSON report and without a traceback; the
+handler stays installed through cleanup/report decisions so a repeated
+interrupt does not raise `KeyboardInterrupt`.
 
 The script exits `0` only when at least one request completed, the error rate
 is at most `--max-error-rate`, and overall p95 latency is at most
 `--max-p95-ms`; otherwise it prints the summary and exits `1` (the JSON
-report is still written when requested). The report schema is `config` (never
-the API key), `generated_at` (UTC ISO-8601), `summary` (`total_requests`,
-`cycles`, `errors`, `error_rate`, `rps`, `p50_ms`, `p95_ms`, `p99_ms`,
-`status_counts` keyed by HTTP status string or `network_error`), and
-`by_endpoint` (`GET /v1/health`, `POST /v1/query`, `POST /v1/ingest`,
+report is still written when requested). Percentiles use the nearest-rank
+method (same as `scripts/benchmark.py`); an empty sample reports `0.0`. A
+failed report write (for example, `--json-report` pointing at a directory)
+prints an error and exits `1`. The report schema is `config` (never the API
+key), `generated_at` (UTC ISO-8601), `summary` (`total_requests`, `cycles`,
+`errors`, `error_rate`, `rps`, `p50_ms`, `p95_ms`, `p99_ms`, `status_counts`
+keyed by HTTP status string or `network_error`), and `by_endpoint`
+(`GET /v1/health`, `POST /v1/query`, `POST /v1/ingest`,
 `GET /v1/documents/{id}`, `DELETE /v1/documents/{id}`) with `requests`,
 `errors`, `p50_ms`, `p95_ms`, and `p99_ms`.
 
@@ -208,12 +221,15 @@ RAG_RATE_LIMIT_INGEST_PER_MINUTE=10000 \
 RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE=10000 \
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 
-RAG_API_KEY="$RAG_API_KEY" python scripts/soak_test.py \
+# If gateway auth is enabled, export the same key in this shell; the soak
+# harness does not read .env or Compose's .env automatically:
+export RAG_API_KEY="<gateway-api-key>"
+python scripts/soak_test.py \
   --base-url http://localhost:8080 --duration 30 --concurrency 4 \
   --json-report soak-report.json
 ```
 
-Omit `RAG_API_KEY`/`--api-key` for loopback demo mode without auth. Keep the
+Omit the `export`/`--api-key` for loopback demo mode without auth. Keep the
 soak limits and credentials out of committed files; see
 [`docs/BENCHMARKS.md`](BENCHMARKS.md) for the benchmark harness and its
 higher-load overrides, and [`scripts/load_test.py`](../scripts/load_test.py)
@@ -243,6 +259,9 @@ runs:
 - **`java`:** Temurin 21 with Maven cache; runs `sh ./mvn-retry.sh test` in
   `gateway-java` under `shell: bash` (Git Bash on Windows). `*.sh` files are
   pinned to LF in `.gitattributes` so the wrapper works on Windows checkouts.
+  On a pre-existing Windows worktree checked out before this attribute, run
+  `git add --renormalize .` (or re-checkout) once; fresh checkouts and CI get
+  LF.
 - **`rust`:** Rust 1.85 with cargo cache; `cargo test --locked` in
   `engine-rust`.
 - **`scripts`:** a four-entry matrix. On Ubuntu Bash it runs
