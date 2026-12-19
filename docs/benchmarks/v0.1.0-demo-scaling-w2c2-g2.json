@@ -1,0 +1,133 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "generated_at_utc": "2026-12-19T04:20:22Z",
+    "base_url": "http://127.0.0.1:8080",
+    "python_version": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "stack_mode": "demo",
+    "health_before": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    },
+    "params": {
+      "docs": 24,
+      "requests_per_scenario": 1000,
+      "concurrency": [
+        8,
+        32
+      ],
+      "modes": [
+        "hybrid"
+      ],
+      "warmup_per_mode": 10,
+      "timeout_s": 30.0,
+      "top_k": 5
+    },
+    "health_after": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    }
+  },
+  "ingest": {
+    "kind": "ingest",
+    "documents": 24,
+    "success": 24,
+    "http_errors": 0,
+    "validation_errors": 0,
+    "chunks_ingested": 72,
+    "elapsed_s": 0.8523,
+    "docs_per_sec": 28.16,
+    "chunks_per_sec": 84.47,
+    "latency_ms": {
+      "count": 24,
+      "min_ms": 21.89,
+      "mean_ms": 35.505,
+      "p50_ms": 27.7,
+      "p95_ms": 53.629,
+      "p99_ms": 131.071,
+      "max_ms": 131.071
+    },
+    "error_samples": [],
+    "ingested_doc_ids": [
+      "bench-1797654022-63742e45-00",
+      "bench-1797654022-63742e45-01",
+      "bench-1797654022-63742e45-02",
+      "bench-1797654022-63742e45-03",
+      "bench-1797654022-63742e45-04",
+      "bench-1797654022-63742e45-05",
+      "bench-1797654022-63742e45-06",
+      "bench-1797654022-63742e45-07",
+      "bench-1797654022-63742e45-08",
+      "bench-1797654022-63742e45-09",
+      "bench-1797654022-63742e45-10",
+      "bench-1797654022-63742e45-11",
+      "bench-1797654022-63742e45-12",
+      "bench-1797654022-63742e45-13",
+      "bench-1797654022-63742e45-14",
+      "bench-1797654022-63742e45-15",
+      "bench-1797654022-63742e45-16",
+      "bench-1797654022-63742e45-17",
+      "bench-1797654022-63742e45-18",
+      "bench-1797654022-63742e45-19",
+      "bench-1797654022-63742e45-20",
+      "bench-1797654022-63742e45-21",
+      "bench-1797654022-63742e45-22",
+      "bench-1797654022-63742e45-23"
+    ]
+  },
+  "warmup_queries": 10,
+  "query": [
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 8,
+      "workers": 8,
+      "requests": 1000,
+      "success": 1000,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 9.152,
+      "rps": 109.27,
+      "latency_ms": {
+        "count": 1000,
+        "min_ms": 9.026,
+        "mean_ms": 71.964,
+        "p50_ms": 83.216,
+        "p95_ms": 112.628,
+        "p99_ms": 227.777,
+        "max_ms": 416.807
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 32,
+      "workers": 32,
+      "requests": 1000,
+      "success": 1000,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 6.9942,
+      "rps": 142.98,
+      "latency_ms": {
+        "count": 1000,
+        "min_ms": 9.868,
+        "mean_ms": 217.793,
+        "p50_ms": 202.857,
+        "p95_ms": 371.443,
+        "p99_ms": 464.73,
+        "max_ms": 683.515
+      },
+      "error_samples": []
+    }
+  ],
+  "cleanup": {
+    "deleted": 24,
+    "failed": 0,
+    "error_samples": []
+  }
+}

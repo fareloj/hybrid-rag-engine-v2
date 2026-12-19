@@ -113,7 +113,7 @@ Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. K
 | `gateway-java/` | Public API (`/v1` + legacy `/api`), web UI, orchestration, H2 metadata |
 | `ai-python/` | Parsing, embeddings, grounded generation, offline demo mode |
 | `engine-rust/` | Unicode chunker, hybrid cosine + BM25 + RRF index, persistence |
-| `compose.yaml`, `compose.dev.yaml` | Release stack and local-build overlay |
+| `compose.yaml`, `compose.dev.yaml`, `compose.benchmark.yaml` | Release stack, local-build overlay, benchmark worker override |
 | `scripts/` | Smoke tests, `/v1` benchmark harness, and test utilities |
 | `docs/` | Detailed usage guide and benchmark report |
 

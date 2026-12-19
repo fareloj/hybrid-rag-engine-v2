@@ -1,0 +1,133 @@
+{
+  "meta": {
+    "schema_version": 1,
+    "generated_at_utc": "2026-12-19T04:18:32Z",
+    "base_url": "http://127.0.0.1:8080",
+    "python_version": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "stack_mode": "demo",
+    "health_before": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    },
+    "params": {
+      "docs": 24,
+      "requests_per_scenario": 1000,
+      "concurrency": [
+        8,
+        32
+      ],
+      "modes": [
+        "hybrid"
+      ],
+      "warmup_per_mode": 10,
+      "timeout_s": 30.0,
+      "top_k": 5
+    },
+    "health_after": {
+      "status": "ok",
+      "documents": 0,
+      "chunks": 0
+    }
+  },
+  "ingest": {
+    "kind": "ingest",
+    "documents": 24,
+    "success": 24,
+    "http_errors": 0,
+    "validation_errors": 0,
+    "chunks_ingested": 72,
+    "elapsed_s": 1.5586,
+    "docs_per_sec": 15.4,
+    "chunks_per_sec": 46.2,
+    "latency_ms": {
+      "count": 24,
+      "min_ms": 22.244,
+      "mean_ms": 64.934,
+      "p50_ms": 74.992,
+      "p95_ms": 92.131,
+      "p99_ms": 235.411,
+      "max_ms": 235.411
+    },
+    "error_samples": [],
+    "ingested_doc_ids": [
+      "bench-1797653912-b5108ffd-00",
+      "bench-1797653912-b5108ffd-01",
+      "bench-1797653912-b5108ffd-02",
+      "bench-1797653912-b5108ffd-03",
+      "bench-1797653912-b5108ffd-04",
+      "bench-1797653912-b5108ffd-05",
+      "bench-1797653912-b5108ffd-06",
+      "bench-1797653912-b5108ffd-07",
+      "bench-1797653912-b5108ffd-08",
+      "bench-1797653912-b5108ffd-09",
+      "bench-1797653912-b5108ffd-10",
+      "bench-1797653912-b5108ffd-11",
+      "bench-1797653912-b5108ffd-12",
+      "bench-1797653912-b5108ffd-13",
+      "bench-1797653912-b5108ffd-14",
+      "bench-1797653912-b5108ffd-15",
+      "bench-1797653912-b5108ffd-16",
+      "bench-1797653912-b5108ffd-17",
+      "bench-1797653912-b5108ffd-18",
+      "bench-1797653912-b5108ffd-19",
+      "bench-1797653912-b5108ffd-20",
+      "bench-1797653912-b5108ffd-21",
+      "bench-1797653912-b5108ffd-22",
+      "bench-1797653912-b5108ffd-23"
+    ]
+  },
+  "warmup_queries": 10,
+  "query": [
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 8,
+      "workers": 8,
+      "requests": 1000,
+      "success": 1000,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 16.3007,
+      "rps": 61.35,
+      "latency_ms": {
+        "count": 1000,
+        "min_ms": 8.789,
+        "mean_ms": 128.967,
+        "p50_ms": 103.401,
+        "p95_ms": 206.885,
+        "p99_ms": 307.967,
+        "max_ms": 597.096
+      },
+      "error_samples": []
+    },
+    {
+      "kind": "query",
+      "mode": "hybrid",
+      "concurrency": 32,
+      "workers": 32,
+      "requests": 1000,
+      "success": 1000,
+      "http_errors": 0,
+      "validation_errors": 0,
+      "elapsed_s": 12.4286,
+      "rps": 80.46,
+      "latency_ms": {
+        "count": 1000,
+        "min_ms": 16.292,
+        "mean_ms": 387.971,
+        "p50_ms": 395.044,
+        "p95_ms": 598.568,
+        "p99_ms": 697.765,
+        "max_ms": 889.316
+      },
+      "error_samples": []
+    }
+  ],
+  "cleanup": {
+    "deleted": 24,
+    "failed": 0,
+    "error_samples": []
+  }
+}

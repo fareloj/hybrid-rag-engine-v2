@@ -86,6 +86,11 @@ jobs:
       - name: Validate dev compose without .env
         run: docker compose -f compose.yaml -f compose.dev.yaml config -q
 
+      - name: Validate benchmark compose overlay
+        env:
+          AI_PYTHON_WORKERS: "4"
+        run: docker compose -f compose.yaml -f compose.benchmark.yaml config -q
+
   smoke:
     name: Docker smoke (dev compose, demo mode)
     runs-on: ubuntu-latest

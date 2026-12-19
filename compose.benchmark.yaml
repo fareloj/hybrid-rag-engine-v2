@@ -1,0 +1,21 @@
+# Benchmark-only override: lets scaling experiments vary Uvicorn workers
+# without rebuilding images. Other services and images are unchanged.
+# Usage:
+#   AI_PYTHON_WORKERS=4 AI_PYTHON_CPUS=4.0 AI_PYTHON_MEMORY_LIMIT=2048m \
+#     docker compose -f compose.yaml -f compose.benchmark.yaml up -d --wait
+
+services:
+  ai-python:
+    command:
+      - uv
+      - run
+      - --frozen
+      - --no-dev
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --workers
+      - "${AI_PYTHON_WORKERS:-1}"
