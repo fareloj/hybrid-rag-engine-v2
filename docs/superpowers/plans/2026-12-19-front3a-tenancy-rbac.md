@@ -32,7 +32,7 @@
 ### Task 1: Flyway baseline and tenant-aware documents schema/repository
 
 **Files:**
-- Modify: `gateway-java/pom.xml` (add `org.flywaydb:flyway-core` and `org.flywaydb:flyway-database-h2` runtime/compile; both versions managed by Spring Boot BOM—verify resolution in Task test and add explicit matching version only if BOM lacks management)
+- Modify: `gateway-java/pom.xml` (add `org.flywaydb:flyway-core` only, BOM-managed 11.7.2 with H2 support bundled in core — verified during implementation: no `flyway-database-h2` artifact exists in Maven Central at any version, and the 11.7.2 core jar contains `org.flywaydb.core.internal.database.h2.*`; verify resolution in Task test)
 - Delete: `gateway-java/src/main/resources/schema.sql`
 - Create: `gateway-java/src/main/resources/db/migration/V1__baseline.sql`
 - Create: `gateway-java/src/main/resources/db/migration/V2__tenancy.sql`
