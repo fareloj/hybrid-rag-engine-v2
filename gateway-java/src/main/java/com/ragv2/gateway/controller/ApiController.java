@@ -53,7 +53,7 @@ public class ApiController {
 
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Dtos.IngestResponse> uploadDocument(@RequestParam("file") MultipartFile file, HttpServletRequest request) throws IOException {
-        long startNanos = System.nanoTime();
+        IngestOutcomeRecorder recorder = new IngestOutcomeRecorder(metrics);
         try {
             Dtos.IngestResponse response = orchestrator.ingest(
                     RequestIdentity.from(request).tenant(),
@@ -61,16 +61,12 @@ public class ApiController {
                     file.getContentType(),
                     file.getBytes()
             );
-            if (metrics != null) {
-                metrics.recordIngestOutcome(true, response.timingsMs(),
-                        (System.nanoTime() - startNanos) / 1_000_000L);
-            }
-            return ResponseEntity.status(HttpStatus.CREATED).body(response);
-        } catch (RuntimeException ex) {
-            if (metrics != null) {
-                metrics.recordIngestOutcome(false, null,
-                        (System.nanoTime() - startNanos) / 1_000_000L);
-            }
+            ResponseEntity<Dtos.IngestResponse> result =
+                    ResponseEntity.status(HttpStatus.CREATED).body(response);
+            recorder.success(response.timingsMs());
+            return result;
+        } catch (IOException | RuntimeException ex) {
+            recorder.failure();
             throw ex;
         }
     }

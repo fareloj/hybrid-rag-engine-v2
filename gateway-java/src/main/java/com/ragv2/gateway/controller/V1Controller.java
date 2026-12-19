@@ -135,15 +135,22 @@ public class V1Controller {
 
     @PostMapping(value = "/ingest", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<V1Dtos.IngestResponse> ingestJson(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
-        PreparedIngest prepared = prepareJsonIngest(body);
-        return ingest(
-                RequestIdentity.from(httpRequest).tenant(),
-                prepared.docId(),
-                prepared.filename(),
-                prepared.contentType(),
-                prepared.bytes(),
-                prepared.metadata()
-        );
+        IngestOutcomeRecorder recorder = new IngestOutcomeRecorder(metrics);
+        try {
+            PreparedIngest prepared = prepareJsonIngest(body);
+            return ingest(
+                    RequestIdentity.from(httpRequest).tenant(),
+                    prepared.docId(),
+                    prepared.filename(),
+                    prepared.contentType(),
+                    prepared.bytes(),
+                    prepared.metadata(),
+                    recorder
+            );
+        } catch (RuntimeException ex) {
+            recorder.failure();
+            throw ex;
+        }
     }
 
     @PostMapping(value = "/ingest/jobs", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -176,15 +183,22 @@ public class V1Controller {
             @RequestParam(value = "metadata", required = false) String metadata,
             MultipartHttpServletRequest multipartRequest
     ) {
-        PreparedIngest prepared = prepareMultipartIngest(file, docId, metadata, multipartRequest);
-        return ingest(
-                RequestIdentity.from(multipartRequest).tenant(),
-                prepared.docId(),
-                prepared.filename(),
-                prepared.contentType(),
-                prepared.bytes(),
-                prepared.metadata()
-        );
+        IngestOutcomeRecorder recorder = new IngestOutcomeRecorder(metrics);
+        try {
+            PreparedIngest prepared = prepareMultipartIngest(file, docId, metadata, multipartRequest);
+            return ingest(
+                    RequestIdentity.from(multipartRequest).tenant(),
+                    prepared.docId(),
+                    prepared.filename(),
+                    prepared.contentType(),
+                    prepared.bytes(),
+                    prepared.metadata(),
+                    recorder
+            );
+        } catch (RuntimeException ex) {
+            recorder.failure();
+            throw ex;
+        }
     }
 
     @PostMapping(value = "/ingest/jobs", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -306,6 +320,9 @@ public class V1Controller {
             ));
         }
         RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(tenantId, internal);
+        // Record embed/search immediately after retrieval, before any SSE
+        // write, so an early client disconnect cannot lose these stages.
+        orchestrator.recordRetrievalStages(retrieval);
         String requestId = ProblemDetails.requestId(httpRequest);
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_EVENT_STREAM)
@@ -344,7 +361,6 @@ public class V1Controller {
             writeSseEvent(output, "sources", sourcesEvent);
 
             if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
-                orchestrator.recordRetrievalStages(retrieval);
                 Map<String, Object> fallback = new LinkedHashMap<>();
                 fallback.put("text", RagOrchestrator.NO_HITS_ANSWER);
                 writeSseEvent(output, "delta", fallback);
@@ -491,11 +507,11 @@ public class V1Controller {
             String filename,
             String contentType,
             byte[] bytes,
-            Map<String, String> metadata
+            Map<String, String> metadata,
+            IngestOutcomeRecorder recorder
     ) {
-        long startNanos = System.nanoTime();
         if (!ingestConcurrencyGuard.tryAcquire()) {
-            recordIngestOutcome(false, null, startNanos);
+            recorder.failure();
             throw new ApiProblemException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "service_unavailable",
@@ -516,20 +532,14 @@ public class V1Controller {
                     outcome.created()
             );
             HttpStatus httpStatus = outcome.created() ? HttpStatus.CREATED : HttpStatus.OK;
-            recordIngestOutcome(true, outcome.response().timingsMs(), startNanos);
-            return ResponseEntity.status(httpStatus).body(response);
+            ResponseEntity<V1Dtos.IngestResponse> result = ResponseEntity.status(httpStatus).body(response);
+            recorder.success(outcome.response().timingsMs());
+            return result;
         } catch (RuntimeException ex) {
-            recordIngestOutcome(false, null, startNanos);
+            recorder.failure();
             throw ex;
         } finally {
             ingestConcurrencyGuard.release();
-        }
-    }
-
-    private void recordIngestOutcome(boolean success, Dtos.IngestTimings timings, long startNanos) {
-        if (metrics != null) {
-            long measuredTotalMs = (System.nanoTime() - startNanos) / 1_000_000L;
-            metrics.recordIngestOutcome(success, timings, measuredTotalMs);
         }
     }
 

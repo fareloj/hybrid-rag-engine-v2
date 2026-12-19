@@ -76,7 +76,10 @@ management:
         prometheus: metrics
   endpoint:
     prometheus:
-      enabled: ${RAG_METRICS_ENABLED:true}
+      # Coupled to rag.metrics.enabled so disabling metrics via the
+      # application property also disables the Actuator endpoint itself
+      # (the token filter alone would otherwise only skip its own check).
+      enabled: ${rag.metrics.enabled:true}
   metrics:
     tags:
       service: gateway-java

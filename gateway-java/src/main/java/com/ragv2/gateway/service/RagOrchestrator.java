@@ -519,7 +519,9 @@ public class RagOrchestrator {
     }
 
     public void streamAnswer(RetrievalResult result, AiPythonClient.StreamHandler handler) {
-        recordRetrievalStages(result);
+        // Embed/search stages are recorded by streaming controllers right
+        // after retrieve() returns (before any SSE write); only the
+        // generate duration is measured here.
         long start = System.nanoTime();
         try {
             aiPythonClient.streamGenerate(result.question(), generateChunks(result), handler);

@@ -134,6 +134,9 @@ public class OpenAiController {
         }
 
         RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(tenantId, queryRequest);
+        // Record embed/search immediately after retrieval, before any chunk
+        // write, so an early client disconnect cannot lose these stages.
+        orchestrator.recordRetrievalStages(retrieval);
         String requestId = ProblemDetails.requestId(request);
         String streamingModel = chat.model() != null && !chat.model().isBlank()
                 ? chat.model()
@@ -159,7 +162,6 @@ public class OpenAiController {
                     new OpenAiDtos.ChatDelta("assistant", null), null, null));
 
             if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
-                orchestrator.recordRetrievalStages(retrieval);
                 writeChatData(output, chunk(id, created, model,
                         new OpenAiDtos.ChatDelta(null, NO_HITS_ANSWER), null, null));
                 writeChatData(output, chunk(id, created, model,

@@ -183,7 +183,13 @@ public class IngestJobService {
             if (running) {
                 return;
             }
-            repository.markRunningInterrupted("interrupted", INTERRUPTED_MESSAGE, clock.instant());
+            int interrupted = repository.markRunningInterrupted(
+                    "interrupted", INTERRUPTED_MESSAGE, clock.instant());
+            if (metrics != null) {
+                for (int i = 0; i < interrupted; i++) {
+                    metrics.recordJobOutcome("failed");
+                }
+            }
             running = true;
             for (int i = 1; i <= properties.workers(); i++) {
                 Thread worker = new Thread(this::workerLoop, "ingest-job-worker-" + i);

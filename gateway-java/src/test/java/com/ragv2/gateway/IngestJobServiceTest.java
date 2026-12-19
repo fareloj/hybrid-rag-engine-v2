@@ -9,8 +9,11 @@ import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.model.V1Dtos;
 import com.ragv2.gateway.repository.IngestJobRepository;
 import com.ragv2.gateway.service.ApiProblemException;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
 import com.ragv2.gateway.service.IngestJobService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import com.ragv2.gateway.service.PayloadTooLargeException;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.junit.jupiter.api.AfterEach;
@@ -824,6 +827,81 @@ class IngestJobServiceTest {
                 .isEqualTo("Ingest job was interrupted by a service restart; resubmit the document.");
         assertThat(recovered.payload()).isNull();
         awaitStatus("tenant-recovery", queuedId, IngestJobStatus.SUCCEEDED);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void startupRecoveryRecordsFailedJobOutcomePerInterruptedJob() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ObjectProvider<IngestJobService> provider = Mockito.mock(ObjectProvider.class);
+        GatewayMetrics metrics = new GatewayMetrics(registry, provider);
+        IngestJobService service = new IngestJobService(
+                repository, orchestrator, new IngestConcurrencyGuard(limits(2)),
+                new JobProperties(1, 16, 168, 3600000L), Clock.fixed(T0, ZoneOffset.UTC), metrics);
+        services.add(service);
+        String runningId = UUID.randomUUID().toString();
+        repository.insert(runningId, "tenant-recovery", "k-running-metrics", "hash-rm", "doc-running-m",
+                "running.md", "text/markdown", 1L, "{}", "p".getBytes(StandardCharsets.UTF_8), T0);
+        repository.markRunning("tenant-recovery", runningId, T0.plusSeconds(1));
+
+        service.start();
+
+        IngestJobRecord recovered = awaitStatus("tenant-recovery", runningId, IngestJobStatus.FAILED);
+        assertThat(recovered.errorCode()).isEqualTo("interrupted");
+        var failed = registry.find("rag.ingest.jobs").tag("outcome", "failed").counter();
+        assertThat(failed).isNotNull();
+        assertThat(failed.count()).isEqualTo(1.0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private IngestJobService newServiceWithMetrics(GatewayMetrics metrics) {
+        IngestJobService service = new IngestJobService(
+                repository, orchestrator, new IngestConcurrencyGuard(limits(2)),
+                new JobProperties(1, 16, 168, 3600000L), Clock.fixed(T0, ZoneOffset.UTC), metrics);
+        services.add(service);
+        return service;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void successfulJobRecordsSucceededOutcomeCounter() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ObjectProvider<IngestJobService> provider = Mockito.mock(ObjectProvider.class);
+        IngestJobService service = newServiceWithMetrics(new GatewayMetrics(registry, provider));
+        stubSuccess(1, true);
+        service.start();
+
+        IngestJobService.Submission submission = service.submit(
+                "tenant-metrics", "doc-ok", "notes.md", "text/markdown",
+                "hello".getBytes(StandardCharsets.UTF_8), Map.of(), "key-ok");
+        awaitStatus("tenant-metrics", submission.job().jobId(), IngestJobStatus.SUCCEEDED);
+
+        var succeeded = registry.find("rag.ingest.jobs").tag("outcome", "succeeded").counter();
+        assertThat(succeeded).isNotNull();
+        assertThat(succeeded.count()).isEqualTo(1.0);
+        assertThat(registry.find("rag.ingest.jobs").tag("outcome", "failed").counter()).isNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedJobRecordsFailedOutcomeCounter() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        ObjectProvider<IngestJobService> provider = Mockito.mock(ObjectProvider.class);
+        IngestJobService service = newServiceWithMetrics(new GatewayMetrics(registry, provider));
+        when(orchestrator.ingestWithDocId(
+                anyString(), anyString(), anyString(), anyString(), any(byte[].class), any(), any()))
+                .thenThrow(new UpstreamServiceException(503, "ai-python", "down"));
+        service.start();
+
+        IngestJobService.Submission submission = service.submit(
+                "tenant-metrics", "doc-fail", "notes.md", "text/markdown",
+                "hello".getBytes(StandardCharsets.UTF_8), Map.of(), "key-fail");
+        awaitStatus("tenant-metrics", submission.job().jobId(), IngestJobStatus.FAILED);
+
+        var failed = registry.find("rag.ingest.jobs").tag("outcome", "failed").counter();
+        assertThat(failed).isNotNull();
+        assertThat(failed.count()).isEqualTo(1.0);
+        assertThat(registry.find("rag.ingest.jobs").tag("outcome", "succeeded").counter()).isNull();
     }
 
     @Test
