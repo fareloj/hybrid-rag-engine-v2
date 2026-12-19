@@ -138,16 +138,23 @@ pwsh -File scripts/restore.ps1 -From .\backups\ragv2-backup-<timestamp> -Yes
 
 Use `--project NAME` (or `COMPOSE_PROJECT_NAME`) for non-default Compose
 projects. `--dry-run` validates and prints the plan without stopping or
-writing anything. Bash uses streaming stdin/stdout tar helpers and
-requires Python 3 (`python3`, falling back to `python`) for manifest JSON;
+writing anything. Health waits accept `healthy`, or `running` when a
+container defines no healthcheck (the inspect format falls back to the
+state status). Bash uses streaming stdin/stdout tar helpers and
+requires Python >= 3.6 (`python3`, falling back to `python`) for manifest JSON;
 PowerShell uses a forward-slash bind-mounted backup directory
 (`<host>:/backup`, read-only for tar validation),
 native `ConvertTo-Json`/`ConvertFrom-Json`, and JSON `docker inspect`
 output (avoiding PowerShell 5.1 native-argument quoting pitfalls with Go
-templates). The PowerShell scripts are PowerShell 5.1-compatible (no
-PS7-only operators). Bash on Ubuntu is the reference path
-for real Docker E2E (CI smoke, section 5); PowerShell real-mount behavior
-is stub-tested in CI and manually validated otherwise. Stub suites:
+templates). PowerShell discovery reads only the image, project label,
+mounts, and state fields from that JSON — never `Config.Env` — and error
+messages never dump the inspect object. The PowerShell scripts are
+PowerShell 5.1-compatible (no PS7-only operators). Bash on Ubuntu + Docker
+is the reference path for real Docker E2E (the CI smoke job, section 5).
+PowerShell real-mount behavior is **not** validated outside the stub
+suites: no real-mount E2E is claimed for the PowerShell scripts (they are
+stub-tested only). Stub suites (run locally; wiring into the CI matrix
+lands with the remaining Front 4 tasks):
 `scripts/test_backup_restore.sh` and `scripts/test_backup_restore.ps1`.
 Keep manual volume commands in [USAGE.md §12](USAGE.md#12-persistence-backup-and-restore)
 as a fallback reference.
@@ -166,18 +173,23 @@ see `scripts/test_soak.py` for the harness tests once added.
 ## 5. CI matrix and Docker smoke
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the Python, Java, and
-Rust unit suites, benchmark-harness tests, setup/monitoring/backup-restore
-stub tests, Compose config validation (with no `.env`), and — on Ubuntu —
-Docker smoke jobs. The smoke job additionally exercises real
+Rust unit suites, benchmark-harness tests, setup-script tests, Compose
+config validation (with no `.env`), and — on Ubuntu — Docker smoke jobs.
+The monitoring/backup-restore stub suites are run locally for now; wiring
+them (and the full Linux/Windows matrix) into CI lands with the remaining
+Front 4 tasks (Task 12). The smoke job additionally exercises real
 backup/restore on the dev stack: ingest `backup-doc` (containing a unique
-token), run `bash scripts/backup.sh --output "$RUNNER_TEMP/rag-backups" --yes`,
-ingest `after-backup-doc`, restore with
+token; asserted readable before backup), run
+`bash scripts/backup.sh --output "$RUNNER_TEMP/rag-backups" --yes`, ingest
+`after-backup-doc` (containing its own unique token), restore with
 `bash scripts/restore.sh --from "$backup_dir" --yes`, then verify
 `/healthz` and `/api/health` are ok, `backup-doc` is present,
-`after-backup-doc` returns 404, and a BM25 `POST /v1/query` for the unique
-token returns `backup-doc` in `sources` (proving the Rust index was
-restored, not just gateway metadata). On failure the job prints the backup
-directory listing and a manifest summary (volume names/sizes/checksum
+`after-backup-doc` returns 404, a BM25 `POST /v1/query` for the first token
+returns `backup-doc` in `sources` (proving the Rust index was restored,
+not just gateway metadata), and a BM25 query for the after-backup token
+returns no sources at all (proving the post-backup document is absent from
+the restored index, not just from metadata). On failure the job prints the
+backup directory listing and a manifest summary (volume names/sizes/checksum
 prefixes only — no secrets). Heavy Docker/Ollama
 validation is CI-only; locally, prefer the stub suites and Compose config
 checks with an empty temp env file.
