@@ -814,6 +814,32 @@ class V1ApiTest {
     }
 
     @Test
+    void legacyApiQueryRejectsMalformedAdvancedFieldTypesWith400MalformedBody() throws Exception {
+        List<String> malformedBodies = List.of(
+                "{\"question\":\"q\",\"metadata_filters\":[]}",
+                "{\"question\":\"q\",\"metadata_filters\":\"not-an-object\"}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":[]}}",
+                "{\"question\":\"q\",\"vector_weight\":\"heavy\"}",
+                "{\"question\":\"q\",\"vector_weight\":[]}",
+                "{\"question\":\"q\",\"bm25_weight\":{}}",
+                "{\"question\":\"q\",\"rerank\":[]}",
+                "{\"question\":\"q\",\"rerank\":{}}",
+                "{\"question\":\"q\",\"rerank_lambda\":\"abc\"}",
+                "{\"question\":\"q\",\"rerank_lambda\":[]}"
+        );
+        for (String body : malformedBodies) {
+            mockMvc.perform(post("/api/query")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"))
+                    .andExpect(jsonPath("$.detail").value("Malformed request body."));
+        }
+        verifyNoInteractions(aiPythonClient, engineRustClient);
+    }
+
+    @Test
     void queryDefaultsRerankToOffAndForwardsNullToEngine() throws Exception {
         doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
 

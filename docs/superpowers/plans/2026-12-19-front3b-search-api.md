@@ -23,7 +23,7 @@
 - Metadata validation rejects non-flat values/control chars/oversized JSON and preserves/round-trips `{}`; replacing a document without metadata clears old metadata consistently in H2 and Rust.
 - Default query scores/ordering are unchanged with omitted weights/rerank; invalid/zero/negative/NaN weights, lambda without MMR, MMR with BM25, malformed metadata filters all return 400 before upstream work.
 - MMR is deterministic, returns top_k distinct chunks, handles tied scores/single candidate/zero vectors/negative cosine safely, and never mutates score fields.
-- Pagination handles equal `created_at` timestamps without skips/duplicates, respects tenant boundary and total counts, rejects cursor without limit/invalid base64/foreign tenant doc id; empty page/Link headers correct.
+- Pagination handles equal `created_at` timestamps without skips/duplicates, respects tenant boundary and total counts, rejects cursor without limit/invalid base64/out-of-range cursor years; foreign-tenant cursors are accepted syntactically but tenant-scoped keyset/count leak nothing (no explicit 400; existence lookup would break deleted-doc continuation). Empty page/Link headers correct.
 
 ---
 
@@ -138,7 +138,7 @@
   - Gateway validation treats JSON `null` for rerank/rerank_lambda as absent; rejects non-string rerank/unknown values/non-number or out-of-range lambda/lambda with rerank off/bm25+mmr with 400 validation_error before upstream calls.
   - Algorithm steps 1–6 in design; **when rerank is off (`None` or `Some(Off)`) keep existing stable score-only ordering and `top_k` truncation (no chunk_id tie-break)**; only for `Some(Mmr)` sort pool by `score desc, chunk_id asc`; pool = `min(50, max(k, k*4))`; relevance normalized min/max (equal → 1.0); cosine clamped [0,1]; tie-break earlier pool rank; returned hits retain original `score`, `vector_score`, `bm25_score`.
 - Gateway validation on `/v1/query`: `rerank` string `"none"|"mmr"` default `"none"`, `rerank_lambda` number [0,1] default 0.7 only with mmr, mmr rejected with mode bm25; forward to Rust (`rerank` null/default when none; lambda; `SearchRequest`).
-- Legacy `/api/query` remains defaults/ignores.
+- Legacy `/api/query` ignores valid-typed advanced fields and keeps base-field defaults; malformed advanced field types return 400 `validation_error` with detail `Malformed request body.` from request-body binding.
 
 - [ ] **Step 1: Write failing Rust tests** using small handcrafted vectors:
   - rerank off (`None`, omitted, JSON null, or Some(Off)) unchanged; lambda=1 returns pure relevance order; duplicate near-identical chunks with lambda=0.7/0.0 promotes diverse chunk; lambda=0 maximizes diversity after first; top_k respected and pool capped at 50; tie scores deterministic by chunk_id; single candidate/empty pool; zero vectors similarity 0; negative cosine clamped; BM25+mmr 400; invalid lambda/rerank/lambda-without-mmr 400; score fields unchanged from unreranked scores.
@@ -159,7 +159,7 @@
 - Modify tests: `DocumentRepositoryTest`, `V1ApiTest`, new `V1PaginationTest`; OpenAPI `/v1/documents` params/headers; docs.
 
 **Interfaces:**
-- Cursor utility: `static String encode(Instant createdAt, String docId)` → unpadded base64url of `"v1|" + createdAt.toString() + "|" + docId`; `record Cursor(Instant createdAt, String docId)` `static Cursor decode(String raw)` validating length ≤512, base64url decodable, 3 parts, `v1`, `Instant.parse`, docId pattern `[A-Za-z0-9._-]{1,64}`; failures throw `IllegalArgumentException("Invalid pagination cursor.")`.
+- Cursor utility: `static String encode(Instant createdAt, String docId)` → unpadded base64url of `"v1|" + createdAt.toString() + "|" + docId`; `record Cursor(Instant createdAt, String docId)` `static Cursor decode(String raw)` validating length ≤512, base64url decodable, 3 parts, `v1`, `Instant.parse`, instant year in `0000..9999`, docId pattern `[A-Za-z0-9._-]{1,64}`; failures (including out-of-range instants such as `+1000000000-…`) throw `IllegalArgumentException("Invalid pagination cursor.")`; repository timestamp binding safely rejects out-of-range instants with the same error.
 - Repository `findPage` SQL: `WHERE tenant_id = :tenantId [AND (created_at < :beforeCreatedAt OR (created_at = :beforeCreatedAt AND doc_id < :beforeDocId))] ORDER BY created_at DESC, doc_id DESC LIMIT :limit`; H2 supports LIMIT param; test with equal timestamps inserted via SQL to verify tie-break.
 - Controller:
   - `limit` absent + cursor absent → existing full list; set `X-Total-Count` (tenant count) always.
