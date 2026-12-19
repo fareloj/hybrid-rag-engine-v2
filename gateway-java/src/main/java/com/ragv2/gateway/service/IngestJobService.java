@@ -416,7 +416,7 @@ public class IngestJobService {
         }
     }
 
-    private record MappedError(String code, String message) {
+    record MappedError(String code, String message) {
     }
 
     static MappedError mapError(RuntimeException ex) {

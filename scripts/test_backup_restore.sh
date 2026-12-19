@@ -35,12 +35,35 @@ last_arg() {
 }
 case "${1:-}" in
   compose)
+    all=0
+    for arg in "$@"; do
+      case "$arg" in
+        --all|-a) all=1 ;;
+      esac
+    done
     service="$(last_arg "$@")"
-    case "$service" in
-      gateway-java) printf '%s\n' "${STUB_GATEWAY_ID:-gw-container-1}" ;;
-      engine-rust) printf '%s\n' "${STUB_RUST_ID:-rust-container-1}" ;;
-      *) printf 'stub docker: unknown compose service %s\n' "$service" >&2; exit 1 ;;
-    esac
+    if [ "$service" = "gateway-java" ]; then
+      id="${STUB_GATEWAY_ID:-gw-container-1}"
+      stopped_id="${STUB_GATEWAY_STOPPED_ID:-}"
+      running="${STUB_GATEWAY_RUNNING:-true}"
+    elif [ "$service" = "engine-rust" ]; then
+      id="${STUB_RUST_ID:-rust-container-1}"
+      stopped_id="${STUB_RUST_STOPPED_ID:-}"
+      running="${STUB_RUST_RUNNING:-true}"
+    else
+      printf 'stub docker: unknown compose service %s\n' "$service" >&2
+      exit 1
+    fi
+    # Emulate `docker compose ps`: stopped containers are omitted unless
+    # --all/-a is passed. A stopped extra container precedes the active one
+    # when --all is set so callers must prefer a running container.
+    if [ "$all" = "1" ] && [ -n "$stopped_id" ]; then
+      printf '%s\n' "$stopped_id"
+    fi
+    if [ "$running" = "true" ] || [ "$all" = "1" ]; then
+      if [ -n "$id" ]; then printf '%s\n' "$id"; fi
+    fi
+    exit 0
     ;;
   ps)
     if [ "${STUB_OLLAMA_ID+x}" = "x" ]; then
@@ -58,8 +81,8 @@ case "${1:-}" in
       *"com.docker.compose.project"*) printf '%s\n' "${STUB_PROJECT_LABEL:-ragv2}" ;;
       *".Mounts"*)
         case "$id" in
-          "${STUB_GATEWAY_ID:-gw-container-1}") printf '%s:/data\n' "${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}" ;;
-          "${STUB_RUST_ID:-rust-container-1}") printf '%s:/data\n' "${STUB_RUST_VOLUME:-ragv2_rust_index_data}" ;;
+          "${STUB_GATEWAY_ID:-gw-container-1}"|"${STUB_GATEWAY_STOPPED_ID:-__none__}") printf '%s:/data\n' "${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}" ;;
+          "${STUB_RUST_ID:-rust-container-1}"|"${STUB_RUST_STOPPED_ID:-__none__}") printf '%s:/data\n' "${STUB_RUST_VOLUME:-ragv2_rust_index_data}" ;;
           "${STUB_OLLAMA_ID:-ollama-container-1}") printf '%s:/root/.ollama\n' "${STUB_OLLAMA_VOLUME:-ragv2_ollama_data}" ;;
           *) printf 'stub-gateway_data:/data\nstub-rust_index_data:/data\n' ;;
         esac
@@ -71,6 +94,7 @@ case "${1:-}" in
           esac
         fi
         case "$id" in
+          "${STUB_GATEWAY_STOPPED_ID:-__none__}"|"${STUB_RUST_STOPPED_ID:-__none__}") printf 'false\n' ;;
           "${STUB_GATEWAY_ID:-gw-container-1}") printf '%s\n' "${STUB_GATEWAY_RUNNING:-true}" ;;
           "${STUB_RUST_ID:-rust-container-1}") printf '%s\n' "${STUB_RUST_RUNNING:-true}" ;;
           "${STUB_OLLAMA_ID:-ollama-container-1}") printf '%s\n' "${STUB_OLLAMA_RUNNING:-true}" ;;
@@ -191,6 +215,7 @@ reset_stub_env() {
   unset STUB_GATEWAY_ID STUB_RUST_ID STUB_OLLAMA_ID STUB_GATEWAY_IMAGE \
     STUB_PROJECT_LABEL STUB_GATEWAY_VOLUME STUB_RUST_VOLUME STUB_OLLAMA_VOLUME \
     STUB_GATEWAY_RUNNING STUB_RUST_RUNNING STUB_OLLAMA_RUNNING STUB_HEALTH \
+    STUB_GATEWAY_STOPPED_ID STUB_RUST_STOPPED_ID \
     STUB_FAIL_TAR_FOR STUB_FAIL_EXTRACT STUB_FAIL_RUNNING_INSPECT_FOR \
     STUB_FAIL_STOP_FOR STUB_FAIL_START_FOR COMPOSE_PROJECT_NAME 2>/dev/null || true
 }
@@ -293,7 +318,7 @@ run_script bash "$BACKUP_SH" --output "$out_dir" --dry-run || rc=$?
 check_eq "backup dry-run exits 0" "$rc" "0"
 check_true "backup dry-run creates no files" test ! -e "$out_dir"
 check_true "backup dry-run never stops" docker_log_not_contains "stop"
-check_true "backup dry-run discovers gateway via compose ps" docker_log_contains "ps -q gateway-java"
+check_true "backup dry-run discovers gateway via compose ps --all" docker_log_contains "ps --all -q gateway-java"
 check_contains "backup dry-run prints plan" "$OUT_FILE" "ragv2_gateway_data"
 
 new_case
@@ -594,6 +619,62 @@ if command -v cygpath >/dev/null 2>&1; then
 else
   ok "restore windows drive-letter path (skipped: no cygpath)"
 fi
+
+# --- Stopped-container discovery regressions -------------------------------
+new_case
+export STUB_GATEWAY_RUNNING=false
+running_out="$(PATH="$BIN_DIR:$PATH" docker compose --project-directory "$REPO_ROOT" -f "$REPO_ROOT/compose.yaml" ps -q gateway-java | tr -d '\r\n')"
+all_out="$(PATH="$BIN_DIR:$PATH" docker compose --project-directory "$REPO_ROOT" -f "$REPO_ROOT/compose.yaml" ps --all -q gateway-java | tr -d '\r\n')"
+check_eq "stub compose ps omits stopped container without --all" "$running_out" ""
+check_eq "stub compose ps --all includes stopped container" "$all_out" "gw-container-1"
+
+new_case
+export STUB_GATEWAY_RUNNING=false
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out" --yes || rc=$?
+check_eq "backup with stopped gateway exits 0" "$rc" "0"
+bdir="$(latest_backup_dir "$CASE_DIR/out")"
+check_true "backup with stopped gateway writes gateway archive" test -f "$bdir/gateway-data.tar.gz"
+check_eq "backup with stopped gateway manifest rust only" "$(manifest_field "$bdir/manifest.json" services_running)" '["engine-rust"]'
+check_true "backup stopped gateway is not stopped" docker_log_not_contains "stop gw-container-1"
+check_true "backup running rust is stopped" docker_log_contains "stop rust-container-1"
+check_true "backup running rust is restarted" docker_log_contains "start rust-container-1"
+check_true "backup stopped gateway is not started" docker_log_not_contains "start gw-container-1"
+check_true "backup discovery includes stopped containers" docker_log_contains "ps --all -q gateway-java"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+export STUB_GATEWAY_RUNNING=false
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_eq "restore with stopped gateway exits 0" "$rc" "0"
+check_true "restore with stopped gateway extracts gateway data" docker_log_contains "-xzf -"
+check_true "restore stopped gateway is not stopped" docker_log_not_contains "stop gw-container-1"
+check_true "restore running rust is stopped" docker_log_contains "stop rust-container-1"
+check_true "restore running rust is restarted" docker_log_contains "start rust-container-1"
+check_true "restore stopped gateway is not started" docker_log_not_contains "start gw-container-1"
+check_true "restore discovery includes stopped containers" docker_log_contains "ps --all -q gateway-java"
+
+new_case
+export STUB_GATEWAY_STOPPED_ID="gw-stopped-0"
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out" --yes || rc=$?
+check_eq "backup prefers running container among multiple IDs" "$rc" "0"
+check_true "backup stops running gateway not stopped duplicate" docker_log_contains "stop gw-container-1"
+check_true "backup never stops stopped duplicate" docker_log_not_contains "stop gw-stopped-0"
+check_true "backup restarts running gateway" docker_log_contains "start gw-container-1"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+export STUB_GATEWAY_STOPPED_ID="gw-stopped-0"
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_eq "restore prefers running container among multiple IDs" "$rc" "0"
+check_true "restore stops running gateway not stopped duplicate" docker_log_contains "stop gw-container-1"
+check_true "restore never stops stopped duplicate" docker_log_not_contains "stop gw-stopped-0"
+check_true "restore restarts running gateway" docker_log_contains "start gw-container-1"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then exit 1; fi

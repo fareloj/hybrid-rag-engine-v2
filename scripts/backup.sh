@@ -95,10 +95,29 @@ fi
 COMPOSE_BASE+=(-f "$REPO_ROOT/compose.yaml")
 
 discover_container() {
-  local service="$1" id
-  id="$("${COMPOSE_BASE[@]}" ps -q "$service" | tr -d '\r' | head -n 1)"
-  [ -n "$id" ] || die "Container for service '$service' not found. Is the stack running (docker compose ps)?"
-  printf '%s' "$id"
+  local service="$1" ids id first_id="" running_id="" state
+  ids="$("${COMPOSE_BASE[@]}" ps --all -q "$service" | tr -d '\r')" \
+    || die "Failed to discover containers for service '$service' (docker compose ps --all)."
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    [ -n "$first_id" ] || first_id="$id"
+    state="$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null | tr -d '\r')" || state=""
+    if [ "$state" = "true" ]; then
+      running_id="$id"
+      break
+    fi
+  done <<EOF
+$ids
+EOF
+  if [ -n "$running_id" ]; then
+    printf '%s' "$running_id"
+    return 0
+  fi
+  if [ -n "$first_id" ]; then
+    printf '%s' "$first_id"
+    return 0
+  fi
+  die "Container for service '$service' not found. Is the stack running (docker compose ps --all)?"
 }
 
 volume_for() {

@@ -817,21 +817,27 @@ Legacy `/api` error responses preserve the legacy `detail` and `service` fields 
 
 ## 9. Authentication and exposure
 
-By default the gateway binds to loopback: `GATEWAY_BIND=127.0.0.1` (Compose maps it to `RAG_EXPOSURE`). Local loopback without a key works for demos.
+By default the gateway binds to loopback: `GATEWAY_BIND=127.0.0.1` (Compose maps it to `RAG_EXPOSURE`). Local loopback without a key works for demos; while metrics are enabled (default), loopback exposure may also omit `RAG_METRICS_TOKEN`.
 
-To expose the gateway on another interface, use a valid key (32–256 characters, no whitespace or control characters):
+To expose the gateway on another interface, use a valid API key (32–256 characters, no whitespace or control characters) and a metrics token (16–256 characters, 32+ recommended) — or explicitly disable metrics with `RAG_METRICS_ENABLED=false`:
 
 ```bash
-GATEWAY_BIND=0.0.0.0 RAG_API_KEY=$(openssl rand -hex 32) docker compose up -d --wait
+RAG_API_KEY=$(openssl rand -hex 32)
+RAG_METRICS_TOKEN=$(openssl rand -hex 32)
+GATEWAY_BIND=0.0.0.0 RAG_API_KEY="$RAG_API_KEY" RAG_METRICS_TOKEN="$RAG_METRICS_TOKEN" docker compose up -d --wait
 ```
 
-In PowerShell, set `$env:GATEWAY_BIND="0.0.0.0"` and `$env:RAG_API_KEY="..."` before starting, or put them in `.env` (never commit `.env`).
+If metrics are unwanted on the public deployment, replace `RAG_METRICS_TOKEN=...` with `RAG_METRICS_ENABLED=false` (gateway `/metrics` then returns `404`). With metrics enabled and non-loopback exposure, startup **fails closed** when `RAG_METRICS_TOKEN` is missing. Loopback exposure may omit the token while metrics remain enabled.
+
+In PowerShell, set `$env:GATEWAY_BIND="0.0.0.0"`, `$env:RAG_API_KEY="..."`, and `$env:RAG_METRICS_TOKEN="..."` (or `$env:RAG_METRICS_ENABLED="false"`) before starting, or put them in `.env` (never commit `.env`).
 
 | `RAG_AUTH_MODE` | Behavior |
 | --- | --- |
 | `auto` (default) | Loopback with no key: auth not required. Any configured key: auth required. Non-loopback exposure (`RAG_EXPOSURE` not loopback) without a valid key: **startup fails closed**. |
 | `api_key` | Always require a valid key, even on loopback; missing key fails at startup. |
 | `off` | Explicitly disables auth; logs a warning. Use only in trusted local development. |
+
+Non-loopback exposure also requires a metrics token alongside the API key while metrics are enabled, or `RAG_METRICS_ENABLED=false`; see [section 11](#11-configuration-reference).
 
 Key handling and rotation:
 
@@ -892,7 +898,7 @@ Default limits (configurable in `.env` / Compose):
 | Embedding inputs | 1..256 non-empty items (string or array); encoding_format `float` only | `POST /v1/embeddings` |
 | Chat messages/content | 1..32 messages; 32000 chars per message; last user message ≤ query max | `POST /v1/chat/completions`, `RAG_MAX_QUERY_CHARS` |
 
-Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket). Load, benchmark, and soak runs against a running gateway need raised limits for the test stack only (`RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`); see [BENCHMARKS.md](BENCHMARKS.md) and [OPERATIONS.md §4](OPERATIONS.md#4-soak-tests).
+Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket). Load, benchmark, and soak runs against a running gateway need raised limits for the test stack only (`RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`). Ingest-enabled soak runs at concurrency N also need `RAG_MAX_CONCURRENT_INGESTS` >= N (default 1 returns `503 service_unavailable` when busy), or use `--no-ingest`; see [BENCHMARKS.md](BENCHMARKS.md) and [OPERATIONS.md §4](OPERATIONS.md#4-soak-tests).
 
 Validation highlights:
 
@@ -931,6 +937,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 - `GATEWAY_BIND=127.0.0.1`, `GATEWAY_PORT=8080`; Compose maps `GATEWAY_BIND` to `RAG_EXPOSURE`.
 - `RAG_AUTH_MODE=auto`, `RAG_API_KEY`, `RAG_API_KEY_PREVIOUS`, `RAG_ALLOWED_HOSTS`.
 - `RAG_CORS_ALLOWED_ORIGINS` (comma-separated exact http/https origins; default empty = CORS disabled, no CORS headers; invalid values fail startup), `RAG_CORS_MAX_AGE_SECONDS` (`0..86400`, default 600; invalid values fail startup), `RAG_STREAM_TIMEOUT_MS` (SSE async timeout ms, default 180000).
+- `RAG_METRICS_ENABLED` (`true`|`false`, default `true`; gateway-only) and `RAG_METRICS_TOKEN` (16–256 characters, no whitespace/control characters, 32+ recommended; default empty; gateway-only). When metrics are enabled, `/metrics` requires `Authorization: Bearer <token>` if a token is configured; `RAG_METRICS_ENABLED=false` disables `/metrics` (`404`) and removes the token requirement. With metrics enabled and non-loopback exposure, startup fails closed unless `RAG_METRICS_TOKEN` is set; loopback exposure may omit it. Invalid tokens fail startup, and the token is never sent to `ai-python`/Ollama.
 - `RAG_API_KEYS` (JSON array, gateway only), `RAG_API_KEYS_FILE` (UTF-8 JSON file path, mode `600`/restricted permissions; mutually exclusive with `RAG_API_KEYS`) — see section 9.
 - `RAG_MAX_FILE_BYTES`, `RAG_MAX_CHUNKS_PER_DOC`, `RAG_MAX_QUERY_CHARS`, `RAG_MAX_JSON_BYTES`, `RAG_MAX_INGEST_JSON_BYTES`, `RAG_MAX_DOC_IDS`, `RAG_MAX_CONCURRENT_INGESTS`.
 - `RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`.
@@ -961,7 +968,7 @@ If your project name differs (for example due to the folder name or `-p` / `COMP
 
 ### Validated backup/restore scripts (recommended)
 
-The cross-platform scripts automate the manual procedure below with checksum/manifest validation, stop/restart of only the previously running stateful services, and `10001:10001` ownership restoration. They never archive `.env` by default and never run `docker compose down -v`:
+- Container discovery uses `docker compose ps --all -q`, so stopped/exited stack containers are still found for partially stopped stacks (a running container is preferred if multiple IDs exist for a service). Only services that were running are stopped and restarted. The cross-platform scripts automate the manual procedure below with checksum/manifest validation, stop/restart of only the previously running stateful services, and `10001:10001` ownership restoration. They never archive `.env` by default and never run `docker compose down -v`:
 
 ```bash
 # Bash (Linux/macOS/Git Bash; requires Python 3 for manifest JSON)
@@ -1098,16 +1105,18 @@ Soak-test the running stack (public `/v1` path, standard library only; see [OPER
 # Harness tests
 python -m unittest discover -s scripts -p "test_soak.py" -v
 
-# Raise the gateway rate limits for the test stack, then run the soak harness
+# Raise the gateway rate limits and ingest concurrency (>= workers) for the test stack,
+# then run the soak harness. Use --no-ingest for health/query-only runs without raising concurrency.
 RAG_RATE_LIMIT_QUERY_PER_MINUTE=10000 \
 RAG_RATE_LIMIT_INGEST_PER_MINUTE=10000 \
 RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE=10000 \
+RAG_MAX_CONCURRENT_INGESTS=4 \
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 python scripts/soak_test.py --base-url http://localhost:8080 \
   --duration 30 --concurrency 4 --json-report soak-report.json
 ```
 
-The soak harness cycles `/v1/health` and BM25 no-match `/v1/query` requests, periodically ingests/reads/deletes unique `soak-*` documents (disabled by `--no-ingest`), and exits nonzero when the error-rate or p95-latency thresholds are exceeded. Deadline checks are cooperative: an in-flight cycle finishes before its worker exits (bounded by the 10-second per-request timeout), so runs may end slightly after `--duration`. Percentiles use nearest-rank (same as `benchmark.py`); an empty sample is `0.0`. Report-write failures print an error and exit `1`; requests use direct connections ignoring `http_proxy`/`https_proxy`/system proxy settings. On `SIGINT` workers stop, queued failed-delete cleanup is attempted, a partial summary is printed, and the process exits `130` without writing a JSON report or traceback. It never prints or writes the API key: pass `--api-key` or explicitly export `RAG_API_KEY` in the shell (`export RAG_API_KEY="<gateway-api-key>"`; `soak_test.py` does not read `.env`), sent only as `Authorization: Bearer`, never in the URL.
+The soak harness cycles `/v1/health` and BM25 no-match `/v1/query` requests, periodically ingests/reads/deletes unique `soak-*` documents (disabled by `--no-ingest`), and exits nonzero when the error-rate or p95-latency thresholds are exceeded. Periodic ingest cycles share `RAG_MAX_CONCURRENT_INGESTS` with other ingests, so an ingest-enabled soak at `--concurrency 4` needs `RAG_MAX_CONCURRENT_INGESTS` >= 4 (default 1 returns `503 service_unavailable` busy errors) or `--no-ingest`. Deadline checks are cooperative: an in-flight cycle finishes before its worker exits (bounded by the 10-second per-request timeout), so runs may end slightly after `--duration`. Percentiles use nearest-rank (same as `benchmark.py`); an empty sample is `0.0`. Report-write failures print an error and exit `1`; requests use direct connections ignoring `http_proxy`/`https_proxy`/system proxy settings. On `SIGINT` workers stop, queued failed-delete cleanup is attempted, a partial summary is printed, and the process exits `130` without writing a JSON report or traceback. It never prints or writes the API key: pass `--api-key` or explicitly export `RAG_API_KEY` in the shell (`export RAG_API_KEY="<gateway-api-key>"`; `soak_test.py` does not read `.env`), sent only as `Authorization: Bearer`, never in the URL.
 
 ### Testing matrix
 
@@ -1124,7 +1133,7 @@ CI (`.github/workflows/ci.yml`) runs the same assertions on Ubuntu and Windows w
 CI and release:
 
 - `.github/workflows/ci.yml` runs the Linux/Windows unit matrix above (Python, Java, Rust, harness tests, and script tests), validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env` and UI status labels in an Ubuntu-only job, executes a demo-mode Docker smoke test with the local-build overlay that asserts non-root/read-only containers and backup/restore E2E, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, validates hardened `ollama-pull`, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo` and read-only Ollama, and runs the end-to-end smoke test.
-- `.github/workflows/nightly.yml` runs daily (03:00 UTC) and on `workflow_dispatch`: it starts the dev demo stack with raised `RAG_RATE_LIMIT_*` overrides, runs `scripts/soak_test.py` for 15 seconds at concurrency 4, uploads `soak-report.json` whenever it exists, prints stack logs on failure, and removes the disposable stack with `down -v --remove-orphans`.
+- `.github/workflows/nightly.yml` runs daily (03:00 UTC) and on `workflow_dispatch`: it starts the dev demo stack with raised `RAG_RATE_LIMIT_*` overrides and `RAG_MAX_CONCURRENT_INGESTS=4` matching the soak worker concurrency, runs `scripts/soak_test.py` for 15 seconds at concurrency 4, uploads `soak-report.json` whenever it exists, prints stack logs on failure, and removes the disposable stack with `down -v --remove-orphans`.
 - `.github/workflows/security.yml` and `.github/workflows/codeql.yml` run scheduled Trivy, CodeQL, and SBOM checks; see [Supply chain checks, attestations, and dependency updates](#supply-chain-checks-attestations-and-dependency-updates). `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags plus SBOM/provenance attestations.
 
 Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.yaml` when building locally; `docker compose config` works without a `.env` file.
@@ -1133,7 +1142,8 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 
 - **Gateway not ready:** check `docker compose ps` and `docker compose logs gateway-java ai-python engine-rust`; wait for health checks (gateway `start_period` is 30s).
 - **`401 unauthorized`:** set `RAG_API_KEY` as `Authorization: Bearer <key>` or `X-API-Key: <key>`; never append it to the URL. In the UI, enter it in the API key field.
-- **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add a hostname to `RAG_ALLOWED_HOSTS`, add an allowed cross-origin frontend to `RAG_CORS_ALLOWED_ORIGINS` (exact `scheme://host[:port]`; empty keeps CORS disabled), or use `GATEWAY_BIND=0.0.0.0` with a valid key for non-loopback access. Invalid `RAG_CORS_MAX_AGE_SECONDS`/origins fail startup with a configuration error.
+- **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add a hostname to `RAG_ALLOWED_HOSTS`, add an allowed cross-origin frontend to `RAG_CORS_ALLOWED_ORIGINS` (exact `scheme://host[:port]`; empty keeps CORS disabled), or use `GATEWAY_BIND=0.0.0.0` with a valid key and `RAG_METRICS_TOKEN` (or `RAG_METRICS_ENABLED=false`) for non-loopback access. Invalid `RAG_CORS_MAX_AGE_SECONDS`/origins fail startup with a configuration error.
+- **`RAG_METRICS_TOKEN is required when metrics are enabled and RAG_EXPOSURE is not local.`:** non-loopback exposure (`GATEWAY_BIND` not loopback) with metrics enabled (default) fails closed without `RAG_METRICS_TOKEN`; set both `RAG_API_KEY` and `RAG_METRICS_TOKEN` for public exposure, or explicitly set `RAG_METRICS_ENABLED=false`. Loopback exposure may omit the token.
 - **`409 conflict` / `Embedding dimension mismatch`:** you switched demo ↔ external, changed providers with a different embedding dimension, or changed Ollama embedding tier on existing volumes. Back up if needed, run `docker compose down -v` (with all overlays used, including `compose.ollama.yaml` and `compose.dev.yaml`), and start again. Remember `-v` also deletes the `ollama_data` model cache, so re-pull the model locally; see [Switching providers, reset, and dimension 409](#switching-providers-reset-and-dimension-409).
 - **Images fail in demo mode:** image parsing requires an external vision-capable provider; demo returns `501` from `ai-python` and `/v1/ingest` maps it to `502 upstream_unavailable`.
 - **`502 upstream_unavailable` / `503 service_unavailable`:** check service logs and provider credentials/URLs; `/v1` intentionally hides provider details. For `503` with `Retry-After: 1`, an ingest is already running (default concurrency is 1) or an upstream is rate limited/unavailable.

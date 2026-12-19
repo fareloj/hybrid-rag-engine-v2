@@ -516,7 +516,8 @@ class UpsertIngestTest {
 
         Dtos.DocumentRecord doc = realRepository.findById("default", "fresh").orElseThrow();
         assertThat(doc.status()).isEqualTo("FAILED");
-        assertThat(doc.errorMessage()).contains("DB disk full");
+        assertThat(doc.errorMessage()).isEqualTo("Ingest failed.");
+        assertThat(doc.errorMessage()).doesNotContain("DB disk full");
         assertThat(repository.insertProcessingCalls.get()).isEqualTo(1);
         assertThat(repository.markFailedCalls.get()).isEqualTo(1);
         assertThat(rust.indexCalls.get()).isEqualTo(1);

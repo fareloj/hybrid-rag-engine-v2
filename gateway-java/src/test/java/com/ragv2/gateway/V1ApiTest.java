@@ -1071,6 +1071,17 @@ class V1ApiTest {
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("raw secret"))));
 
+        MvcResult legacyFailedDocs = mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].status").value("FAILED"))
+                .andExpect(jsonPath("$[0].error_message").value("Upstream service returned an error."))
+                .andReturn();
+        assertThat(legacyFailedDocs.getResponse().getContentAsString())
+                .doesNotContain("raw secret")
+                .doesNotContain("internal:8001")
+                .doesNotContain("stack trace");
+
         stubSuccessfulParse();
         mockMvc.perform(post("/v1/ingest")
                         .contentType(MediaType.APPLICATION_JSON)

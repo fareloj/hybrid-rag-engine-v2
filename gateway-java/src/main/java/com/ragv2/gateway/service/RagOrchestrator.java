@@ -6,6 +6,8 @@ import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.repository.DocumentRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +27,7 @@ import java.util.regex.Pattern;
 
 @Service
 public class RagOrchestrator {
+    private static final Logger LOG = LoggerFactory.getLogger(RagOrchestrator.class);
     public static final String NO_HITS_ANSWER =
             "No relevant passages found in the indexed knowledge base to answer this question.";
     private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
@@ -326,8 +329,19 @@ public class RagOrchestrator {
                         } catch (RuntimeException ignored) {
                         }
                     }
-                    String message = (ex instanceof UpstreamServiceException u) ? u.getDetail() : ex.getMessage();
-                    repository.markFailed(tenant, docId, message != null ? message : ex.getClass().getSimpleName());
+                    IngestJobService.MappedError mapped = IngestJobService.mapError(ex);
+                    if (ex instanceof UpstreamServiceException upstream) {
+                        LOG.warn("Ingest failed for doc {} ({}): upstream service {} status {}.",
+                                docId, ex.getClass().getSimpleName(),
+                                upstream.getService(), upstream.getStatusCode());
+                    } else if (ex instanceof PayloadTooLargeException
+                            || ex instanceof IllegalArgumentException) {
+                        LOG.warn("Ingest failed for doc {} ({}).", docId, ex.getClass().getSimpleName());
+                    } else {
+                        LOG.error("Ingest failed unexpectedly for doc {} ({}).",
+                                docId, ex.getClass().getName());
+                    }
+                    repository.markFailed(tenant, docId, mapped.message());
                 }
                 throw ex;
             }

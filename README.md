@@ -94,14 +94,16 @@ Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed rep
 
 ## Expose and protect
 
-By default everything binds to loopback (`127.0.0.1:8080`). To expose the gateway on another interface, you **must** set a strong key (32–256 characters, no whitespace/control characters); otherwise the gateway fails at startup:
+By default everything binds to loopback (`127.0.0.1:8080`). To expose the gateway on another interface, you **must** set a strong API key (32–256 characters, no whitespace/control characters) and, while metrics are enabled (the default), a metrics bearer token (16–256 characters; 32+ recommended) — or explicitly disable metrics with `RAG_METRICS_ENABLED=false`; otherwise the gateway fails at startup:
 
 ```bash
-GATEWAY_BIND=0.0.0.0 RAG_API_KEY=$(openssl rand -hex 32) docker compose up -d --wait
+RAG_API_KEY=$(openssl rand -hex 32)
+RAG_METRICS_TOKEN=$(openssl rand -hex 32)
+GATEWAY_BIND=0.0.0.0 RAG_API_KEY="$RAG_API_KEY" RAG_METRICS_TOKEN="$RAG_METRICS_TOKEN" docker compose up -d --wait
 curl -H "Authorization: Bearer $RAG_API_KEY" http://localhost:8080/v1/documents
 ```
 
-Send the key as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement and `RAG_API_KEY_PREVIOUS` supports rotation. Local exposure enforces a `Host`/`Origin` allowlist; cross-origin browser clients can opt in to a configurable CORS origin allowlist (`RAG_CORS_ALLOWED_ORIGINS`, disabled by default with no CORS headers). OpenAI-compatible `/v1/embeddings`, `/v1/chat/completions` (sync and SSE), and `/v1/models` endpoints plus `/v1/query` SSE streaming are available. Put public deployments behind a TLS reverse proxy.
+In PowerShell, set `$env:RAG_API_KEY`, `$env:RAG_METRICS_TOKEN` (or `$env:RAG_METRICS_ENABLED="false"`), and `$env:GATEWAY_BIND="0.0.0.0"` before starting (or put them in `.env`; never commit `.env`). Loopback exposure may omit `RAG_METRICS_TOKEN` while metrics are enabled; non-loopback exposure with metrics enabled requires it at startup (see [docs/USAGE.md](docs/USAGE.md#9-authentication-and-exposure)). Send API keys as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement and `RAG_API_KEY_PREVIOUS` supports rotation. Local exposure enforces a `Host`/`Origin` allowlist; cross-origin browser clients can opt in to a configurable CORS origin allowlist (`RAG_CORS_ALLOWED_ORIGINS`, disabled by default with no CORS headers). OpenAI-compatible `/v1/embeddings`, `/v1/chat/completions` (sync and SSE), and `/v1/models` endpoints plus `/v1/query` SSE streaming are available. Put public deployments behind a TLS reverse proxy.
 
 ## Benchmarks
 

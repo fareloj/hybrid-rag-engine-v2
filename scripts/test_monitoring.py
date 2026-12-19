@@ -24,6 +24,8 @@ ALERTS_YML = REPO_ROOT / "ops" / "monitoring" / "alerts.yml"
 OPERATIONS_MD = REPO_ROOT / "docs" / "OPERATIONS.md"
 README_MD = REPO_ROOT / "README.md"
 USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
+ENV_EXAMPLE = REPO_ROOT / ".env.example"
+NIGHTLY_YML = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
 GATEWAY_EXPOSURE_TEST = (
     REPO_ROOT
     / "gateway-java/src/test/java/com/ragv2/gateway/MetricsExposureTest.java"
@@ -223,6 +225,89 @@ class MonitoringAssetsTest(unittest.TestCase):
     def test_readme_and_usage_link_operations(self) -> None:
         self.assertIn("OPERATIONS.md", read_required(README_MD))
         self.assertIn("OPERATIONS.md", read_required(USAGE_MD))
+
+    def test_metrics_config_and_public_exposure_guidance_documented(self) -> None:
+        readme = read_required(README_MD)
+        usage = read_required(USAGE_MD)
+        env_example = read_required(ENV_EXAMPLE)
+        for name, text in (("README.md", readme), ("docs/USAGE.md", usage)):
+            self.assertIn("RAG_METRICS_TOKEN=$(openssl rand -hex 32)", text, name)
+            self.assertIn("RAG_METRICS_ENABLED=false", text, name)
+        readme_expose = readme.split("## Expose and protect", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("RAG_API_KEY=$(openssl rand -hex 32)", readme_expose)
+        self.assertIn("RAG_METRICS_TOKEN=$(openssl rand -hex 32)", readme_expose)
+        self.assertIn("RAG_METRICS_ENABLED=false", readme_expose)
+        self.assertIn("loopback", readme_expose.lower())
+        usage_expose = usage.split("## 9. Authentication and exposure", 1)[1].split("\n## 10.", 1)[0]
+        self.assertIn("RAG_API_KEY=$(openssl rand -hex 32)", usage_expose)
+        self.assertIn("RAG_METRICS_TOKEN=$(openssl rand -hex 32)", usage_expose)
+        self.assertIn("RAG_METRICS_ENABLED=false", usage_expose)
+        self.assertIn("PowerShell", usage_expose)
+        self.assertIn("RAG_METRICS_TOKEN", usage_expose)
+        self.assertIn("RAG_METRICS_ENABLED", env_example)
+        self.assertIn("RAG_METRICS_TOKEN", env_example)
+        self.assertIn("fails at startup", env_example)
+        config_ref = usage.split("## 11. Configuration reference", 1)[1].split("\n## 12.", 1)[0]
+        for needle in (
+            "RAG_METRICS_ENABLED",
+            "RAG_METRICS_TOKEN",
+            "default `true`",
+            "16–256",
+            "fails closed",
+            "RAG_METRICS_ENABLED=false",
+            "404",
+        ):
+            self.assertIn(needle, config_ref, needle)
+        operations = self.operations
+        for needle in (
+            "RAG_METRICS_TOKEN",
+            "RAG_METRICS_ENABLED=false",
+            "RAG_API_KEY",
+            "fails",
+        ):
+            self.assertIn(needle, operations, needle)
+
+    def test_soak_ingest_concurrency_matches_nightly_and_docs(self) -> None:
+        nightly = read_required(NIGHTLY_YML)
+        concurrency_match = re.search(
+            r"soak_test\.py[^\n]*--concurrency\s+(\d+)", nightly
+        )
+        self.assertIsNotNone(concurrency_match, "nightly soak --concurrency missing")
+        concurrency = int(concurrency_match.group(1))
+        self.assertGreaterEqual(concurrency, 2)
+        stack_step = nightly.split("Start dev demo stack", 1)[1].split(
+            "- name:", 1
+        )[0]
+        ingest_concurrency = re.search(
+            r'(?m)^\s+RAG_MAX_CONCURRENT_INGESTS:\s*["\']?(\d+)["\']?\s*$', stack_step
+        )
+        self.assertIsNotNone(
+            ingest_concurrency, "nightly start step lacks RAG_MAX_CONCURRENT_INGESTS"
+        )
+        self.assertGreaterEqual(int(ingest_concurrency.group(1)), concurrency)
+        for var in (
+            "RAG_RATE_LIMIT_QUERY_PER_MINUTE",
+            "RAG_RATE_LIMIT_INGEST_PER_MINUTE",
+            "RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE",
+        ):
+            self.assertRegex(stack_step, rf"(?m)^\s+{var}:\s*")
+
+        soak_section = self.operations.split("## 4. Soak tests", 1)[1].split(
+            "\n## 5.", 1
+        )[0]
+        recipe_match = re.search(
+            r"RAG_MAX_CONCURRENT_INGESTS=(\d+)[ \t]*\\", soak_section
+        )
+        self.assertIsNotNone(
+            recipe_match, "OPERATIONS soak recipe lacks RAG_MAX_CONCURRENT_INGESTS"
+        )
+        self.assertGreaterEqual(int(recipe_match.group(1)), concurrency)
+        self.assertIn("--no-ingest", soak_section)
+        usage_soak = read_required(USAGE_MD).split(
+            "Soak-test the running stack", 1
+        )[1].split("### Testing matrix", 1)[0]
+        self.assertIn("RAG_MAX_CONCURRENT_INGESTS=4", usage_soak)
+        self.assertIn("--no-ingest", usage_soak)
 
 
 if __name__ == "__main__":

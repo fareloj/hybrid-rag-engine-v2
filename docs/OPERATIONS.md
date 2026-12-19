@@ -50,8 +50,11 @@ ids, query strings, or other high-cardinality/file identifiers):
 - `RAG_METRICS_TOKEN` (16–256 chars, no whitespace/control characters; 32+
   recommended) makes `/metrics` require `Authorization: Bearer <token>`
   (constant-time comparison, `401` with `WWW-Authenticate` on failure).
-- Fail-closed: with metrics enabled and non-local `RAG_EXPOSURE`, startup
-  fails unless a token is set. Local loopback exposure may leave it empty.
+- Fail-closed: with metrics enabled (default) and non-local `RAG_EXPOSURE`,
+  startup fails unless a token is set, alongside the API-key requirement for
+  non-local exposure. Public/non-loopback commands must set both
+  `RAG_API_KEY` and `RAG_METRICS_TOKEN` (or explicitly `RAG_METRICS_ENABLED=false`).
+  Local loopback exposure may leave the metrics token empty.
 - The token is gateway-only: it is never passed to `ai-python` or Ollama and
   never logged. In `ops/monitoring/prometheus.yml`, supply it via
   Prometheus `authorization.credentials_file` (commented example) — never
@@ -118,7 +121,11 @@ Validated scripts stop only the stateful services (`gateway-java`,
 `engine-rust`, plus `ollama` only with `--include-ollama`), archive the
 named volumes with the gateway image as a root helper, checksum the
 archives (SHA-256) and write `manifest.json`, then restart exactly the
-services that were previously running (waiting for health). Restore
+services that were previously running (waiting for health). Container
+discovery uses `docker compose ps --all -q` so stopped/exited containers in
+a partially stopped stack are still found (preferring a running container if
+multiple IDs exist for a service); only previously running services are
+stopped and restarted. Restore
 validates the manifest format, byte sizes, checksums, and tar integrity —
 and that manifest volume names equal the currently discovered volumes —
 **before** stopping anything, then clears each volume, extracts, and
@@ -212,13 +219,18 @@ keyed by HTTP status string or `network_error`), and `by_endpoint`
 `errors`, `p50_ms`, `p95_ms`, and `p99_ms`.
 
 The default gateway limits (60 queries/min, 10 ingests/min) will trigger
-`429` errors under soak load. Start the stack with raised limits (in-memory
-buckets reset on restart) and scope the overrides to that run, for example:
+`429` errors under soak load, and the default ingest concurrency
+(`RAG_MAX_CONCURRENT_INGESTS=1`) returns `503 service_unavailable` busy errors
+for periodic ingest cycles when `--concurrency` is above 1 (default 4). Start
+the stack with raised limits and ingest concurrency >= worker concurrency
+(in-memory buckets reset on restart), or pass `--no-ingest` for a
+health/query-only run; scope the overrides to that run, for example:
 
 ```bash
 RAG_RATE_LIMIT_QUERY_PER_MINUTE=10000 \
 RAG_RATE_LIMIT_INGEST_PER_MINUTE=10000 \
 RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE=10000 \
+RAG_MAX_CONCURRENT_INGESTS=4 \
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 
 # If gateway auth is enabled, export the same key in this shell; the soak
@@ -241,7 +253,8 @@ CI runs the explicit benchmark, soak, and monitoring harness test commands on
 both Ubuntu and Windows; the daily [`nightly.yml`](../.github/workflows/nightly.yml)
 workflow (03:00 UTC schedule plus `workflow_dispatch`, `contents: read`)
 starts the dev demo stack with loopback `127.0.0.1:8080` and the raised
-`RAG_RATE_LIMIT_*` overrides above, runs the soak harness for 15 seconds at
+`RAG_RATE_LIMIT_*` overrides plus `RAG_MAX_CONCURRENT_INGESTS=4` (matching
+concurrency 4), runs the soak harness for 15 seconds at
 concurrency 4 with a JSON report, uploads `soak-report.json` as an artifact
 whenever it exists (even on failure), prints stack logs on failure, and
 always removes the disposable CI stack with `down -v --remove-orphans`.

@@ -130,6 +130,7 @@ function Invoke-ScriptClean {
       'STUB_GATEWAY_ID', 'STUB_RUST_ID', 'STUB_OLLAMA_ID', 'STUB_PROJECT_LABEL',
       'STUB_GATEWAY_VOLUME', 'STUB_RUST_VOLUME', 'STUB_OLLAMA_VOLUME',
       'STUB_GATEWAY_RUNNING', 'STUB_RUST_RUNNING', 'STUB_OLLAMA_RUNNING',
+      'STUB_GATEWAY_STOPPED_ID', 'STUB_RUST_STOPPED_ID',
       'STUB_FAIL_TAR_FOR', 'STUB_FAIL_EXTRACT', 'STUB_FAIL_STOP_FOR', 'STUB_FAIL_START_FOR')) {
     if ($psi.EnvironmentVariables.ContainsKey($name)) { $psi.EnvironmentVariables.Remove($name) }
   }
@@ -156,6 +157,23 @@ function Invoke-ScriptClean {
 }
 
 function Docker-LogText { return (Read-TextFile $script:DockerLog) }
+
+function Invoke-StubDockerText {
+  param([string[]]$StubArgs)
+  $oldPath = $env:PATH
+  $oldStubPs1 = $env:DOCKER_STUB_PS1
+  try {
+    $env:PATH = $script:BinDir + [System.IO.Path]::PathSeparator + $oldPath
+    if ($script:StubPs1) { $env:DOCKER_STUB_PS1 = $script:StubPs1 }
+    $out = & docker @StubArgs 2>&1
+    $lines = @()
+    foreach ($item in @($out)) { if ($null -ne $item) { $lines += [string]$item } }
+    return (($lines -join "`n").Trim())
+  } finally {
+    $env:PATH = $oldPath
+    if ($null -eq $oldStubPs1) { Remove-Item Env:DOCKER_STUB_PS1 -ErrorAction SilentlyContinue } else { $env:DOCKER_STUB_PS1 = $oldStubPs1 }
+  }
+}
 
 function Log-Contains {
   param([string]$Pattern)
@@ -214,7 +232,7 @@ function Invoke-AllCases {
   Check-Eq 'backup dry-run exits 0' ([string]$rc) '0'
   Check-True 'backup dry-run creates no files' (-not (Test-Path -LiteralPath $outDir))
   Check-True 'backup dry-run never stops' (-not (Log-Contains 'stop '))
-  Check-True 'backup dry-run discovers via compose ps' (Log-Contains 'ps -q gateway-java')
+  Check-True 'backup dry-run discovers via compose ps --all' (Log-Contains 'ps --all -q gateway-java')
   Check-Contains 'backup dry-run prints volume plan' $script:OutFile 'ragv2_gateway_data'
   Check-Contains 'backup dry-run uses forward-slash bind plan or volume mount' $script:OutFile ':/backup'
 
@@ -484,6 +502,63 @@ function Invoke-AllCases {
   $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_FAIL_START_FOR = 'gw-container-1' }
   Check-True 'restore start failure exits non-zero' ($rc -ne 0)
   Check-NotContains 'restore start failure prints no success' $script:OutFile 'Restore complete'
+
+  # 28. Stub emulates docker compose ps: stopped containers only with --all.
+  New-Case
+  $oldGwRunning = $env:STUB_GATEWAY_RUNNING
+  try {
+    $env:STUB_GATEWAY_RUNNING = 'false'
+    $composeBaseArgs = @('compose', '--project-directory', $script:RepoRoot, '-f', (Join-Path $script:RepoRoot 'compose.yaml'))
+    $runningOut = Invoke-StubDockerText -StubArgs ($composeBaseArgs + @('ps', '-q', 'gateway-java'))
+    $allOut = Invoke-StubDockerText -StubArgs ($composeBaseArgs + @('ps', '--all', '-q', 'gateway-java'))
+    Check-Eq 'stub compose ps omits stopped container without --all' $runningOut ''
+    Check-Eq 'stub compose ps --all includes stopped container' $allOut 'gw-container-1'
+  } finally {
+    if ($null -eq $oldGwRunning) { Remove-Item Env:STUB_GATEWAY_RUNNING -ErrorAction SilentlyContinue } else { $env:STUB_GATEWAY_RUNNING = $oldGwRunning }
+  }
+
+  # 29. backup with stopped gateway discovers, archives, stops/restarts only rust.
+  New-Case
+  $rc = Invoke-ScriptClean -ScriptPath $script:BackupPath -ScriptArgs @('-Output', (Join-Path $script:CaseDir 'out'), '-Yes') -ExtraEnv @{ STUB_GATEWAY_RUNNING = 'false' }
+  Check-Eq 'backup with stopped gateway exits 0' ([string]$rc) '0'
+  $bdir = Latest-BackupDir (Join-Path $script:CaseDir 'out')
+  Check-True 'backup with stopped gateway writes gateway archive' (Test-Path -LiteralPath (Join-Path $bdir 'gateway-data.tar.gz'))
+  $m = Get-Manifest $bdir
+  Check-Eq 'backup with stopped gateway manifest rust only' (@($m.services_running) -join ',') 'engine-rust'
+  Check-True 'backup stopped gateway is not stopped' (-not (Log-Contains 'stop gw-container-1'))
+  Check-True 'backup running rust is stopped' (Log-Contains 'stop rust-container-1')
+  Check-True 'backup running rust is restarted' (Log-Contains 'start rust-container-1')
+  Check-True 'backup stopped gateway is not started' (-not (Log-Contains 'start gw-container-1'))
+  Check-True 'backup discovery includes stopped containers' (Log-Contains 'ps --all -q gateway-java')
+
+  # 30. restore with stopped gateway discovers, stops/restarts only rust.
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_GATEWAY_RUNNING = 'false' }
+  Check-Eq 'restore with stopped gateway exits 0' ([string]$rc) '0'
+  Check-True 'restore stopped gateway is not stopped' (-not (Log-Contains 'stop gw-container-1'))
+  Check-True 'restore running rust is stopped' (Log-Contains 'stop rust-container-1')
+  Check-True 'restore running rust is restarted' (Log-Contains 'start rust-container-1')
+  Check-True 'restore stopped gateway is not started' (-not (Log-Contains 'start gw-container-1'))
+  Check-True 'restore discovery includes stopped containers' (Log-Contains 'ps --all -q gateway-java')
+
+  # 31. Multiple container IDs: prefer the running container for backup/restore.
+  New-Case
+  $rc = Invoke-ScriptClean -ScriptPath $script:BackupPath -ScriptArgs @('-Output', (Join-Path $script:CaseDir 'out'), '-Yes') -ExtraEnv @{ STUB_GATEWAY_STOPPED_ID = 'gw-stopped-0' }
+  Check-Eq 'backup prefers running container among multiple IDs' ([string]$rc) '0'
+  Check-True 'backup stops running gateway not stopped duplicate' (Log-Contains 'stop gw-container-1')
+  Check-True 'backup never stops stopped duplicate' (-not (Log-Contains 'stop gw-stopped-0'))
+  Check-True 'backup restarts running gateway' (Log-Contains 'start gw-container-1')
+
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_GATEWAY_STOPPED_ID = 'gw-stopped-0' }
+  Check-Eq 'restore prefers running container among multiple IDs' ([string]$rc) '0'
+  Check-True 'restore stops running gateway not stopped duplicate' (Log-Contains 'stop gw-container-1')
+  Check-True 'restore never stops stopped duplicate' (-not (Log-Contains 'stop gw-stopped-0'))
+  Check-True 'restore restarts running gateway' (Log-Contains 'start gw-container-1')
 }
 
 $unixStub = @'
@@ -493,11 +568,21 @@ last=""
 for a in "$@"; do last="$a"; done
 case "${1:-}" in
   compose)
+    all=0
+    for a in "$@"; do case "$a" in --all|-a) all=1 ;; esac; done
     case "$last" in
-      gateway-java) printf '%s\n' "${STUB_GATEWAY_ID:-gw-container-1}" ;;
-      engine-rust) printf '%s\n' "${STUB_RUST_ID:-rust-container-1}" ;;
+      gateway-java)
+        id="${STUB_GATEWAY_ID:-gw-container-1}"
+        stopped="${STUB_GATEWAY_STOPPED_ID:-}"
+        running="${STUB_GATEWAY_RUNNING:-true}" ;;
+      engine-rust)
+        id="${STUB_RUST_ID:-rust-container-1}"
+        stopped="${STUB_RUST_STOPPED_ID:-}"
+        running="${STUB_RUST_RUNNING:-true}" ;;
       *) echo "stub docker: unknown compose service $last" >&2; exit 1 ;;
-    esac ;;
+    esac
+    if [ "$all" = "1" ] && [ -n "$stopped" ]; then printf '%s\n' "$stopped"; fi
+    if [ "$running" = "true" ] || [ "$all" = "1" ]; then if [ -n "$id" ]; then printf '%s\n' "$id"; fi; fi ;;
   ps)
     if [ "${STUB_OLLAMA_ID:-}" = "__EMPTY__" ]; then :;
     elif [ -n "${STUB_OLLAMA_ID+x}" ]; then printf '%s\n' "$STUB_OLLAMA_ID";
@@ -509,6 +594,8 @@ case "${1:-}" in
     id="$last"
     if [ -z "$fmt" ]; then
       case "$id" in
+        "${STUB_GATEWAY_STOPPED_ID:-__none__}") vol="${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}"; dest="/data"; run="false" ;;
+        "${STUB_RUST_STOPPED_ID:-__none__}") vol="${STUB_RUST_VOLUME:-ragv2_rust_index_data}"; dest="/data"; run="false" ;;
         "${STUB_GATEWAY_ID:-gw-container-1}") vol="${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}"; dest="/data"; run="${STUB_GATEWAY_RUNNING:-true}" ;;
         "${STUB_RUST_ID:-rust-container-1}") vol="${STUB_RUST_VOLUME:-ragv2_rust_index_data}"; dest="/data"; run="${STUB_RUST_RUNNING:-true}" ;;
         "${STUB_OLLAMA_ID:-ollama-container-1}") vol="${STUB_OLLAMA_VOLUME:-ragv2_ollama_data}"; dest="/root/.ollama"; run="${STUB_OLLAMA_RUNNING:-true}" ;;
@@ -523,12 +610,15 @@ case "${1:-}" in
       *"com.docker.compose.project"*) printf '%s\n' "${STUB_PROJECT_LABEL:-ragv2}" ;;
       *".Mounts"*)
         case "$id" in
+          "${STUB_GATEWAY_STOPPED_ID:-__none__}") printf '%s:/data\n' "${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}" ;;
+          "${STUB_RUST_STOPPED_ID:-__none__}") printf '%s:/data\n' "${STUB_RUST_VOLUME:-ragv2_rust_index_data}" ;;
           "${STUB_GATEWAY_ID:-gw-container-1}") printf '%s:/data\n' "${STUB_GATEWAY_VOLUME:-ragv2_gateway_data}" ;;
           "${STUB_RUST_ID:-rust-container-1}") printf '%s:/data\n' "${STUB_RUST_VOLUME:-ragv2_rust_index_data}" ;;
           *) printf '%s:/root/.ollama\n' "${STUB_OLLAMA_VOLUME:-ragv2_ollama_data}" ;;
         esac ;;
       *".State.Running"*)
         case "$id" in
+          "${STUB_GATEWAY_STOPPED_ID:-__none__}"|"${STUB_RUST_STOPPED_ID:-__none__}") printf '%s\n' "false" ;;
           "${STUB_GATEWAY_ID:-gw-container-1}") printf '%s\n' "${STUB_GATEWAY_RUNNING:-true}" ;;
           "${STUB_RUST_ID:-rust-container-1}") printf '%s\n' "${STUB_RUST_RUNNING:-true}" ;;
           *) printf '%s\n' "${STUB_OLLAMA_RUNNING:-true}" ;;
@@ -614,10 +704,27 @@ function Last-Arg { param([object[]]$Items) if ($null -eq $Items -or $Items.Coun
 $cmd = ''
 if ($args.Count -gt 0) { $cmd = [string]$args[0] }
 if ($cmd -eq 'compose') {
+  $all = $false
+  foreach ($a in $args) {
+    if ([string]$a -eq '--all' -or [string]$a -eq '-a') { $all = $true }
+  }
   $svc = Last-Arg -Items $args
-  if ($svc -eq 'gateway-java') { Write-Output (Get-StubEnv 'STUB_GATEWAY_ID' 'gw-container-1'); exit 0 }
-  if ($svc -eq 'engine-rust') { Write-Output (Get-StubEnv 'STUB_RUST_ID' 'rust-container-1'); exit 0 }
-  [Console]::Error.WriteLine("stub docker: unknown compose service $svc"); exit 1
+  if ($svc -eq 'gateway-java') {
+    $id = Get-StubEnv 'STUB_GATEWAY_ID' 'gw-container-1'
+    $stopped = Get-StubEnv 'STUB_GATEWAY_STOPPED_ID' ''
+    $running = Get-StubEnv 'STUB_GATEWAY_RUNNING' 'true'
+  } elseif ($svc -eq 'engine-rust') {
+    $id = Get-StubEnv 'STUB_RUST_ID' 'rust-container-1'
+    $stopped = Get-StubEnv 'STUB_RUST_STOPPED_ID' ''
+    $running = Get-StubEnv 'STUB_RUST_RUNNING' 'true'
+  } else {
+    [Console]::Error.WriteLine("stub docker: unknown compose service $svc"); exit 1
+  }
+  $lines = @()
+  if ($all -and $stopped -ne '') { $lines += $stopped }
+  if (($running -eq 'true') -or $all) { if ($id -ne '') { $lines += $id } }
+  if ($lines.Count -gt 0) { Write-Output ($lines -join "`n") }
+  exit 0
 }
 if ($cmd -eq 'ps') {
   $v = [Environment]::GetEnvironmentVariable('STUB_OLLAMA_ID')
@@ -631,19 +738,22 @@ if ($cmd -eq 'inspect') {
   $rustId = Get-StubEnv 'STUB_RUST_ID' 'rust-container-1'
   $ollamaId = Get-StubEnv 'STUB_OLLAMA_ID' 'ollama-container-1'
   if ($ollamaId -eq '__EMPTY__') { $ollamaId = 'ollama-container-1' }
+  $gwStoppedId = Get-StubEnv 'STUB_GATEWAY_STOPPED_ID' ''
+  $rustStoppedId = Get-StubEnv 'STUB_RUST_STOPPED_ID' ''
   $fmt = ''
   for ($i = 0; $i -lt $args.Count; $i++) { if ([string]$args[$i] -eq '-f' -and ($i + 1) -lt $args.Count) { $fmt = [string]$args[$i + 1] } }
   if ($fmt -ne '') {
     if ($fmt.IndexOf('.Image') -ge 0) { Write-Output 'stub-gateway-image'; exit 0 }
     if ($fmt.IndexOf('com.docker.compose.project') -ge 0) { Write-Output (Get-StubEnv 'STUB_PROJECT_LABEL' 'ragv2'); exit 0 }
     if ($fmt.IndexOf('.Mounts') -ge 0) {
-      if ($id -eq $gwId) { Write-Output ((Get-StubEnv 'STUB_GATEWAY_VOLUME' 'ragv2_gateway_data') + ':/data') }
-      elseif ($id -eq $rustId) { Write-Output ((Get-StubEnv 'STUB_RUST_VOLUME' 'ragv2_rust_index_data') + ':/data') }
+      if (($gwStoppedId -ne '' -and $id -eq $gwStoppedId) -or $id -eq $gwId) { Write-Output ((Get-StubEnv 'STUB_GATEWAY_VOLUME' 'ragv2_gateway_data') + ':/data') }
+      elseif (($rustStoppedId -ne '' -and $id -eq $rustStoppedId) -or $id -eq $rustId) { Write-Output ((Get-StubEnv 'STUB_RUST_VOLUME' 'ragv2_rust_index_data') + ':/data') }
       else { Write-Output ((Get-StubEnv 'STUB_OLLAMA_VOLUME' 'ragv2_ollama_data') + ':/root/.ollama') }
       exit 0
     }
     if ($fmt.IndexOf('.State.Running') -ge 0) {
-      if ($id -eq $gwId) { Write-Output (Get-StubEnv 'STUB_GATEWAY_RUNNING' 'true') }
+      if (($gwStoppedId -ne '' -and $id -eq $gwStoppedId) -or ($rustStoppedId -ne '' -and $id -eq $rustStoppedId)) { Write-Output 'false' }
+      elseif ($id -eq $gwId) { Write-Output (Get-StubEnv 'STUB_GATEWAY_RUNNING' 'true') }
       elseif ($id -eq $rustId) { Write-Output (Get-StubEnv 'STUB_RUST_RUNNING' 'true') }
       else { Write-Output (Get-StubEnv 'STUB_OLLAMA_RUNNING' 'true') }
       exit 0
@@ -652,7 +762,9 @@ if ($cmd -eq 'inspect') {
     [Console]::Error.WriteLine("stub docker: unsupported inspect format $fmt"); exit 1
   }
   $vol = 'stub_data'; $dest = '/data'; $runStr = 'true'
-  if ($id -eq $gwId) { $vol = Get-StubEnv 'STUB_GATEWAY_VOLUME' 'ragv2_gateway_data'; $runStr = Get-StubEnv 'STUB_GATEWAY_RUNNING' 'true' }
+  if ($gwStoppedId -ne '' -and $id -eq $gwStoppedId) { $vol = Get-StubEnv 'STUB_GATEWAY_VOLUME' 'ragv2_gateway_data'; $runStr = 'false' }
+  elseif ($rustStoppedId -ne '' -and $id -eq $rustStoppedId) { $vol = Get-StubEnv 'STUB_RUST_VOLUME' 'ragv2_rust_index_data'; $runStr = 'false' }
+  elseif ($id -eq $gwId) { $vol = Get-StubEnv 'STUB_GATEWAY_VOLUME' 'ragv2_gateway_data'; $runStr = Get-StubEnv 'STUB_GATEWAY_RUNNING' 'true' }
   elseif ($id -eq $rustId) { $vol = Get-StubEnv 'STUB_RUST_VOLUME' 'ragv2_rust_index_data'; $runStr = Get-StubEnv 'STUB_RUST_RUNNING' 'true' }
   elseif ($id -eq $ollamaId) { $vol = Get-StubEnv 'STUB_OLLAMA_VOLUME' 'ragv2_ollama_data'; $dest = '/root/.ollama'; $runStr = Get-StubEnv 'STUB_OLLAMA_RUNNING' 'true' }
   $obj = [ordered]@{

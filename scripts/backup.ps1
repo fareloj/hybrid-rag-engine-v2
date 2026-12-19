@@ -89,7 +89,7 @@ function Get-ComposeArgs {
   param([string]$ResolvedProject, [string]$Service)
   $argsList = @('compose', '--project-directory', $script:RepoRoot)
   if ($ResolvedProject -ne '') { $argsList += @('-p', $ResolvedProject) }
-  $argsList += @('-f', (Join-Path $script:RepoRoot 'compose.yaml'), 'ps', '-q', $Service)
+  $argsList += @('-f', (Join-Path $script:RepoRoot 'compose.yaml'), 'ps', '--all', '-q', $Service)
   return $argsList
 }
 
@@ -100,11 +100,25 @@ function Get-ContainerId {
   if ($script:LastDockerCode -ne 0) {
     Die "docker compose ps failed for service '$Service'."
   }
-  $id = Get-FirstLine $output
-  if ($id -eq '') {
-    Die "Container for service '$Service' not found. Is the stack running (docker compose ps)?"
+  $ids = @()
+  if ($output) {
+    foreach ($line in ($output -split "`n")) {
+      $trimmed = $line.Trim()
+      if ($trimmed -ne '') { $ids += $trimmed }
+    }
   }
-  return $id
+  if ($ids.Count -eq 0) {
+    Die "Container for service '$Service' not found. Is the stack running (docker compose ps --all)?"
+  }
+  foreach ($candidate in $ids) {
+    try {
+      $inspect = Get-InspectObject $candidate
+      if (Test-InspectRunning $inspect) { return $candidate }
+    } catch {
+      # Ignore stale/inaccessible candidates while looking for a running one.
+    }
+  }
+  return $ids[0]
 }
 
 function Get-InspectObject {

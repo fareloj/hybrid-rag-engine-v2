@@ -269,10 +269,18 @@ public class ApiExceptionHandler {
             Exception ex,
             HttpServletRequest request
     ) {
+        String path = "";
+        if (request != null) {
+            path = RequestPaths.path(request);
+            int queryIndex = path.indexOf('?');
+            if (queryIndex >= 0) {
+                path = path.substring(0, queryIndex);
+            }
+        }
         LOG.error(
                 "Unhandled request error request_id={} path={} type={}",
                 ProblemDetails.requestId(request),
-                request != null ? request.getRequestURI() : "",
+                path,
                 ex.getClass().getName()
         );
         return problem(

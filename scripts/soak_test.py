@@ -6,7 +6,9 @@ no-match queries, and periodic ingest/read/delete cycles. Prints a summary and
 optionally writes a JSON report atomically. Never prints the API key, headers,
 or request bodies.
 
-Example (after raising gateway rate limits with RAG_RATE_LIMIT_* overrides):
+Example (after raising gateway RAG_RATE_LIMIT_* overrides and
+RAG_MAX_CONCURRENT_INGESTS >= --concurrency for ingest-enabled runs, or
+passing --no-ingest):
     python scripts/soak_test.py --base-url http://localhost:8080 \
         --duration 15 --concurrency 4 --json-report soak-report.json
 """
@@ -65,7 +67,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Stdlib-only soak harness for the published Hybrid RAG Engine v2 "
             "gateway (/v1/health, /v1/query bm25 no-match, and periodic unique "
-            "ingest/read/delete cycles). Raise RAG_RATE_LIMIT_* for load runs."
+            "ingest/read/delete cycles). Raise RAG_RATE_LIMIT_* for load runs and "
+            "RAG_MAX_CONCURRENT_INGESTS >= --concurrency for ingest-enabled soak "
+            "runs (or pass --no-ingest)."
         ),
     )
     parser.add_argument(

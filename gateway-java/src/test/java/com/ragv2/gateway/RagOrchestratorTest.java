@@ -249,27 +249,87 @@ class RagOrchestratorTest {
                 .setResponseCode(402)
                 .setHeader("Content-Type", "application/json")
                 .setBody("""
-                        {"detail":"Your balance is empty"}
+                        {"detail":"Your balance is empty for key sk-secret http://internal:8001"}
                         """));
 
-        assertThatThrownBy(() -> orchestrator.ingest(
-                "fail.md",
-                "text/markdown",
-                "Some content.".getBytes(StandardCharsets.UTF_8)
-        ))
-                .isInstanceOf(UpstreamServiceException.class)
-                .satisfies(ex -> {
-                    UpstreamServiceException u = (UpstreamServiceException) ex;
-                    assertThat(u.getStatusCode()).isEqualTo(402);
-                    assertThat(u.getDetail()).contains("balance is empty");
-                });
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(RagOrchestrator.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThatThrownBy(() -> orchestrator.ingest(
+                    "fail.md",
+                    "text/markdown",
+                    "Some content.".getBytes(StandardCharsets.UTF_8)
+            ))
+                    .isInstanceOf(UpstreamServiceException.class)
+                    .satisfies(ex -> {
+                        UpstreamServiceException u = (UpstreamServiceException) ex;
+                        assertThat(u.getStatusCode()).isEqualTo(402);
+                        assertThat(u.getDetail()).contains("balance is empty");
+                    });
+        } finally {
+            logger.detachAppender(appender);
+        }
 
         List<Dtos.DocumentRecord> docs = repository.findAll("default");
         assertThat(docs).anySatisfy(d -> {
             assertThat(d.filename()).isEqualTo("fail.md");
             assertThat(d.status()).isEqualTo("FAILED");
-            assertThat(d.errorMessage()).contains("balance is empty");
+            assertThat(d.errorMessage()).isEqualTo("Upstream service returned an error.");
+            assertThat(d.errorMessage())
+                    .doesNotContain("balance")
+                    .doesNotContain("sk-secret")
+                    .doesNotContain("internal:8001");
         });
+        assertThat(appender.list).isNotEmpty();
+        for (ch.qos.logback.classic.spi.ILoggingEvent event : appender.list) {
+            assertThat(event.getFormattedMessage())
+                    .contains("UpstreamServiceException")
+                    .contains("ai-python")
+                    .doesNotContain("balance")
+                    .doesNotContain("sk-secret")
+                    .doesNotContain("internal:8001");
+        }
+    }
+
+    @Test
+    void syncIngestMapsTemporaryUpstreamAndConflictErrorsToFixedMessages() {
+        Dtos.DocumentRecord failed503 = failedSyncIngest(
+                "tmp.md",
+                new UpstreamServiceException(503, "ai-python", "provider sk-hidden http://internal:8001"));
+        assertThat(failed503.errorMessage()).isEqualTo("Upstream service is temporarily unavailable.");
+        assertThat(failed503.errorMessage()).doesNotContain("sk-hidden").doesNotContain("internal:8001");
+
+        Dtos.DocumentRecord failed409 = failedSyncIngest(
+                "dim.md",
+                new UpstreamServiceException(409, "engine-rust", "raw dimension secret"));
+        assertThat(failed409.errorMessage()).isEqualTo("Embedding dimension mismatch.");
+        assertThat(failed409.errorMessage()).doesNotContain("raw dimension secret");
+    }
+
+    private Dtos.DocumentRecord failedSyncIngest(String filename, RuntimeException failure) {
+        UpsertIngestTest.FakeAiPythonClient ai = new UpsertIngestTest.FakeAiPythonClient();
+        ai.embedFn = texts -> {
+            throw failure;
+        };
+        UpsertIngestTest.FakeEngineRustClient rust = new UpsertIngestTest.FakeEngineRustClient();
+        UpsertIngestTest.TrackingRepository repo =
+                new UpsertIngestTest.TrackingRepository(repository);
+        RagOrchestrator testOrchestrator = new RagOrchestrator(new AppProperties(
+                aiPythonServer.url("/").toString(),
+                engineRustServer.url("/").toString(),
+                800,
+                120,
+                20L * 1024 * 1024
+        ), repo, ai, rust);
+        String docId = filename.replace(".", "-");
+        assertThatThrownBy(() -> testOrchestrator.ingestWithDocId(
+                "default", docId, filename, "text/markdown", "content".getBytes(StandardCharsets.UTF_8)
+        )).isInstanceOf(failure.getClass());
+        return repository.findById("default", docId).orElseThrow();
     }
 
     @Test

@@ -1,12 +1,19 @@
 package com.ragv2.gateway;
 
 import com.ragv2.gateway.controller.ApiExceptionHandler;
+import com.ragv2.gateway.controller.ProblemDetails;
 import com.ragv2.gateway.controller.RequestContextFilter;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.PayloadTooLargeException;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -238,12 +245,15 @@ class ProblemDetailsHandlingTest {
 
     @Test
     void v1CatchAllReturnsSanitized500Problem() throws Exception {
-        MvcResult result = mockMvc.perform(get("/v1/test/boom").header("X-Request-Id", "req-boom"))
+        MvcResult result = mockMvc.perform(get("/v1/test/boom")
+                        .queryParam("token", "query-secret-789")
+                        .header("X-Request-Id", "req-boom"))
                 .andExpect(status().isInternalServerError())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.code").value("internal_error"))
                 .andExpect(jsonPath("$.detail").value("An unexpected error occurred."))
                 .andExpect(jsonPath("$.request_id").value("req-boom"))
+                .andExpect(jsonPath("$.instance").value("/v1/test/boom"))
                 .andReturn();
 
         String body = result.getResponse().getContentAsString();
@@ -252,7 +262,44 @@ class ProblemDetailsHandlingTest {
                 .doesNotContain("SQL")
                 .doesNotContain("RuntimeException")
                 .doesNotContain("internal:8002")
+                .doesNotContain("query-secret-789")
                 .doesNotContain("at com.ragv2");
+    }
+
+    @Test
+    void unexpectedErrorLogAndInstanceUseCanonicalPathWithoutQuery() throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger(ApiExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            MockHttpServletRequest raw = new MockHttpServletRequest("GET", "/v1/test/boom") {
+                @Override
+                public String getRequestURI() {
+                    return "/v1;matrix=1/test/boom?token=query-secret-raw";
+                }
+            };
+            raw.setAttribute(ProblemDetails.REQUEST_ID_ATTRIBUTE, "req-raw-boom");
+            ResponseEntity<Map<String, Object>> response = new ApiExceptionHandler()
+                    .handleUnexpected(new IllegalStateException("secret detail"), raw);
+
+            assertThat(response.getBody()).isNotNull();
+            assertThat(response.getBody().get("instance")).isEqualTo("/v1/test/boom");
+            assertThat(String.valueOf(response.getBody()))
+                    .doesNotContain("query-secret-raw")
+                    .doesNotContain("matrix=1");
+            assertThat(appender.list).isNotEmpty();
+            for (ILoggingEvent event : appender.list) {
+                assertThat(event.getFormattedMessage())
+                        .contains("request_id=req-raw-boom")
+                        .contains("path=/v1/test/boom")
+                        .doesNotContain("query-secret-raw")
+                        .doesNotContain("?");
+            }
+        } finally {
+            logger.detachAppender(appender);
+        }
+        assertThat(ProblemDetails.instance(null)).isEqualTo("/");
     }
 
     @Test

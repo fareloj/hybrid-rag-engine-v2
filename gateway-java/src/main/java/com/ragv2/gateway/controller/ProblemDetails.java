@@ -68,8 +68,12 @@ public final class ProblemDetails {
         if (request == null) {
             return "/";
         }
-        String uri = request.getRequestURI();
-        return uri == null || uri.isBlank() ? "/" : uri;
+        String uri = RequestPaths.path(request);
+        int queryIndex = uri.indexOf('?');
+        if (queryIndex >= 0) {
+            uri = uri.substring(0, queryIndex);
+        }
+        return uri.isBlank() ? "/" : uri;
     }
 
     public static ResponseEntity<Map<String, Object>> responseEntity(
