@@ -664,4 +664,114 @@ class RagOrchestratorTest {
         assertThat(noneBody.has("rerank_lambda")).isTrue();
         assertThat(noneBody.path("rerank_lambda").isNull()).isTrue();
     }
+
+    @Test
+    void retrieveReturnsHitsWithoutGeneratingAndQueryWithUsageExposesUsage() throws Exception {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"vectors\":[[0.1,0.2]],\"model\":\"m\",\"dim\":2}"));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[{"chunk_id":"c0","doc_id":"doc-a","filename":"faq.md","index":0,
+                         "text":"Warranty 12 months.","score":0.9,"vector_score":0.8,"bm25_score":0.7}]}
+                        """));
+
+        RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(
+                "tenant-retrieve",
+                new Dtos.QueryRequest("  Warranty?  ", 5, "hybrid", null));
+        assertThat(retrieval.question()).isEqualTo("Warranty?");
+        assertThat(retrieval.mode()).isEqualTo("hybrid");
+        assertThat(retrieval.hits()).hasSize(1);
+        assertThat(retrieval.sources()).hasSize(1);
+        assertThat(retrieval.sources().get(0).citationId()).isEqualTo(1);
+        assertThat(retrieval.sources().get(0).docId()).isEqualTo("doc-a");
+        assertThat(retrieval.sources().get(0).snippet()).isEqualTo("Warranty 12 months.");
+        assertThat(retrieval.embedMs()).isGreaterThanOrEqualTo(0L);
+        assertThat(retrieval.searchMs()).isGreaterThanOrEqualTo(0L);
+        assertThat(aiPythonServer.getRequestCount()).isEqualTo(1);
+        assertThat(engineRustServer.getRequestCount()).isEqualTo(1);
+        RecordedRequest searchReq = engineRustServer.takeRequest();
+        assertThat(searchReq.getBody().readUtf8()).contains("\"tenant_id\":\"tenant-retrieve\"");
+
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"vectors\":[[0.1,0.2]],\"model\":\"m\",\"dim\":2}"));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[{"chunk_id":"c0","doc_id":"doc-a","filename":"faq.md","index":0,
+                         "text":"Warranty 12 months.","score":0.9,"vector_score":0.8,"bm25_score":0.7}]}
+                        """));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"answer":"Answer [1]","model":"gen-model",
+                         "usage":{"prompt_tokens":5,"completion_tokens":7,"total_tokens":12}}
+                        """));
+
+        RagOrchestrator.QueryOutcome outcome = orchestrator.queryWithUsage(
+                "tenant-retrieve",
+                new Dtos.QueryRequest("Warranty?", 5, "hybrid", null));
+        assertThat(outcome.response().answer()).isEqualTo("Answer [1]");
+        assertThat(outcome.response().model()).isEqualTo("gen-model");
+        assertThat(outcome.response().mode()).isEqualTo("hybrid");
+        assertThat(outcome.response().sources()).hasSize(1);
+        assertThat(outcome.usage()).containsEntry("prompt_tokens", 5)
+                .containsEntry("completion_tokens", 7)
+                .containsEntry("total_tokens", 12);
+        assertThat(aiPythonServer.getRequestCount()).isEqualTo(3);
+
+        List<Dtos.GenerateChunk> chunks = orchestrator.generateChunks(retrieval);
+        assertThat(chunks).extracting(Dtos.GenerateChunk::citationId).containsExactly(1);
+        assertThat(chunks.get(0).filename()).isEqualTo("faq.md");
+        assertThat(chunks.get(0).text()).isEqualTo("Warranty 12 months.");
+    }
+
+    @Test
+    void streamAnswerDelegatesToStreamingEndpointAndForwardsEvents() throws Exception {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"vectors\":[[0.1,0.2]],\"model\":\"m\",\"dim\":2}"));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[{"chunk_id":"c0","doc_id":"doc-a","filename":"faq.md","index":0,
+                         "text":"Warranty 12 months.","score":0.9,"vector_score":0.8,"bm25_score":0.7}]}
+                        """));
+        RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(
+                "tenant-stream",
+                new Dtos.QueryRequest("Stream?", 5, "hybrid", null));
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("""
+                        data: {"type":"delta","text":"Hi"}
+
+                        data: {"type":"done","model":"stream-model","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}
+
+                        """));
+
+        List<String> deltas = new java.util.ArrayList<>();
+        List<String> doneModels = new java.util.ArrayList<>();
+        orchestrator.streamAnswer(retrieval, new AiPythonClient.StreamHandler() {
+            @Override
+            public void onDelta(String text) {
+                deltas.add(text);
+            }
+
+            @Override
+            public void onDone(String model, Map<String, Object> usage) {
+                doneModels.add(model);
+            }
+        });
+        assertThat(deltas).containsExactly("Hi");
+        assertThat(doneModels).containsExactly("stream-model");
+        // Drain previously recorded embed and search requests to reach the stream request.
+        RecordedRequest embedReq = aiPythonServer.takeRequest();
+        RecordedRequest streamReq = aiPythonServer.takeRequest();
+        JsonNode streamBody = MAPPER.readTree(streamReq.getBody().readUtf8());
+        assertThat(streamBody.path("question").asText()).isEqualTo("Stream?");
+        assertThat(streamBody.path("chunks").get(0).path("citation_id").asInt()).isEqualTo(1);
+        assertThat(embedReq.getPath()).isEqualTo("/embed");
+    }
 }

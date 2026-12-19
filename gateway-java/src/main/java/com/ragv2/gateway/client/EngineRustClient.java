@@ -5,8 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -47,10 +49,18 @@ public class EngineRustClient {
                 .build();
     }
 
+    private static void applyRequestId(HttpHeaders headers) {
+        String requestId = MDC.get("request_id");
+        if (requestId != null && !requestId.isBlank()) {
+            headers.set("X-Request-Id", requestId);
+        }
+    }
+
     public Map<String, Object> health() {
         try {
             return restClient.get()
                     .uri("/health")
+                    .headers(EngineRustClient::applyRequestId)
                     .retrieve()
                     .body(new ParameterizedTypeReference<>() {});
         } catch (Exception ex) {
@@ -62,6 +72,7 @@ public class EngineRustClient {
         try {
             return restClient.post()
                     .uri("/chunk")
+                    .headers(EngineRustClient::applyRequestId)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(request)
                     .retrieve()
@@ -77,6 +88,7 @@ public class EngineRustClient {
         try {
             return restClient.post()
                     .uri("/index")
+                    .headers(EngineRustClient::applyRequestId)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(request)
                     .retrieve()
@@ -92,6 +104,7 @@ public class EngineRustClient {
         try {
             return restClient.post()
                     .uri("/search")
+                    .headers(EngineRustClient::applyRequestId)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(request)
                     .retrieve()
@@ -107,6 +120,7 @@ public class EngineRustClient {
         try {
             return restClient.delete()
                     .uri("/documents/{docId}?tenant_id={tenantId}", docId, tenantId)
+                    .headers(EngineRustClient::applyRequestId)
                     .retrieve()
                     .body(Dtos.DeleteIndexResponse.class);
         } catch (RestClientResponseException ex) {

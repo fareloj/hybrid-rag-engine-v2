@@ -579,6 +579,32 @@ class V1ValidationTest {
     }
 
     @Test
+    void parseQueryJsonAcceptsOptionalBooleanStream() throws Exception {
+        com.ragv2.gateway.config.LimitsProperties limits =
+                new com.ragv2.gateway.config.LimitsProperties(4000, 65536, 22020096, 100, 1, 60, 10, 30);
+        assertThat(com.ragv2.gateway.controller.V1Validation
+                .parseQueryJson(MAPPER.readTree("{\"question\":\"q\"}"), limits).stream()).isFalse();
+        assertThat(com.ragv2.gateway.controller.V1Validation
+                .parseQueryJson(MAPPER.readTree("{\"question\":\"q\",\"stream\":null}"), limits).stream()).isFalse();
+        assertThat(com.ragv2.gateway.controller.V1Validation
+                .parseQueryJson(MAPPER.readTree("{\"question\":\"q\",\"stream\":true}"), limits).stream()).isTrue();
+        assertThat(com.ragv2.gateway.controller.V1Validation
+                .parseQueryJson(MAPPER.readTree("{\"question\":\"q\",\"stream\":false}"), limits).stream()).isFalse();
+        for (String body : List.of(
+                "{\"question\":\"q\",\"stream\":\"true\"}",
+                "{\"question\":\"q\",\"stream\":1}",
+                "{\"question\":\"q\",\"stream\":[]}",
+                "{\"question\":\"q\",\"stream\":{}}"
+        )) {
+            assertThatThrownBy(() -> com.ragv2.gateway.controller.V1Validation
+                    .parseQueryJson(MAPPER.readTree(body), limits))
+                    .as("body=%s", body)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Field 'stream' must be a boolean.");
+        }
+    }
+
+    @Test
     void validateJobIdAcceptsOnlyCanonicalUuids() {
         String valid = "550e8400-e29b-41d4-a716-446655440000";
         assertThat(com.ragv2.gateway.controller.V1Validation.validateJobId(valid)).isEqualTo(valid);

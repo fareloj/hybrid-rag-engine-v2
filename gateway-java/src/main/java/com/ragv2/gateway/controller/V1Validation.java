@@ -37,7 +37,7 @@ public final class V1Validation {
     private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id", "metadata");
     private static final Set<String> QUERY_FIELDS = Set.of(
             "question", "top_k", "mode", "doc_ids", "metadata_filters",
-            "vector_weight", "bm25_weight", "rerank", "rerank_lambda"
+            "vector_weight", "bm25_weight", "rerank", "rerank_lambda", "stream"
     );
 
     private V1Validation() {
@@ -298,6 +298,14 @@ public final class V1Validation {
         if ("mmr".equals(rerank) && rerankLambda == null) {
             rerankLambda = 0.7;
         }
+        boolean stream = false;
+        JsonNode streamNode = body.get("stream");
+        if (streamNode != null && !streamNode.isNull()) {
+            if (!streamNode.isBoolean()) {
+                throw new IllegalArgumentException("Field 'stream' must be a boolean.");
+            }
+            stream = streamNode.booleanValue();
+        }
         return new V1Dtos.QueryRequest(
                 question,
                 topK,
@@ -307,7 +315,8 @@ public final class V1Validation {
                 vectorWeight,
                 bm25Weight,
                 rerank,
-                rerankLambda
+                rerankLambda,
+                stream
         );
     }
 

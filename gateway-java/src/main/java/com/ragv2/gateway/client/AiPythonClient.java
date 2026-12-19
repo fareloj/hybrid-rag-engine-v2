@@ -1,10 +1,12 @@
 package com.ragv2.gateway.client;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
@@ -17,7 +19,13 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -26,8 +34,17 @@ import java.util.Map;
 public class AiPythonClient {
     private static final String SERVICE = "ai-python";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int MAX_STREAM_ERROR_BODY_BYTES = 64 * 1024;
+    private static final String REQUEST_ID_MDC_KEY = "request_id";
+    private static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     private final RestClient restClient;
+
+    public interface StreamHandler {
+        void onDelta(String text);
+
+        void onDone(String model, Map<String, Object> usage);
+    }
 
     @Autowired
     public AiPythonClient(AppProperties properties) {
@@ -55,6 +72,7 @@ public class AiPythonClient {
         try {
             return restClient.get()
                     .uri("/health")
+                    .headers(headers -> applyRequestId(headers::set))
                     .retrieve()
                     .body(new ParameterizedTypeReference<>() {});
         } catch (Exception ex) {
@@ -73,9 +91,9 @@ public class AiPythonClient {
         body.add("file", resource);
 
         try {
-            return restClient.post()
+            return withRequestId(restClient.post()
                     .uri("/parse")
-                    .contentType(MediaType.MULTIPART_FORM_DATA)
+                    .contentType(MediaType.MULTIPART_FORM_DATA))
                     .body(body)
                     .retrieve()
                     .body(Dtos.ParseResponse.class);
@@ -88,9 +106,9 @@ public class AiPythonClient {
 
     public Dtos.EmbedResponse embed(List<String> texts) {
         try {
-            return restClient.post()
+            return withRequestId(restClient.post()
                     .uri("/embed")
-                    .contentType(MediaType.APPLICATION_JSON)
+                    .contentType(MediaType.APPLICATION_JSON))
                     .body(new Dtos.EmbedRequest(texts))
                     .retrieve()
                     .body(Dtos.EmbedResponse.class);
@@ -103,9 +121,9 @@ public class AiPythonClient {
 
     public Dtos.GenerateResponse generate(String question, List<Dtos.GenerateChunk> chunks) {
         try {
-            return restClient.post()
+            return withRequestId(restClient.post()
                     .uri("/generate")
-                    .contentType(MediaType.APPLICATION_JSON)
+                    .contentType(MediaType.APPLICATION_JSON))
                     .body(new Dtos.GenerateRequest(question, chunks))
                     .retrieve()
                     .body(Dtos.GenerateResponse.class);
@@ -116,20 +134,173 @@ public class AiPythonClient {
         }
     }
 
-    private UpstreamServiceException translate(RestClientResponseException ex) {
-        String raw = ex.getResponseBodyAsString();
-        String detail = raw;
-        try {
-            JsonNode node = MAPPER.readTree(raw);
-            if (node.has("detail")) {
-                JsonNode detailNode = node.get("detail");
-                detail = detailNode.isTextual() ? detailNode.asText() : detailNode.toString();
+    public void streamGenerate(String question, List<Dtos.GenerateChunk> chunks, StreamHandler handler) {
+        withRequestId(restClient.post()
+                .uri("/generate/stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM))
+                .body(new Dtos.GenerateRequest(question, chunks))
+                .exchange((request, response) -> {
+                    if (response.getStatusCode().is2xxSuccessful()) {
+                        parseEventStream(response.getBody(), handler);
+                        return null;
+                    }
+                    int status = response.getStatusCode().value();
+                    String raw;
+                    try (InputStream body = response.getBody()) {
+                        raw = readBoundedUtf8(body, MAX_STREAM_ERROR_BODY_BYTES);
+                    } catch (IOException ex) {
+                        throw new UpstreamServiceException(
+                                502, SERVICE, "Streaming generation service is unavailable.");
+                    }
+                    throw translateStatus(status, raw, response.getStatusText());
+                });
+    }
+
+    private static RestClient.RequestBodySpec withRequestId(RestClient.RequestBodySpec spec) {
+        String requestId = MDC.get(REQUEST_ID_MDC_KEY);
+        if (requestId != null && !requestId.isBlank()) {
+            spec.header(REQUEST_ID_HEADER, requestId);
+        }
+        return spec;
+    }
+
+    private static void applyRequestId(java.util.function.BiConsumer<String, String> headerSetter) {
+        String requestId = MDC.get(REQUEST_ID_MDC_KEY);
+        if (requestId != null && !requestId.isBlank()) {
+            headerSetter.accept(REQUEST_ID_HEADER, requestId);
+        }
+    }
+
+    private void parseEventStream(InputStream body, StreamHandler handler) {
+        boolean doneSeen = false;
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(body, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.endsWith("\r")) {
+                    line = line.substring(0, line.length() - 1);
+                }
+                if (line.isBlank() || !line.startsWith("data:")) {
+                    continue;
+                }
+                String payload = line.substring(5).trim();
+                JsonNode event;
+                try {
+                    event = MAPPER.readTree(payload);
+                } catch (Exception ex) {
+                    throw malformedStream();
+                }
+                if (event == null || !event.isObject()) {
+                    throw malformedStream();
+                }
+                JsonNode typeNode = event.get("type");
+                if (typeNode == null || !typeNode.isTextual()) {
+                    throw malformedStream();
+                }
+                String type = typeNode.textValue();
+                if ("delta".equals(type)) {
+                    JsonNode textNode = event.get("text");
+                    if (textNode == null || !textNode.isTextual()) {
+                        throw malformedStream();
+                    }
+                    handler.onDelta(textNode.textValue());
+                } else if ("done".equals(type)) {
+                    String model = null;
+                    JsonNode modelNode = event.get("model");
+                    if (modelNode != null && !modelNode.isNull()) {
+                        if (!modelNode.isTextual()) {
+                            throw malformedStream();
+                        }
+                        model = modelNode.textValue();
+                    }
+                    Map<String, Object> usage = null;
+                    JsonNode usageNode = event.get("usage");
+                    if (usageNode != null && !usageNode.isNull()) {
+                        if (!usageNode.isObject()) {
+                            throw malformedStream();
+                        }
+                        try {
+                            usage = MAPPER.convertValue(
+                                    usageNode, new TypeReference<Map<String, Object>>() {});
+                        } catch (IllegalArgumentException ex) {
+                            throw malformedStream();
+                        }
+                    }
+                    handler.onDone(model, usage);
+                    doneSeen = true;
+                    return;
+                } else if ("error".equals(type)) {
+                    int status = 502;
+                    JsonNode statusNode = event.get("status");
+                    if (statusNode != null && !statusNode.isNull()) {
+                        if (!statusNode.isIntegralNumber()) {
+                            throw malformedStream();
+                        }
+                        status = statusNode.asInt();
+                    }
+                    JsonNode messageNode = event.get("message");
+                    if (messageNode == null || !messageNode.isTextual()) {
+                        throw malformedStream();
+                    }
+                    throw new UpstreamServiceException(status, SERVICE, messageNode.textValue());
+                } else {
+                    throw malformedStream();
+                }
             }
-        } catch (Exception ignored) {
+        } catch (IOException ex) {
+            throw new UpstreamServiceException(502, SERVICE, "Streaming generation service is unavailable.");
+        }
+        if (!doneSeen) {
+            throw new UpstreamServiceException(
+                    502, SERVICE, "Streaming generation API ended unexpectedly.");
+        }
+    }
+
+    private static UpstreamServiceException malformedStream() {
+        return new UpstreamServiceException(
+                502, SERVICE, "Streaming generation API returned malformed data.");
+    }
+
+    private static String readBoundedUtf8(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int total = 0;
+        int read;
+        while (total < maxBytes && (read = input.read(buffer)) != -1) {
+            int remaining = maxBytes - total;
+            int toWrite = Math.min(read, remaining);
+            out.write(buffer, 0, toWrite);
+            total += toWrite;
+            if (toWrite < read) {
+                break;
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    UpstreamServiceException translateStatus(int status, String raw, String statusText) {
+        String detail = raw;
+        if (raw != null && !raw.isBlank()) {
+            try {
+                JsonNode node = MAPPER.readTree(raw);
+                if (node != null && node.has("detail")) {
+                    JsonNode detailNode = node.get("detail");
+                    detail = detailNode.isTextual() ? detailNode.asText() : detailNode.toString();
+                }
+            } catch (Exception ignored) {
+            }
         }
         if (detail == null || detail.isBlank()) {
-            detail = ex.getStatusText();
+            detail = statusText;
         }
-        return new UpstreamServiceException(ex.getStatusCode().value(), SERVICE, detail);
+        if (detail == null || detail.isBlank()) {
+            detail = "Upstream service error.";
+        }
+        return new UpstreamServiceException(status, SERVICE, detail);
+    }
+
+    private UpstreamServiceException translate(RestClientResponseException ex) {
+        return translateStatus(ex.getStatusCode().value(), ex.getResponseBodyAsString(), ex.getStatusText());
     }
 }

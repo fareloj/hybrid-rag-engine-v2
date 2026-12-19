@@ -24,6 +24,8 @@ import java.util.regex.Pattern;
 
 @Service
 public class RagOrchestrator {
+    public static final String NO_HITS_ANSWER =
+            "No relevant passages found in the indexed knowledge base to answer this question.";
     private static final Set<String> SUPPORTED_EXTS = Set.of(".pdf", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp");
     private static final Set<String> VALID_MODES = Set.of("hybrid", "vector", "bm25");
     private static final Pattern DOC_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
@@ -362,15 +364,65 @@ public class RagOrchestrator {
         return deleteDocumentIfPresent("default", docId);
     }
 
+    public record RetrievalResult(
+            String question,
+            String mode,
+            List<Dtos.SearchHit> hits,
+            List<Dtos.SourceCitation> sources,
+            long embedMs,
+            long searchMs
+    ) {
+    }
+
+    public record QueryOutcome(
+            Dtos.QueryResponse response,
+            Map<String, Object> usage
+    ) {
+    }
+
     public Dtos.QueryResponse query(Dtos.QueryRequest request) {
         return query("default", request);
     }
 
     public Dtos.QueryResponse query(String tenantId, Dtos.QueryRequest request) {
+        return queryWithUsage(tenantId, request).response();
+    }
+
+    public QueryOutcome queryWithUsage(String tenantId, Dtos.QueryRequest request) {
+        long totalStart = System.nanoTime();
+        RetrievalResult result = retrieve(tenantId, request);
+        if (result.hits().isEmpty()) {
+            Dtos.QueryResponse response = new Dtos.QueryResponse(
+                    NO_HITS_ANSWER,
+                    null,
+                    result.mode(),
+                    List.of(),
+                    new Dtos.QueryTimings(
+                            result.embedMs(), result.searchMs(), 0L, elapsedMs(totalStart))
+            );
+            return new QueryOutcome(response, null);
+        }
+        long t2 = System.nanoTime();
+        Dtos.GenerateResponse generated =
+                aiPythonClient.generate(result.question(), generateChunks(result));
+        long generateMs = elapsedMs(t2);
+        Dtos.QueryResponse response = new Dtos.QueryResponse(
+                generated.answer(),
+                generated.model(),
+                result.mode(),
+                result.sources(),
+                new Dtos.QueryTimings(
+                        result.embedMs(), result.searchMs(), generateMs, elapsedMs(totalStart))
+        );
+        return new QueryOutcome(response, generated.usage());
+    }
+
+    public RetrievalResult retrieve(String tenantId, Dtos.QueryRequest request) {
         String tenant = tenantOrDefault(tenantId);
         if (request == null || request.question() == null || request.question().isBlank()) {
             throw new IllegalArgumentException("Question must not be empty.");
         }
+        String question = request.question().trim();
 
         int topK = request.topK() == null ? 5 : Math.max(1, Math.min(20, request.topK()));
         String mode = request.mode() == null || request.mode().isBlank()
@@ -382,15 +434,14 @@ public class RagOrchestrator {
 
         List<String> docIds = (request.docIds() == null || request.docIds().isEmpty()) ? null : request.docIds();
 
-        long totalStart = System.nanoTime();
         long embedMs = 0L;
         List<Double> queryVector = null;
 
         if (!"bm25".equals(mode)) {
             long t0 = System.nanoTime();
-            Dtos.EmbedResponse embedResp = aiPythonClient.embed(List.of(request.question().trim()));
+            Dtos.EmbedResponse embedResp = aiPythonClient.embed(List.of(question));
             embedMs = elapsedMs(t0);
-            if (embedResp.vectors() == null || embedResp.vectors().isEmpty()) {
+            if (embedResp == null || embedResp.vectors() == null || embedResp.vectors().isEmpty()) {
                 throw new UpstreamServiceException(502, "ai-python", "No embedding vector returned for query.");
             }
             queryVector = embedResp.vectors().get(0);
@@ -407,7 +458,7 @@ public class RagOrchestrator {
         Double engineRerankLambda = engineRerank == null ? null : request.rerankLambda();
         Dtos.SearchResponse searchResp = engineRustClient.search(new Dtos.SearchRequest(
                 tenant,
-                request.question().trim(),
+                question,
                 queryVector,
                 topK,
                 mode,
@@ -420,23 +471,13 @@ public class RagOrchestrator {
         ));
         long searchMs = elapsedMs(t1);
 
-        List<Dtos.SearchHit> hits = searchResp.results() != null ? searchResp.results() : List.of();
-        if (hits.isEmpty()) {
-            return new Dtos.QueryResponse(
-                    "No relevant passages found in the indexed knowledge base to answer this question.",
-                    null,
-                    mode,
-                    List.of(),
-                    new Dtos.QueryTimings(embedMs, searchMs, 0L, elapsedMs(totalStart))
-            );
-        }
-
-        List<Dtos.GenerateChunk> genChunks = new ArrayList<>(hits.size());
+        List<Dtos.SearchHit> hits = searchResp == null || searchResp.results() == null
+                ? List.of()
+                : searchResp.results();
         List<Dtos.SourceCitation> sources = new ArrayList<>(hits.size());
         for (int i = 0; i < hits.size(); i++) {
             Dtos.SearchHit hit = hits.get(i);
             int citationId = i + 1;
-            genChunks.add(new Dtos.GenerateChunk(citationId, hit.filename(), hit.text()));
             sources.add(new Dtos.SourceCitation(
                     citationId,
                     hit.docId(),
@@ -448,18 +489,21 @@ public class RagOrchestrator {
                     hit.text()
             ));
         }
+        return new RetrievalResult(question, mode, hits, sources, embedMs, searchMs);
+    }
 
-        long t2 = System.nanoTime();
-        Dtos.GenerateResponse generated = aiPythonClient.generate(request.question().trim(), genChunks);
-        long generateMs = elapsedMs(t2);
+    public List<Dtos.GenerateChunk> generateChunks(RetrievalResult result) {
+        List<Dtos.SearchHit> hits = result == null || result.hits() == null ? List.of() : result.hits();
+        List<Dtos.GenerateChunk> chunks = new ArrayList<>(hits.size());
+        for (int i = 0; i < hits.size(); i++) {
+            Dtos.SearchHit hit = hits.get(i);
+            chunks.add(new Dtos.GenerateChunk(i + 1, hit.filename(), hit.text()));
+        }
+        return chunks;
+    }
 
-        return new Dtos.QueryResponse(
-                generated.answer(),
-                generated.model(),
-                mode,
-                sources,
-                new Dtos.QueryTimings(embedMs, searchMs, generateMs, elapsedMs(totalStart))
-        );
+    public void streamAnswer(RetrievalResult result, AiPythonClient.StreamHandler handler) {
+        aiPythonClient.streamGenerate(result.question(), generateChunks(result), handler);
     }
 
     private static long elapsedMs(long startNanos) {

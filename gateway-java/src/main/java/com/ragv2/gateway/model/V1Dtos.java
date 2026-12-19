@@ -30,8 +30,27 @@ public final class V1Dtos {
             @JsonProperty("vector_weight") Double vectorWeight,
             @JsonProperty("bm25_weight") Double bm25Weight,
             @JsonProperty("rerank") String rerank,
-            @JsonProperty("rerank_lambda") Double rerankLambda
+            @JsonProperty("rerank_lambda") Double rerankLambda,
+            Boolean stream
     ) {
+        public QueryRequest {
+            stream = Boolean.TRUE.equals(stream);
+        }
+
+        public QueryRequest(
+                String question,
+                Integer topK,
+                String mode,
+                List<String> docIds,
+                Map<String, String> metadataFilters,
+                Double vectorWeight,
+                Double bm25Weight,
+                String rerank,
+                Double rerankLambda
+        ) {
+            this(question, topK, mode, docIds, metadataFilters, vectorWeight, bm25Weight, rerank, rerankLambda, false);
+        }
+
         public QueryRequest(
                 String question,
                 Integer topK,
@@ -41,7 +60,7 @@ public final class V1Dtos {
                 Double vectorWeight,
                 Double bm25Weight
         ) {
-            this(question, topK, mode, docIds, metadataFilters, vectorWeight, bm25Weight, null, null);
+            this(question, topK, mode, docIds, metadataFilters, vectorWeight, bm25Weight, null, null, false);
         }
 
         public QueryRequest(
@@ -51,11 +70,11 @@ public final class V1Dtos {
                 List<String> docIds,
                 Map<String, String> metadataFilters
         ) {
-            this(question, topK, mode, docIds, metadataFilters, null, null, null, null);
+            this(question, topK, mode, docIds, metadataFilters, null, null, null, null, false);
         }
 
         public QueryRequest(String question, Integer topK, String mode, List<String> docIds) {
-            this(question, topK, mode, docIds, null, null, null, null, null);
+            this(question, topK, mode, docIds, null, null, null, null, null, false);
         }
     }
 

@@ -1,6 +1,9 @@
 package com.ragv2.gateway.controller;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragv2.gateway.client.AiPythonClient;
 import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.model.Dtos;
@@ -14,6 +17,9 @@ import com.ragv2.gateway.security.RequestIdentity;
 import com.ragv2.gateway.service.DocumentCursor;
 import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -31,10 +37,13 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartHttpServletRequest;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,6 +52,7 @@ import java.util.Set;
 @RestController
 @RequestMapping("/v1")
 public class V1Controller {
+    private static final Logger LOG = LoggerFactory.getLogger(V1Controller.class);
     private static final MediaType YAML = MediaType.parseMediaType("application/yaml");
     private static final long MAX_MULTIPART_REQUEST_BYTES = 25L * 1024 * 1024;
 
@@ -51,19 +61,22 @@ public class V1Controller {
     private final LimitsProperties limits;
     private final IngestConcurrencyGuard ingestConcurrencyGuard;
     private final IngestJobService jobService;
+    private final ObjectMapper objectMapper;
 
     public V1Controller(
             RagOrchestrator orchestrator,
             AppProperties appProperties,
             LimitsProperties limits,
             IngestConcurrencyGuard ingestConcurrencyGuard,
-            IngestJobService jobService
+            IngestJobService jobService,
+            ObjectMapper objectMapper
     ) {
         this.orchestrator = orchestrator;
         this.appProperties = appProperties;
         this.limits = limits;
         this.ingestConcurrencyGuard = ingestConcurrencyGuard;
         this.jobService = jobService;
+        this.objectMapper = objectMapper;
     }
 
     private record PreparedIngest(
@@ -252,9 +265,10 @@ public class V1Controller {
     }
 
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public V1Dtos.QueryResponse query(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
+    public ResponseEntity<?> query(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
         V1Dtos.QueryRequest request = V1Validation.parseQueryJson(body, limits);
-        Dtos.QueryResponse response = orchestrator.query(RequestIdentity.from(httpRequest).tenant(), new Dtos.QueryRequest(
+        String tenantId = RequestIdentity.from(httpRequest).tenant();
+        Dtos.QueryRequest internal = new Dtos.QueryRequest(
                 request.question(),
                 request.topK(),
                 request.mode(),
@@ -264,11 +278,30 @@ public class V1Controller {
                 request.bm25Weight(),
                 request.rerank(),
                 request.rerankLambda()
-        ));
-        List<V1Dtos.Source> sources = new ArrayList<>();
-        if (response.sources() != null) {
-            for (Dtos.SourceCitation source : response.sources()) {
-                sources.add(new V1Dtos.Source(
+        );
+        if (!Boolean.TRUE.equals(request.stream())) {
+            Dtos.QueryResponse response = orchestrator.query(tenantId, internal);
+            return ResponseEntity.ok(new V1Dtos.QueryResponse(
+                    response.answer(),
+                    response.model(),
+                    response.mode(),
+                    toV1Sources(response.sources())
+            ));
+        }
+        RagOrchestrator.RetrievalResult retrieval = orchestrator.retrieve(tenantId, internal);
+        String requestId = ProblemDetails.requestId(httpRequest);
+        return ResponseEntity.ok()
+                .contentType(MediaType.TEXT_EVENT_STREAM)
+                .header("X-Accel-Buffering", "no")
+                .body((StreamingResponseBody) output ->
+                        writeQueryStream(output, retrieval, requestId));
+    }
+
+    private static List<V1Dtos.Source> toV1Sources(List<Dtos.SourceCitation> sources) {
+        List<V1Dtos.Source> converted = new ArrayList<>();
+        if (sources != null) {
+            for (Dtos.SourceCitation source : sources) {
+                converted.add(new V1Dtos.Source(
                         source.citationId(),
                         source.docId(),
                         source.filename(),
@@ -278,7 +311,93 @@ public class V1Controller {
                 ));
             }
         }
-        return new V1Dtos.QueryResponse(response.answer(), response.model(), response.mode(), sources);
+        return converted;
+    }
+
+    private void writeQueryStream(
+            OutputStream output,
+            RagOrchestrator.RetrievalResult retrieval,
+            String requestId
+    ) {
+        try {
+            MDC.put("request_id", requestId);
+            Map<String, Object> sourcesEvent = new LinkedHashMap<>();
+            sourcesEvent.put("mode", retrieval.mode());
+            sourcesEvent.put("sources", toV1Sources(retrieval.sources()));
+            writeSseEvent(output, "sources", sourcesEvent);
+
+            if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
+                Map<String, Object> fallback = new LinkedHashMap<>();
+                fallback.put("text", RagOrchestrator.NO_HITS_ANSWER);
+                writeSseEvent(output, "delta", fallback);
+                Map<String, Object> done = new LinkedHashMap<>();
+                done.put("model", null);
+                done.put("mode", retrieval.mode());
+                done.put("usage", null);
+                writeSseEvent(output, "done", done);
+                return;
+            }
+
+            try {
+                orchestrator.streamAnswer(retrieval, new AiPythonClient.StreamHandler() {
+                    @Override
+                    public void onDelta(String text) {
+                        Map<String, Object> delta = new LinkedHashMap<>();
+                        delta.put("text", text);
+                        writeSseEvent(output, "delta", delta);
+                    }
+
+                    @Override
+                    public void onDone(String model, Map<String, Object> usage) {
+                        Map<String, Object> done = new LinkedHashMap<>();
+                        done.put("model", model);
+                        done.put("mode", retrieval.mode());
+                        done.put("usage", usage);
+                        writeSseEvent(output, "done", done);
+                    }
+                });
+            } catch (StreamClientDisconnectedException ex) {
+                // Client disconnected: stop silently without an error event or done chunk.
+                return;
+            } catch (RuntimeException ex) {
+                LOG.warn(
+                        "Query stream failed request_id={} error_type={}",
+                        requestId,
+                        ex.getClass().getSimpleName()
+                );
+                try {
+                    Map<String, Object> error = new LinkedHashMap<>();
+                    error.put("code", "upstream_unavailable");
+                    error.put("detail", "Upstream generation failed.");
+                    writeSseEvent(output, "error", error);
+                } catch (StreamClientDisconnectedException ignored) {
+                    // Client went away while writing the error event.
+                } catch (RuntimeException ignored) {
+                    // Do not propagate write failures on a dead socket.
+                }
+            }
+        } catch (StreamClientDisconnectedException ex) {
+            // Client disconnected while writing initial events: stop silently.
+        } finally {
+            MDC.remove("request_id");
+        }
+    }
+
+    private void writeSseEvent(OutputStream output, String event, Map<String, Object> data) {
+        String json;
+        try {
+            json = objectMapper.writeValueAsString(data);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Could not serialize SSE event.", ex);
+        }
+        byte[] payload = ("event: " + event + "\ndata: " + json + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        try {
+            output.write(payload);
+            output.flush();
+        } catch (IOException ex) {
+            throw new StreamClientDisconnectedException("Client disconnected while streaming response.", ex);
+        }
     }
 
     @GetMapping("/documents")
