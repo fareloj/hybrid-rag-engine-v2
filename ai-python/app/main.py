@@ -74,6 +74,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "text_model": cfg.text_model,
             "embedding_url": cfg.embedding_url,
             "chat_url": cfg.chat_url,
+            "embedding_mode": cfg.embedding_mode,
+            "generation_mode": cfg.generation_mode,
         }
 
     @app.post("/parse")

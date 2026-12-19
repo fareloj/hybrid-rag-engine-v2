@@ -8,6 +8,8 @@ from dotenv import load_dotenv
 
 
 VALID_AI_MODES = ("auto", "demo", "external")
+VALID_EMBEDDING_PROVIDERS = ("auto", "demo", "cloud", "ollama")
+VALID_LLM_PROVIDERS = ("auto", "demo", "cloud")
 
 
 @dataclass(frozen=True)
@@ -21,11 +23,25 @@ class Settings:
     embed_batch_size: int = 32
     timeout_seconds: float = 60.0
     ai_mode: str = "external"
+    embedding_provider: str = "auto"
+    llm_provider: str = "auto"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_embedding_model: str = "qwen3-embedding:0.6b"
 
     def __post_init__(self) -> None:
         if self.ai_mode not in VALID_AI_MODES:
             raise ValueError(
                 f"Invalid AI_MODE {self.ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
+            )
+        if self.embedding_provider not in VALID_EMBEDDING_PROVIDERS:
+            raise ValueError(
+                f"Invalid EMBEDDING_PROVIDER {self.embedding_provider!r}; expected one of: "
+                f"{', '.join(VALID_EMBEDDING_PROVIDERS)}."
+            )
+        if self.llm_provider not in VALID_LLM_PROVIDERS:
+            raise ValueError(
+                f"Invalid LLM_PROVIDER {self.llm_provider!r}; expected one of: "
+                f"{', '.join(VALID_LLM_PROVIDERS)}."
             )
 
     @property
@@ -41,6 +57,27 @@ class Settings:
         if self.llm_api_key.strip() or self.embedding_api_key.strip():
             return "external"
         return "demo"
+
+    def _legacy_mode(self) -> str:
+        if self.ai_mode == "demo":
+            return "demo"
+        if self.ai_mode == "external":
+            return "cloud"
+        if self.llm_api_key.strip() or self.embedding_api_key.strip():
+            return "cloud"
+        return "demo"
+
+    @property
+    def embedding_mode(self) -> str:
+        if self.embedding_provider != "auto":
+            return self.embedding_provider
+        return self._legacy_mode()
+
+    @property
+    def generation_mode(self) -> str:
+        if self.llm_provider != "auto":
+            return self.llm_provider
+        return self._legacy_mode()
 
     def sanitize(self, text: str) -> str:
         cleaned = text
@@ -87,6 +124,11 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
             f"Invalid AI_MODE {ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
         )
 
+    embedding_provider = _env("EMBEDDING_PROVIDER") or "auto"
+    llm_provider = _env("LLM_PROVIDER") or "auto"
+    ollama_base_url = _env("OLLAMA_BASE_URL") or "http://localhost:11434"
+    ollama_embedding_model = _env("OLLAMA_EMBEDDING_MODEL") or "qwen3-embedding:0.6b"
+
     return Settings(
         llm_api_key=llm_api_key,
         embedding_api_key=embedding_api_key,
@@ -96,4 +138,8 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
         embedding_model=embedding_model,
         embed_batch_size=batch_size,
         ai_mode=ai_mode,
+        embedding_provider=embedding_provider,
+        llm_provider=llm_provider,
+        ollama_base_url=ollama_base_url,
+        ollama_embedding_model=ollama_embedding_model,
     )
