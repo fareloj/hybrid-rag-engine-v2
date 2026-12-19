@@ -9,7 +9,9 @@ import com.ragv2.gateway.service.ApiProblemException;
 import com.ragv2.gateway.service.FileSignatureValidator;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
 import com.ragv2.gateway.service.PayloadTooLargeException;
+import com.ragv2.gateway.security.RequestIdentity;
 import com.ragv2.gateway.service.RagOrchestrator;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
@@ -86,7 +88,7 @@ public class V1Controller {
     }
 
     @PostMapping(value = "/ingest", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<V1Dtos.IngestResponse> ingestJson(@RequestBody JsonNode body) {
+    public ResponseEntity<V1Dtos.IngestResponse> ingestJson(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
         V1Dtos.IngestJsonRequest request = V1Validation.parseIngestJson(body);
         FileSignatureValidator.validateJsonText(request.text());
         byte[] bytes = request.text().getBytes(StandardCharsets.UTF_8);
@@ -96,7 +98,7 @@ public class V1Controller {
             );
         }
         String contentType = V1Validation.contentTypeForExtension(request.filename());
-        return ingest(request.docId(), request.filename(), contentType, bytes);
+        return ingest(RequestIdentity.from(httpRequest).tenant(), request.docId(), request.filename(), contentType, bytes);
     }
 
     @PostMapping(value = "/ingest", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -145,13 +147,13 @@ public class V1Controller {
         if (contentType.length() > 128) {
             throw new IllegalArgumentException("Content type exceeds maximum allowed length of 128 characters.");
         }
-        return ingest(docId, filename, contentType, bytes);
+        return ingest(RequestIdentity.from(multipartRequest).tenant(), docId, filename, contentType, bytes);
     }
 
     @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public V1Dtos.QueryResponse query(@RequestBody JsonNode body) {
+    public V1Dtos.QueryResponse query(@RequestBody JsonNode body, HttpServletRequest httpRequest) {
         V1Dtos.QueryRequest request = V1Validation.parseQueryJson(body, limits);
-        Dtos.QueryResponse response = orchestrator.query("default", new Dtos.QueryRequest(
+        Dtos.QueryResponse response = orchestrator.query(RequestIdentity.from(httpRequest).tenant(), new Dtos.QueryRequest(
                 request.question(),
                 request.topK(),
                 request.mode(),
@@ -174,8 +176,8 @@ public class V1Controller {
     }
 
     @GetMapping("/documents")
-    public List<V1Dtos.Document> listDocuments() {
-        List<Dtos.DocumentRecord> records = orchestrator.listDocuments("default");
+    public List<V1Dtos.Document> listDocuments(HttpServletRequest request) {
+        List<Dtos.DocumentRecord> records = orchestrator.listDocuments(RequestIdentity.from(request).tenant());
         if (records == null) {
             return List.of();
         }
@@ -183,23 +185,24 @@ public class V1Controller {
     }
 
     @GetMapping("/documents/{doc_id}")
-    public V1Dtos.Document getDocument(@PathVariable("doc_id") String docId) {
+    public V1Dtos.Document getDocument(@PathVariable("doc_id") String docId, HttpServletRequest request) {
         V1Validation.validateDocId(docId);
-        return orchestrator.findDocument("default", docId)
+        return orchestrator.findDocument(RequestIdentity.from(request).tenant(), docId)
                 .map(V1Controller::toV1Document)
                 .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found."));
     }
 
     @DeleteMapping("/documents/{doc_id}")
-    public ResponseEntity<Void> deleteDocument(@PathVariable("doc_id") String docId) {
+    public ResponseEntity<Void> deleteDocument(@PathVariable("doc_id") String docId, HttpServletRequest request) {
         V1Validation.validateDocId(docId);
-        if (!orchestrator.deleteDocumentIfPresent("default", docId)) {
+        if (!orchestrator.deleteDocumentIfPresent(RequestIdentity.from(request).tenant(), docId)) {
             throw new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found.");
         }
         return ResponseEntity.noContent().build();
     }
 
     private ResponseEntity<V1Dtos.IngestResponse> ingest(
+            String tenantId,
             String docId,
             String filename,
             String contentType,
@@ -215,7 +218,7 @@ public class V1Controller {
         }
         try {
             RagOrchestrator.IngestOutcome outcome =
-                    orchestrator.ingestWithDocId("default", docId, filename, contentType, bytes);
+                    orchestrator.ingestWithDocId(tenantId, docId, filename, contentType, bytes);
             Dtos.DocumentRecord document = outcome.response().document();
             String status = document.status() == null ? "ready" : lowerStatus(document.status());
             V1Dtos.IngestResponse response = new V1Dtos.IngestResponse(

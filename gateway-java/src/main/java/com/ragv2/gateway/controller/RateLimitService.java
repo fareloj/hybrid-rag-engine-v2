@@ -2,6 +2,8 @@ package com.ragv2.gateway.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.LimitsProperties;
+import com.ragv2.gateway.security.ApiKeyIdentity;
+import com.ragv2.gateway.security.RequestIdentity;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -124,16 +126,24 @@ public class RateLimitService extends OncePerRequestFilter {
         if (contextPath != null && !contextPath.isEmpty() && path.startsWith(contextPath)) {
             path = path.substring(contextPath.length());
         }
-        if ("/v1/query".equals(path) || "/api/query".equals(path)) {
+        if ("/v1/query".equals(path) || "/api/query".equals(path)
+                || "/v1/embeddings".equals(path) || "/v1/chat/completions".equals(path)) {
             return Category.QUERY;
         }
-        if ("/v1/ingest".equals(path) || "/api/documents".equals(path)) {
+        if ("/v1/ingest".equals(path) || "/v1/ingest/jobs".equals(path) || "/api/documents".equals(path)) {
             return Category.INGEST;
         }
         return null;
     }
 
     private static String clientId(HttpServletRequest request) {
+        Object identity = request.getAttribute(AuthFilter.IDENTITY_ATTRIBUTE);
+        if (identity instanceof ApiKeyIdentity keyIdentity && keyIdentity.authenticated()) {
+            return "key:" + keyIdentity.name();
+        }
+        if (identity instanceof RequestIdentity requestIdentity && requestIdentity.authenticated()) {
+            return "key:" + requestIdentity.name();
+        }
         Object key = request.getAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE);
         if (key instanceof String s && !s.isBlank()) {
             return s;

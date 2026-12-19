@@ -2,7 +2,9 @@ package com.ragv2.gateway.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.SecurityProperties;
+import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiKeyRegistry;
+import com.ragv2.gateway.security.AuthorizationPolicy;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,6 +28,9 @@ import java.util.Set;
 public class AuthFilter extends OncePerRequestFilter {
     public static final String CLIENT_KEY_ATTRIBUTE = "rag.clientKey";
     public static final String AUTHENTICATED_ATTRIBUTE = "rag.authenticated";
+    public static final String IDENTITY_ATTRIBUTE = "rag.identity";
+    public static final String TENANT_ATTRIBUTE = "rag.tenant";
+    public static final String NAME_ATTRIBUTE = "rag.name";
     private static final Set<String> PUBLIC_PATHS = Set.of(
             "/healthz",
             "/api/health",
@@ -57,21 +62,35 @@ public class AuthFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         String path = path(request);
+        // Public paths and all non-API UI/static paths pass through without
+        // identity or policy, so health/OpenAPI/UI stay reachable for any key.
         if (!isProtected(path)) {
             filterChain.doFilter(request, response);
             return;
         }
+
         if (!securityProperties.isAuthRequired(registry.hasAnyKey())) {
+            ApiKeyIdentity local = registry.localAnonymous();
+            setIdentityAttributes(request, local, null);
+            if (!AuthorizationPolicy.allows(local, request.getMethod(), path)) {
+                writeForbidden(request, response, requiredPermissionLabel(request.getMethod(), path));
+                return;
+            }
             filterChain.doFilter(request, response);
             return;
         }
 
         String presentedKey = extractPresentedKey(request);
-        boolean valid = presentedKey != null && registry.authenticate(presentedKey).isPresent();
+        java.util.Optional<ApiKeyIdentity> identity =
+                presentedKey == null ? java.util.Optional.empty() : registry.authenticate(presentedKey);
 
-        if (valid) {
-            request.setAttribute(CLIENT_KEY_ATTRIBUTE, HexFormat.of().formatHex(hash(presentedKey)));
-            request.setAttribute(AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
+        if (identity.isPresent()) {
+            setIdentityAttributes(request, identity.get(),
+                    HexFormat.of().formatHex(hash(presentedKey)));
+            if (!AuthorizationPolicy.allows(identity.get(), request.getMethod(), path)) {
+                writeForbidden(request, response, requiredPermissionLabel(request.getMethod(), path));
+                return;
+            }
             filterChain.doFilter(request, response);
             return;
         }
@@ -101,6 +120,37 @@ public class AuthFilter extends OncePerRequestFilter {
                 HttpStatus.UNAUTHORIZED,
                 "unauthorized",
                 "Authentication required.",
+                null,
+                null
+        );
+    }
+
+    private static void setIdentityAttributes(
+            HttpServletRequest request, ApiKeyIdentity identity, String clientKeyHash) {
+        request.setAttribute(IDENTITY_ATTRIBUTE, identity);
+        request.setAttribute(TENANT_ATTRIBUTE, identity.tenant());
+        request.setAttribute(NAME_ATTRIBUTE, identity.name());
+        request.setAttribute(AUTHENTICATED_ATTRIBUTE, identity.authenticated());
+        if (clientKeyHash != null) {
+            request.setAttribute(CLIENT_KEY_ATTRIBUTE, clientKeyHash);
+        }
+    }
+
+    private static String requiredPermissionLabel(String method, String path) {
+        return AuthorizationPolicy.requiredPermission(method, path)
+                .map(p -> p.lowerCaseName())
+                .orElse("admin");
+    }
+
+    private void writeForbidden(HttpServletRequest request, HttpServletResponse response, String label)
+            throws IOException {
+        ProblemDetails.write(
+                request,
+                response,
+                objectMapper,
+                HttpStatus.FORBIDDEN,
+                "forbidden",
+                "API key lacks required permission '" + label + "'.",
                 null,
                 null
         );

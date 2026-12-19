@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.ApiKeysProperties;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.config.SecurityProperties;
+import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiKeyRegistry;
+import com.ragv2.gateway.security.ApiRole;
 import com.ragv2.gateway.controller.AuthFilter;
 import com.ragv2.gateway.controller.JsonBodyLimitFilter;
 import com.ragv2.gateway.controller.LocalExposureGuardFilter;
@@ -22,6 +24,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicLong;
@@ -518,11 +521,11 @@ class SecurityFiltersTest {
         RateLimitService service = rateLimitService(limits(2, 1, 30));
         for (int i = 0; i < 2; i++) {
             MockHttpServletRequest req = new MockHttpServletRequest("POST", "/v1/query");
-            req.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-1");
+            req.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-one", "default", Set.of(ApiRole.ADMIN), true));
             assertThat(run(service, req, new MockHttpServletResponse()).chainCalled()).isTrue();
         }
         MockHttpServletRequest third = requestWithRequestId("POST", "/v1/query", "req-rl");
-        third.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-1");
+        third.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-one", "default", Set.of(ApiRole.ADMIN), true));
         MockHttpServletResponse limited = new MockHttpServletResponse();
         assertThat(run(service, third, limited).chainCalled()).isFalse();
         assertThat(limited.getStatus()).isEqualTo(429);
@@ -530,18 +533,18 @@ class SecurityFiltersTest {
         assertThat(body(limited).path("code").asText()).isEqualTo("rate_limited");
 
         MockHttpServletRequest otherClient = new MockHttpServletRequest("POST", "/v1/query");
-        otherClient.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-2");
+        otherClient.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-two", "default", Set.of(ApiRole.ADMIN), true));
         assertThat(run(service, otherClient, new MockHttpServletResponse()).chainCalled()).isTrue();
 
         MockHttpServletRequest ingestFirst = new MockHttpServletRequest("POST", "/v1/ingest");
-        ingestFirst.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-1");
+        ingestFirst.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-one", "default", Set.of(ApiRole.ADMIN), true));
         assertThat(run(service, ingestFirst, new MockHttpServletResponse()).chainCalled()).isTrue();
         MockHttpServletRequest ingestSecond = new MockHttpServletRequest("POST", "/v1/ingest");
-        ingestSecond.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-1");
+        ingestSecond.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-one", "default", Set.of(ApiRole.ADMIN), true));
         assertThat(run(service, ingestSecond, new MockHttpServletResponse()).chainCalled()).isFalse();
 
         MockHttpServletRequest read = new MockHttpServletRequest("GET", "/v1/documents");
-        read.setAttribute(AuthFilter.CLIENT_KEY_ATTRIBUTE, "hashed-key-1");
+        read.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE, new ApiKeyIdentity("key-one", "default", Set.of(ApiRole.ADMIN), true));
         assertThat(run(service, read, new MockHttpServletResponse()).chainCalled()).isTrue();
     }
 

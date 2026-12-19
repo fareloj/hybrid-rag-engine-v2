@@ -1,7 +1,9 @@
 package com.ragv2.gateway.controller;
 
 import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.security.RequestIdentity;
 import com.ragv2.gateway.service.RagOrchestrator;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -36,14 +38,14 @@ public class ApiController {
     }
 
     @GetMapping("/documents")
-    public List<Dtos.DocumentRecord> listDocuments() {
-        return orchestrator.listDocuments("default");
+    public List<Dtos.DocumentRecord> listDocuments(HttpServletRequest request) {
+        return orchestrator.listDocuments(RequestIdentity.from(request).tenant());
     }
 
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<Dtos.IngestResponse> uploadDocument(@RequestParam("file") MultipartFile file) throws IOException {
+    public ResponseEntity<Dtos.IngestResponse> uploadDocument(@RequestParam("file") MultipartFile file, HttpServletRequest request) throws IOException {
         Dtos.IngestResponse response = orchestrator.ingest(
-                "default",
+                RequestIdentity.from(request).tenant(),
                 file.getOriginalFilename(),
                 file.getContentType(),
                 file.getBytes()
@@ -52,13 +54,13 @@ public class ApiController {
     }
 
     @DeleteMapping("/documents/{docId}")
-    public ResponseEntity<Void> deleteDocument(@PathVariable String docId) {
-        orchestrator.deleteDocument("default", docId);
+    public ResponseEntity<Void> deleteDocument(@PathVariable String docId, HttpServletRequest request) {
+        orchestrator.deleteDocument(RequestIdentity.from(request).tenant(), docId);
         return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/query")
-    public Dtos.QueryResponse query(@RequestBody Dtos.QueryRequest request) {
-        return orchestrator.query("default", request);
+    public Dtos.QueryResponse query(@RequestBody Dtos.QueryRequest request, HttpServletRequest httpRequest) {
+        return orchestrator.query(RequestIdentity.from(httpRequest).tenant(), request);
     }
 }
