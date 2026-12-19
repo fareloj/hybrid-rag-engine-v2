@@ -29,7 +29,7 @@ $script:CleanEnvVars = @(
   'OPENCODE_GO_KEY', 'LLM_API_KEY', 'EMBEDDING_API_KEY', 'LLM_CHAT_URL', 'LLM_MODEL',
   'EMBEDDING_URL', 'EMBEDDING_MODEL', 'GATEWAY_PORT', 'GATEWAY_BIND', 'GATEWAY_HOST',
   'RAG_API_KEY', 'RAG_AUTH_MODE', 'ENDPOINT_OPENCODE', 'ENDPOINT_TEXT_OPENCODE',
-  'EMBEDDING', 'TEXT_MODEL', 'DOCKER_STUB_LOG'
+  'EMBEDDING', 'TEXT_MODEL', 'DOCKER_STUB_LOG', 'DOCKER_STUB_FAIL_COMPOSE_VERSION'
 )
 
 function Write-TextFile {
@@ -357,6 +357,46 @@ function Assert-UnchangedAfterFailure {
   Check-True "$Label`: env unchanged" (Files-Equal $script:OriginalEnv $script:EnvFile)
   Check-NoBackups "$Label`: no backup created" $script:EnvFile
   Check-Eq "$Label`: no docker calls" ([string](Get-DockerCallCount)) '0'
+}
+
+function Get-PosixMode {
+  param([string]$Path)
+  try {
+    $statCommand = Get-Command stat -ErrorAction SilentlyContinue
+    if ($statCommand) {
+      $out = & $statCommand.Source -c '%a' $Path 2>$null
+      if ($LASTEXITCODE -eq 0 -and $out) { return ([string]$out).Trim() }
+      $out = & $statCommand.Source -f '%Lp' $Path 2>$null
+      if ($LASTEXITCODE -eq 0 -and $out) { return ([string]$out).Trim() }
+    }
+  } catch { }
+  try {
+    $item = Get-Item -LiteralPath $Path
+    if ($item.PSObject.Properties['UnixMode']) { return [string]$item.UnixMode }
+  } catch { }
+  return ''
+}
+
+function Test-RestrictedAcl {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+  try {
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) { return $false }
+    $rules = @($acl.Access)
+    if ($rules.Count -ne 1) { return $false }
+    $rule = $rules[0]
+    if ($rule.IsInherited) { return $false }
+    if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { return $false }
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $ruleSid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    if ($ruleSid -ne $currentSid) { return $false }
+    $required = [System.Security.AccessControl.FileSystemRights]::FullControl
+    if (($rule.FileSystemRights -band $required) -ne $required) { return $false }
+    return $true
+  } catch {
+    return $false
+  }
 }
 
 function Invoke-AllCases {
@@ -717,6 +757,174 @@ function Invoke-AllCases {
     Check-True '10: wrapper forwards args' (($wrapperText.IndexOf('-File "%~dp0scripts\setup.ps1" %*', [System.StringComparison]::Ordinal) -ge 0))
     Check-True '10: wrapper pauses only without args' (($wrapperText.IndexOf('if "%~1"==""', [System.StringComparison]::Ordinal) -ge 0) -and ($wrapperText.IndexOf('pause', [System.StringComparison]::Ordinal) -ge 0))
   }
+
+  # -------------------------------------------------------------------------
+  # 11. empty/whitespace option values fail as missing values without touching env
+  # -------------------------------------------------------------------------
+  $invalidCases = @(
+    @{ Label = 'empty -Mode'; Base = @(); Args = @('-Mode', ''); Needle = 'Option -Mode requires a value (cloud or local).' },
+    @{ Label = 'whitespace -Mode'; Base = @(); Args = @('-Mode', '   '); Needle = 'Option -Mode requires a value (cloud or local).' },
+    @{ Label = 'empty -EmbeddingTier'; Base = @('-Mode', 'local'); Args = @('-EmbeddingTier', ''); Needle = 'Option -EmbeddingTier requires a value (0.6b, 4b, or 8b).' },
+    @{ Label = 'whitespace -EmbeddingTier'; Base = @('-Mode', 'local'); Args = @('-EmbeddingTier', '   '); Needle = 'Option -EmbeddingTier requires a value (0.6b, 4b, or 8b).' },
+    @{ Label = 'empty -Generation'; Base = @('-Mode', 'local'); Args = @('-Generation', ''); Needle = 'Option -Generation requires a value (demo or cloud).' },
+    @{ Label = 'whitespace -Generation'; Base = @('-Mode', 'local'); Args = @('-Generation', '   '); Needle = 'Option -Generation requires a value (demo or cloud).' },
+    @{ Label = 'empty -Provider'; Base = @('-Mode', 'local'); Args = @('-Provider', ''); Needle = 'Option -Provider requires a value (opencode or generic).' },
+    @{ Label = 'whitespace -Provider'; Base = @('-Mode', 'local'); Args = @('-Provider', '   '); Needle = 'Option -Provider requires a value (opencode or generic).' },
+    @{ Label = 'empty -EnvFile'; Base = @('-Mode', 'local'); Args = @('-EnvFile', ''); Needle = 'Option -EnvFile requires a path.'; OmitEnvFile = $true },
+    @{ Label = 'whitespace -EnvFile'; Base = @('-Mode', 'local'); Args = @('-EnvFile', '   '); Needle = 'Option -EnvFile requires a path.'; OmitEnvFile = $true }
+  )
+  foreach ($case in $invalidCases) {
+    New-Case
+    $setupArgs = @()
+    if (-not $case.ContainsKey('OmitEnvFile')) {
+      $setupArgs += @('-EnvFile', $script:EnvFile)
+    }
+    $setupArgs += $case.Base
+    $setupArgs += $case.Args
+    $rc = Invoke-SetupClean $setupArgs
+    $label = [string]$case.Label
+    Check-True "11: $label exits nonzero" ($rc -ne 0)
+    Check-Contains "11: $label explains requirement" $script:OutFile ([string]$case.Needle)
+    Check-True "11: $label creates no env file" (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
+    Check-NoBackups "11: $label creates no backup" $script:EnvFile
+  }
+
+  # -------------------------------------------------------------------------
+  # 12. noninteractive cloud preserves env-file URLs/models with precedence
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'RAG_API_KEY=rag-ps-keep-custom-cloud',
+    'LLM_API_KEY=sk-ps-existing-file-key',
+    'LLM_CHAT_URL=https://custom.example/chat',
+    'LLM_MODEL=custom-model',
+    'EMBEDDING_API_KEY=sk-ps-existing-embed',
+    'EMBEDDING_URL=https://custom.example/embed',
+    'EMBEDDING_MODEL=custom-embed'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-Mode', 'cloud', '-Yes', '-EnvFile', $script:EnvFile, '-DryRun')
+  Check-Eq '12: cloud preserve exits 0' ([string]$rc) '0'
+  Check-EnvValue '12: existing LLM_CHAT_URL preserved' $script:EnvFile 'LLM_CHAT_URL' 'https://custom.example/chat'
+  Check-EnvValue '12: existing LLM_MODEL preserved' $script:EnvFile 'LLM_MODEL' 'custom-model'
+  Check-EnvValue '12: existing EMBEDDING_URL preserved' $script:EnvFile 'EMBEDDING_URL' 'https://custom.example/embed'
+  Check-EnvValue '12: existing EMBEDDING_MODEL preserved' $script:EnvFile 'EMBEDDING_MODEL' 'custom-embed'
+  Check-EnvValue '12: RAG_API_KEY preserved' $script:EnvFile 'RAG_API_KEY' 'rag-ps-keep-custom-cloud'
+  Check-BackupMatches '12: backup preserves original' $script:OriginalEnv $script:EnvFile
+  Check-NoSecretInOutput '12: output hides existing key' 'sk-ps-existing-file-key'
+  Check-NoSecretInOutput '12: output hides RAG key' 'rag-ps-keep-custom-cloud'
+
+  # 12b. process environment overrides existing env-file values
+  New-Case
+  $content = @(
+    'LLM_API_KEY=sk-ps-existing-file-key',
+    'LLM_CHAT_URL=https://custom.example/chat',
+    'LLM_MODEL=custom-model',
+    'EMBEDDING_URL=https://custom.example/embed',
+    'EMBEDDING_MODEL=custom-embed'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -ExtraEnv @{
+    'LLM_CHAT_URL' = 'https://env.example/chat'
+    'LLM_MODEL' = 'env-model'
+    'EMBEDDING_URL' = 'https://env.example/embed'
+    'EMBEDDING_MODEL' = 'env-embed'
+  } -SetupArgs @('-Mode', 'cloud', '-Yes', '-EnvFile', $script:EnvFile, '-DryRun')
+  Check-Eq '12b: cloud env override exits 0' ([string]$rc) '0'
+  Check-EnvValue '12b: process LLM_CHAT_URL wins' $script:EnvFile 'LLM_CHAT_URL' 'https://env.example/chat'
+  Check-EnvValue '12b: process LLM_MODEL wins' $script:EnvFile 'LLM_MODEL' 'env-model'
+  Check-EnvValue '12b: process EMBEDDING_URL wins' $script:EnvFile 'EMBEDDING_URL' 'https://env.example/embed'
+  Check-EnvValue '12b: process EMBEDDING_MODEL wins' $script:EnvFile 'EMBEDDING_MODEL' 'env-embed'
+
+  # 12c. defaults apply when process env and env file provide no values
+  New-Case
+  $script:EnvFile = Join-Path $script:CaseDir 'fresh.env'
+  $rc = Invoke-SetupClean -ExtraEnv @{ 'LLM_API_KEY' = 'sk-ps-fresh-cloud-key' } -SetupArgs @(
+    '-Mode', 'cloud', '-Yes', '-EnvFile', $script:EnvFile, '-DryRun'
+  )
+  Check-Eq '12c: cloud defaults exit 0' ([string]$rc) '0'
+  Check-EnvValue '12c: OpenCode LLM_CHAT_URL default' $script:EnvFile 'LLM_CHAT_URL' 'https://opencode.ai/inference/go/openai/v1/chat/completions'
+  Check-EnvValue '12c: OpenCode LLM_MODEL default' $script:EnvFile 'LLM_MODEL' 'deepseek-v4.1-flash'
+  Check-EnvValue '12c: OpenCode EMBEDDING_URL default' $script:EnvFile 'EMBEDDING_URL' 'https://opencode.ai/inference/go/openai/v1/embeddings'
+  Check-EnvValue '12c: OpenCode EMBEDDING_MODEL default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
+
+  # -------------------------------------------------------------------------
+  # 13. Compose plugin preflight fails before touching an existing env file
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    '# keep me untouched',
+    'RAG_API_KEY=rag-ps-preflight-secret',
+    'AI_MODE=auto'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -ExtraEnv @{ 'DOCKER_STUB_FAIL_COMPOSE_VERSION' = '1' } -SetupArgs @(
+    '-EnvFile', $script:EnvFile, '-Mode', 'local', '-Yes', '-EmbeddingTier', '0.6b', '-Generation', 'demo'
+  )
+  Check-True '13: missing Compose plugin exits nonzero' ($rc -ne 0)
+  Check-True '13: env file unchanged' (Files-Equal $script:OriginalEnv $script:EnvFile)
+  Check-NoBackups '13: no backup created' $script:EnvFile
+  Check-Contains '13: error mentions Docker Compose plugin' $script:OutFile 'Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run.'
+  Check-NoSecretInOutput '13: output hides RAG key' 'rag-ps-preflight-secret'
+  Check-Eq '13: no compose runtime calls logged' ([string](Get-DockerCallCount)) '0'
+
+  # -------------------------------------------------------------------------
+  # 14. env file, backup, and updated target carry restricted permissions
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'AI_MODE=auto',
+    'RAG_API_KEY=rag-ps-permissions-secret'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo', '-DryRun')
+  Check-Eq '14: update exits 0' ([string]$rc) '0'
+  $backups = @(Get-BackupPaths $script:EnvFile)
+  Check-Eq '14: one backup created' ([string]$backups.Count) '1'
+  if ($backups.Count -eq 1) {
+    if ($script:IsUnix) {
+      Check-Eq '14: backup mode is 600' (Get-PosixMode $backups[0]) '600'
+    } else {
+      Check-True '14: backup ACL restricted' (Test-RestrictedAcl $backups[0])
+    }
+  }
+  if ($script:IsUnix) {
+    Check-Eq '14: updated env mode is 600' (Get-PosixMode $script:EnvFile) '600'
+  } else {
+    Check-True '14: updated env ACL restricted' (Test-RestrictedAcl $script:EnvFile)
+  }
+  $leftovers = @(Get-ChildItem -LiteralPath $script:CaseDir -Force | Where-Object { $_.Name -like '.env.setup.*' })
+  Check-Eq '14: no temp update files remain' ([string]$leftovers.Count) '0'
+
+  New-Case
+  $newEnvPath = Join-Path $script:CaseDir 'new.env'
+  $rc = Invoke-SetupClean @('-EnvFile', $newEnvPath, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo', '-DryRun')
+  Check-Eq '14: create exits 0' ([string]$rc) '0'
+  if ($script:IsUnix) {
+    Check-Eq '14: created env mode is 600' (Get-PosixMode $newEnvPath) '600'
+  } else {
+    Check-True '14: created env ACL restricted' (Test-RestrictedAcl $newEnvPath)
+  }
+
+  # -------------------------------------------------------------------------
+  # 15. -Yes requires -Mode and -Help documents aligned wording
+  # -------------------------------------------------------------------------
+  New-Case
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Yes')
+  Check-True '15: -Yes without -Mode exits nonzero' ($rc -ne 0)
+  Check-Contains '15: -Yes without -Mode message' $script:OutFile 'No -Mode provided; pass -Mode cloud or -Mode local when using -Yes.'
+  Check-True '15: -Yes without -Mode creates no env file' (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
+  Check-NoBackups '15: -Yes without -Mode creates no backup' $script:EnvFile
+
+  New-Case
+  $rc = Invoke-SetupClean @('-Help')
+  Check-Eq '15: -Help exits 0' ([string]$rc) '0'
+  Check-Contains '15: help states -Yes requires -Mode' $script:OutFile 'Do not prompt; requires -Mode'
+  Check-NotContains '15: help drops accept-defaults wording' $script:OutFile 'Accept defaults'
 }
 
 $exitCode = 0
@@ -732,12 +940,12 @@ try {
 
     if ($script:IsUnix) {
       $dockerStub = Join-Path $script:BinDir 'docker'
-      $stub = "#!/bin/sh`nif [ -n `"`$DOCKER_STUB_LOG`" ]; then printf '%s\n' `"`$*`" >> `"`$DOCKER_STUB_LOG`"; fi`nexit 0`n"
+      $stub = "#!/bin/sh`nif [ `"`$1`" = `"compose`" ] && [ `"`$2`" = `"version`" ]; then`n  if [ `"`${DOCKER_STUB_FAIL_COMPOSE_VERSION:-0}`" = `"1`" ]; then exit 1; fi`n  exit 0`nfi`nif [ -n `"`$DOCKER_STUB_LOG`" ]; then printf '%s\n' `"`$*`" >> `"`$DOCKER_STUB_LOG`"; fi`nexit 0`n"
       Write-TextFile $dockerStub $stub
       & chmod +x $dockerStub
     } else {
       $dockerStub = Join-Path $script:BinDir 'docker.cmd'
-      $stub = "@echo off`r`nif not defined DOCKER_STUB_LOG exit /b 0`r`necho(%* >>`"%DOCKER_STUB_LOG%`"`r`nexit /b 0`r`n"
+      $stub = "@echo off`r`nif not `"%1`"==`"compose`" goto log`r`nif not `"%2`"==`"version`" goto log`r`nif `"%DOCKER_STUB_FAIL_COMPOSE_VERSION%`"==`"1`" exit /b 1`r`nexit /b 0`r`n:log`r`nif not defined DOCKER_STUB_LOG exit /b 0`r`necho(%* >>`"%DOCKER_STUB_LOG%`"`r`nexit /b 0`r`n"
       Write-TextFile $dockerStub $stub
     }
 

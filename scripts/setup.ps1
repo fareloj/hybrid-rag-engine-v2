@@ -10,7 +10,8 @@ param(
   [switch]$Dev,
   [switch]$DryRun,
   [string]$EnvFile,
-  [switch]$Yes
+  [switch]$Yes,
+  [switch]$Help
 )
 
 Set-StrictMode -Version 2.0
@@ -42,6 +43,7 @@ $script:Dev = [bool]$Dev
 $script:DryRun = [bool]$DryRun
 $script:EnvFile = $EnvFile
 $script:Yes = [bool]$Yes
+$script:Help = [bool]$Help
 $script:Interactive = $false
 $script:HadEnv = $false
 $script:OldEmbeddingIdentity = ''
@@ -53,6 +55,30 @@ $script:ManagedValues = @{}
 function Die {
   param([string]$Message)
   throw (New-Object System.InvalidOperationException -ArgumentList $Message)
+}
+
+function Write-Usage {
+  Write-Output @'
+Usage: scripts/setup.ps1 [options]
+
+Guided setup for Hybrid RAG Engine v2 cloud or local Ollama embeddings.
+With no -Mode and an interactive terminal, a menu is shown.
+
+Options:
+  -Mode cloud|local
+  -EmbeddingTier 0.6b|4b|8b     Local Ollama embedding model tier (default 0.6b)
+  -Generation demo|cloud        Local answer generation (default demo)
+  -Provider opencode|generic    Cloud provider preset (default opencode)
+  -Dev                          Include compose.dev.yaml (local build)
+  -DryRun                       Update .env and print commands without running Docker
+  -Yes                          Do not prompt; requires -Mode (non-interactive)
+  -EnvFile PATH                 Env file to create or update (default: .env)
+  -Help                         Show this help
+
+Cloud API keys are read from the environment or the existing env file:
+  OpenCode preset: OPENCODE_GO_KEY or LLM_API_KEY
+  Generic preset:  LLM_API_KEY (EMBEDDING_API_KEY optional; defaults to LLM_API_KEY)
+'@
 }
 
 function Get-ProcessEnv {
@@ -127,7 +153,53 @@ function Set-RestrictedPermissions {
         & $chmod.Source 600 $Path 2>$null | Out-Null
       } catch { }
     }
+    return
   }
+  $fileInfo = New-Object System.IO.FileInfo($Path)
+  $acl = $fileInfo.GetAccessControl()
+  $acl.SetAccessRuleProtection($true, $false)
+  foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+    [void]$acl.RemoveAccessRule($rule)
+  }
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+  $newRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $sid,
+    [System.Security.AccessControl.FileSystemRights]::FullControl,
+    [System.Security.AccessControl.AccessControlType]::Allow
+  )
+  $acl.AddAccessRule($newRule)
+  $fileInfo.SetAccessControl($acl)
+}
+
+function New-RestrictedEmptyFile {
+  param([string]$Path)
+  if ($script:IsUnix) {
+    $sh = Get-Command sh -ErrorAction SilentlyContinue
+    if (-not $sh) { Die 'Required shell (sh) not found for restricted file creation.' }
+    & $sh.Source -c 'umask 077; : > "$1"' sh $Path
+    if ($LASTEXITCODE -ne 0) { Die "Failed to create restricted file: $Path" }
+    Set-RestrictedPermissions $Path
+    return
+  }
+  [System.IO.File]::WriteAllBytes($Path, [byte[]]@())
+  Set-RestrictedPermissions $Path
+}
+
+function Copy-RestrictedFile {
+  param([string]$Source, [string]$Destination)
+  if ($script:IsUnix) {
+    $sh = Get-Command sh -ErrorAction SilentlyContinue
+    if (-not $sh) { Die 'Required shell (sh) not found for restricted file creation.' }
+    & $sh.Source -c 'umask 077; cp -- "$1" "$2"' sh $Source $Destination
+    if ($LASTEXITCODE -ne 0) { Die "Failed to copy to restricted file: $Destination" }
+    Set-RestrictedPermissions $Destination
+    return
+  }
+  [System.IO.File]::WriteAllBytes($Destination, [byte[]]@())
+  Set-RestrictedPermissions $Destination
+  $bytes = [System.IO.File]::ReadAllBytes($Source)
+  [System.IO.File]::WriteAllBytes($Destination, $bytes)
+  Set-RestrictedPermissions $Destination
 }
 
 function Test-InteractiveConsole {
@@ -385,8 +457,10 @@ function Configure-Cloud {
     $llmModel = Prompt-Line 'LLM model' $shown
   } else {
     $llmChat = Get-ProcessEnv 'LLM_CHAT_URL'
+    if ($llmChat -eq '') { $llmChat = Get-EnvValue $script:EnvFile 'LLM_CHAT_URL' }
     if ($llmChat -eq '') { $llmChat = $defaultLlmChat }
     $llmModel = Get-ProcessEnv 'LLM_MODEL'
+    if ($llmModel -eq '') { $llmModel = Get-EnvValue $script:EnvFile 'LLM_MODEL' }
     if ($llmModel -eq '') { $llmModel = $defaultLlmModel }
   }
 
@@ -411,8 +485,10 @@ function Configure-Cloud {
       $embedModel = Prompt-Line 'Embedding model' $shown
     } else {
       $embedUrl = Get-ProcessEnv 'EMBEDDING_URL'
+      if ($embedUrl -eq '') { $embedUrl = Get-EnvValue $script:EnvFile 'EMBEDDING_URL' }
       if ($embedUrl -eq '') { $embedUrl = $defaultEmbedUrl }
       $embedModel = Get-ProcessEnv 'EMBEDDING_MODEL'
+      if ($embedModel -eq '') { $embedModel = Get-EnvValue $script:EnvFile 'EMBEDDING_MODEL' }
       if ($embedModel -eq '') { $embedModel = $defaultEmbedModel }
     }
 
@@ -446,6 +522,10 @@ function Test-Prerequisites {
     if (-not $dockerCommand) {
       Die 'Docker CLI not found in PATH; install Docker or use -DryRun.'
     }
+    & docker compose version *> $null
+    if ($LASTEXITCODE -ne 0) {
+      Die 'Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run.'
+    }
   }
   $composeBase = Join-Path $script:RepoRoot 'compose.yaml'
   if (-not (Test-Path -LiteralPath $composeBase -PathType Leaf)) {
@@ -474,8 +554,7 @@ function New-EnvBackup {
     $backup = "$Path.bak.$stamp.$n"
     $n++
   }
-  [System.IO.File]::Copy($Path, $backup, $false)
-  Set-RestrictedPermissions $backup
+  Copy-RestrictedFile $Path $backup
   return $backup
 }
 
@@ -549,6 +628,7 @@ function Update-EnvFile {
   $dir = [System.IO.Path]::GetDirectoryName($Path)
   $tmp = Join-Path $dir ('.env.setup.' + [System.IO.Path]::GetRandomFileName())
   try {
+    New-RestrictedEmptyFile $tmp
     [System.IO.File]::WriteAllText($tmp, $builder.ToString(), $script:Utf8NoBom)
     Set-RestrictedPermissions $tmp
     try {
@@ -557,6 +637,7 @@ function Update-EnvFile {
       [System.IO.File]::Copy($tmp, $Path, $true)
       [System.IO.File]::Delete($tmp)
     }
+    Set-RestrictedPermissions $Path
   } finally {
     if (Test-Path -LiteralPath $tmp) {
       Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -620,6 +701,10 @@ function Write-SetupSummary {
 }
 
 function Invoke-Main {
+  if ($script:Help) {
+    Write-Usage
+    return
+  }
   if ($script:WasBound.Mode -and [string]::IsNullOrWhiteSpace($script:Mode)) {
     Die 'Option -Mode requires a value (cloud or local).'
   }
@@ -720,11 +805,10 @@ function Invoke-Main {
 
   if (-not $script:HadEnv) {
     try {
-      [System.IO.File]::Copy($script:ExampleFile, $script:EnvFile, $false)
+      Copy-RestrictedFile $script:ExampleFile $script:EnvFile
     } catch {
       Die ("Failed to create env file from template: " + $_.Exception.Message)
     }
-    Set-RestrictedPermissions $script:EnvFile
     Write-Output "Created env file from .env.example: $($script:EnvFile)"
   } else {
     try {
