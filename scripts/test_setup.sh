@@ -13,6 +13,12 @@ BIN_DIR="$TMP_ROOT/bin"
 mkdir -p "$BIN_DIR"
 cat > "$BIN_DIR/docker" <<'STUB'
 #!/usr/bin/env bash
+if [ "${DOCKER_STUB_FAIL_COMPOSE_VERSION:-0}" = "1" ] && [ "${1:-}" = "compose" ] && [ "${2:-}" = "version" ]; then
+  exit 1
+fi
+if [ "${1:-}" = "compose" ] && [ "${2:-}" = "version" ]; then
+  exit 0
+fi
 if [ -n "${DOCKER_STUB_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$DOCKER_STUB_LOG"
 fi
@@ -193,6 +199,23 @@ check_no_backups() {
   check_eq "$label" "$found" "0"
 }
 
+file_mode() {
+  local file="$1" mode=""
+  if mode="$(stat -c %a "$file" 2>/dev/null)"; then
+    printf '%s' "$mode"
+  else
+    stat -f %Lp "$file" 2>/dev/null || true
+  fi
+}
+
+MODE_PROBE="$TMP_ROOT/mode-probe"
+(umask 077; : > "$MODE_PROBE")
+if [ "$(file_mode "$MODE_PROBE")" = "600" ]; then
+  POSIX_MODES=1
+else
+  POSIX_MODES=0
+fi
+
 # ---------------------------------------------------------------------------
 # 1. local + demo against an existing .env with unrelated settings and old cloud keys
 # ---------------------------------------------------------------------------
@@ -224,6 +247,12 @@ rc=0
 run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local --embedding-tier 0.6b --generation demo || rc=$?
 check_eq "1: local+demo exits 0" "$rc" "0"
 check_backup_matches "1: backup preserves original content" "$CASE_DIR/original.env" "$ENV_FILE"
+backup_files=("$ENV_FILE".bak.*)
+if [ "$POSIX_MODES" -eq 1 ]; then
+  check_eq "1: backup mode is 600" "$(file_mode "${backup_files[0]}")" "600"
+else
+  ok "1: backup mode check skipped (filesystem does not report POSIX modes)"
+fi
 check_env_value "1: AI_MODE=auto" "$ENV_FILE" AI_MODE auto
 check_env_value "1: EMBEDDING_PROVIDER=ollama" "$ENV_FILE" EMBEDDING_PROVIDER ollama
 check_env_value "1: LLM_PROVIDER=demo" "$ENV_FILE" LLM_PROVIDER demo
@@ -270,6 +299,11 @@ rc=0
 run_clean_setup "$SETUP" --env-file "$ENV_FILE" --mode local || rc=$?
 check_eq "2: missing env file exits 0" "$rc" "0"
 check_true "2: env file created" test -f "$ENV_FILE"
+if [ "$POSIX_MODES" -eq 1 ]; then
+  check_eq "2: created env file mode is 600" "$(file_mode "$ENV_FILE")" "600"
+else
+  ok "2: created env file mode check skipped (filesystem does not report POSIX modes)"
+fi
 check_no_backups "2: no backup when env absent" "$ENV_FILE"
 check_contains "2: templates unrelated limits" "$ENV_FILE" "RAG_MAX_FILE_BYTES=20971520"
 check_contains "2: template comments preserved" "$ENV_FILE" "# --- Gateway bind/exposure & authentication ---"
@@ -498,6 +532,135 @@ check_true "8: pull includes profile" line_has "$dev_pull" "--profile pull run -
 check_true "8: up includes dev overlay" line_has "$dev_up" "-f compose.dev.yaml"
 check_true "8: up includes ollama overlay" line_has "$dev_up" "-f compose.ollama.yaml"
 check_true "8: up waits" line_has "$dev_up" "up -d --wait"
+
+# ---------------------------------------------------------------------------
+# 9. noninteractive cloud preserves env-file URLs/models and applies precedence
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+RAG_API_KEY=rag-keep-custom-cloud
+LLM_API_KEY=sk-existing-file-key-123
+LLM_CHAT_URL=https://custom.example/chat
+LLM_MODEL=custom-model
+EMBEDDING_API_KEY=sk-existing-embed-key-456
+EMBEDDING_URL=https://custom.example/embed
+EMBEDDING_MODEL=custom-embed
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$SETUP" --mode cloud --yes --env-file "$ENV_FILE" --dry-run || rc=$?
+check_eq "9: cloud preserve exits 0" "$rc" "0"
+check_env_value "9: existing LLM_CHAT_URL preserved" "$ENV_FILE" LLM_CHAT_URL "https://custom.example/chat"
+check_env_value "9: existing LLM_MODEL preserved" "$ENV_FILE" LLM_MODEL "custom-model"
+check_env_value "9: existing EMBEDDING_URL preserved" "$ENV_FILE" EMBEDDING_URL "https://custom.example/embed"
+check_env_value "9: existing EMBEDDING_MODEL preserved" "$ENV_FILE" EMBEDDING_MODEL "custom-embed"
+check_env_value "9: RAG_API_KEY preserved" "$ENV_FILE" RAG_API_KEY "rag-keep-custom-cloud"
+check_backup_matches "9: backup preserves original" "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_secret_in_output "9: output hides existing key" "sk-existing-file-key-123"
+check_no_secret_in_output "9: output hides RAG key" "rag-keep-custom-cloud"
+
+# 9b. process environment overrides existing env-file values
+new_case
+cat > "$ENV_FILE" <<'EOF'
+LLM_API_KEY=sk-existing-file-key-123
+LLM_CHAT_URL=https://custom.example/chat
+LLM_MODEL=custom-model
+EMBEDDING_URL=https://custom.example/embed
+EMBEDDING_MODEL=custom-embed
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env \
+  LLM_CHAT_URL=https://env.example/chat \
+  LLM_MODEL=env-model \
+  EMBEDDING_URL=https://env.example/embed \
+  EMBEDDING_MODEL=env-embed \
+  "$SETUP" --mode cloud --yes --env-file "$ENV_FILE" --dry-run || rc=$?
+check_eq "9b: cloud env override exits 0" "$rc" "0"
+check_env_value "9b: process LLM_CHAT_URL wins" "$ENV_FILE" LLM_CHAT_URL "https://env.example/chat"
+check_env_value "9b: process LLM_MODEL wins" "$ENV_FILE" LLM_MODEL "env-model"
+check_env_value "9b: process EMBEDDING_URL wins" "$ENV_FILE" EMBEDDING_URL "https://env.example/embed"
+check_env_value "9b: process EMBEDDING_MODEL wins" "$ENV_FILE" EMBEDDING_MODEL "env-embed"
+
+# 9c. defaults apply when neither process env nor env file provide values
+new_case
+ENV_FILE="$CASE_DIR/fresh.env"
+rc=0
+run_clean_setup env LLM_API_KEY=sk-fresh-cloud-key "$SETUP" --mode cloud --yes --env-file "$ENV_FILE" --dry-run || rc=$?
+check_eq "9c: cloud defaults exit 0" "$rc" "0"
+check_env_value "9c: OpenCode LLM_CHAT_URL default" "$ENV_FILE" LLM_CHAT_URL "https://opencode.ai/inference/go/openai/v1/chat/completions"
+check_env_value "9c: OpenCode LLM_MODEL default" "$ENV_FILE" LLM_MODEL "deepseek-v4.1-flash"
+check_env_value "9c: OpenCode EMBEDDING_URL default" "$ENV_FILE" EMBEDDING_URL "https://opencode.ai/inference/go/openai/v1/embeddings"
+check_env_value "9c: OpenCode EMBEDDING_MODEL default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
+
+# ---------------------------------------------------------------------------
+# 10. Compose plugin preflight fails before touching an existing env file
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+# keep me untouched
+RAG_API_KEY=rag-keep-preflight-secret
+AI_MODE=auto
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env DOCKER_STUB_FAIL_COMPOSE_VERSION=1 "$SETUP" \
+  --env-file "$ENV_FILE" --mode local --yes --embedding-tier 0.6b --generation demo || rc=$?
+if [ "$rc" -ne 0 ]; then ok "10: missing Compose plugin exits nonzero"; else not_ok "10: missing Compose plugin exits nonzero"; fi
+check_true "10: env file unchanged" cmp -s "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_backups "10: no backup created" "$ENV_FILE"
+check_contains "10: error mentions Docker Compose plugin" "$OUT_FILE" "Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run."
+check_no_secret_in_output "10: output hides RAG key" "rag-keep-preflight-secret"
+
+# ---------------------------------------------------------------------------
+# 11. empty option values match omitted-value errors
+# ---------------------------------------------------------------------------
+assert_empty_flag_rejected() {
+  local flag="$1" expected="$2" label="$3"
+  new_case
+  rc=0
+  run_clean_setup "$SETUP" "$flag" || rc=$?
+  if [ "$rc" -ne 0 ]; then ok "$label omitted exits nonzero"; else not_ok "$label omitted exits nonzero"; fi
+  check_contains "$label omitted explains requirement" "$OUT_FILE" "$expected"
+  OMITTED_OUT="$CASE_DIR/omitted-output.txt"
+  cp "$OUT_FILE" "$OMITTED_OUT"
+
+  new_case
+  rc=0
+  run_clean_setup "$SETUP" "${flag}=" --dry-run || rc=$?
+  if [ "$rc" -ne 0 ]; then ok "$label empty exits nonzero"; else not_ok "$label empty exits nonzero"; fi
+  check_contains "$label empty explains requirement" "$OUT_FILE" "$expected"
+  check_true "$label empty matches omitted message" cmp -s "$OMITTED_OUT" "$OUT_FILE"
+  check_no_backups "$label empty creates no backup" "$ENV_FILE"
+}
+
+assert_empty_flag_rejected "--mode" "Option --mode requires a value (cloud or local)." "empty --mode"
+assert_empty_flag_rejected "--embedding-tier" "Option --embedding-tier requires a value (0.6b, 4b, or 8b)." "empty --embedding-tier"
+assert_empty_flag_rejected "--generation" "Option --generation requires a value (demo or cloud)." "empty --generation"
+assert_empty_flag_rejected "--provider" "Option --provider requires a value (opencode or generic)." "empty --provider"
+assert_empty_flag_rejected "--env-file" "Option --env-file requires a path." "empty --env-file"
+new_case
+rc=0
+run_clean_setup "$SETUP" --env-file= --dry-run || rc=$?
+check_eq "empty --env-file= creates no file at default path" "$([ -e "$CASE_DIR/.env" ] && printf yes || printf no)" "no"
+
+# ---------------------------------------------------------------------------
+# 12. --yes requires an explicit mode and help wording is aligned
+# ---------------------------------------------------------------------------
+new_case
+rc=0
+run_clean_setup "$SETUP" --env-file "$ENV_FILE" --yes || rc=$?
+if [ "$rc" -ne 0 ]; then ok "12: --yes without mode fails"; else not_ok "12: --yes without mode fails"; fi
+check_contains "12: --yes without mode message" "$OUT_FILE" "No --mode provided; pass --mode cloud or --mode local when using --yes."
+check_true "12: --yes without mode creates no env file" test ! -e "$ENV_FILE"
+check_no_backups "12: --yes without mode creates no backup" "$ENV_FILE"
+
+new_case
+rc=0
+run_clean_setup "$SETUP" --help || rc=$?
+check_eq "12: --help exits 0" "$rc" "0"
+check_contains "12: help states --yes requires --mode" "$OUT_FILE" "Do not prompt; requires --mode"
+check_not_contains "12: help drops accept-defaults wording" "$OUT_FILE" "Accept defaults"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

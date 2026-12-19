@@ -40,7 +40,7 @@ Options:
   --provider opencode|generic     Cloud provider preset (default opencode)
   --dev                           Include compose.dev.yaml (local build)
   --dry-run                       Update .env and print commands without running Docker
-  --yes                           Accept defaults / skip optional interactive prompts
+  --yes                           Do not prompt; requires --mode (non-interactive)
   --env-file PATH                 Env file to create or update (default: .env)
   -h, --help                      Show this help
 
@@ -67,47 +67,57 @@ parse_args() {
     case "$1" in
       --mode)
         [ "$#" -ge 2 ] || die "Option --mode requires a value (cloud or local)."
+        [ -n "$2" ] || die "Option --mode requires a value (cloud or local)."
         MODE="$2"
         shift 2
         ;;
       --mode=*)
         MODE="${1#*=}"
+        [ -n "$MODE" ] || die "Option --mode requires a value (cloud or local)."
         shift
         ;;
       --embedding-tier)
         [ "$#" -ge 2 ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
+        [ -n "$2" ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
         EMBEDDING_TIER="$2"
         shift 2
         ;;
       --embedding-tier=*)
         EMBEDDING_TIER="${1#*=}"
+        [ -n "$EMBEDDING_TIER" ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
         shift
         ;;
       --generation)
         [ "$#" -ge 2 ] || die "Option --generation requires a value (demo or cloud)."
+        [ -n "$2" ] || die "Option --generation requires a value (demo or cloud)."
         GENERATION="$2"
         shift 2
         ;;
       --generation=*)
         GENERATION="${1#*=}"
+        [ -n "$GENERATION" ] || die "Option --generation requires a value (demo or cloud)."
         shift
         ;;
       --provider)
         [ "$#" -ge 2 ] || die "Option --provider requires a value (opencode or generic)."
+        [ -n "$2" ] || die "Option --provider requires a value (opencode or generic)."
         PROVIDER="$2"
         shift 2
         ;;
       --provider=*)
         PROVIDER="${1#*=}"
+        [ -n "$PROVIDER" ] || die "Option --provider requires a value (opencode or generic)."
         shift
         ;;
       --env-file)
         [ "$#" -ge 2 ] || die "Option --env-file requires a path."
+        [ -n "$2" ] || die "Option --env-file requires a path."
         ENV_FILE="$2"
         shift 2
         ;;
       --env-file=*)
         ENV_FILE="${1#*=}"
+        [ -n "$ENV_FILE" ] || die "Option --env-file requires a path."
         shift
         ;;
       --dev)
@@ -407,8 +417,10 @@ configure_cloud() {
     llm_model="$(prompt_line "LLM model" "$shown")"
   else
     llm_chat="$(get_env_var LLM_CHAT_URL)"
+    [ -n "$llm_chat" ] || llm_chat="$(env_get "$ENV_FILE" LLM_CHAT_URL)"
     [ -n "$llm_chat" ] || llm_chat="$default_llm_chat"
     llm_model="$(get_env_var LLM_MODEL)"
+    [ -n "$llm_model" ] || llm_model="$(env_get "$ENV_FILE" LLM_MODEL)"
     [ -n "$llm_model" ] || llm_model="$default_llm_model"
   fi
 
@@ -425,8 +437,10 @@ configure_cloud() {
       embed_model="$(prompt_line "Embedding model" "$shown")"
     else
       embed_url="$(get_env_var EMBEDDING_URL)"
+      [ -n "$embed_url" ] || embed_url="$(env_get "$ENV_FILE" EMBEDDING_URL)"
       [ -n "$embed_url" ] || embed_url="$default_embed_url"
       embed_model="$(get_env_var EMBEDDING_MODEL)"
+      [ -n "$embed_model" ] || embed_model="$(env_get "$ENV_FILE" EMBEDDING_MODEL)"
       [ -n "$embed_model" ] || embed_model="$default_embed_model"
     fi
 
@@ -585,7 +599,7 @@ backup_env() {
     backup="${file}.bak.${stamp}.${n}"
     n=$((n + 1))
   done
-  cp -- "$file" "$backup"
+  (umask 077; cp -- "$file" "$backup")
   chmod 600 "$backup" 2>/dev/null || true
   printf '%s' "$backup"
 }
@@ -593,6 +607,7 @@ backup_env() {
 check_prerequisites() {
   if [ "$DRY_RUN" -eq 0 ]; then
     command -v docker >/dev/null 2>&1 || die "Docker CLI not found in PATH; install Docker or use --dry-run."
+    docker compose version >/dev/null 2>&1 || die "Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run."
   fi
   [ -f "$REPO_ROOT/compose.yaml" ] || die "Missing Compose file: $REPO_ROOT/compose.yaml"
   if [ "$DEV" -eq 1 ]; then
@@ -667,7 +682,10 @@ main() {
     esac
     INTERACTIVE=0
   else
-    if [ ! -t 0 ] || [ "$ASSUME_YES" -eq 1 ]; then
+    if [ "$ASSUME_YES" -eq 1 ]; then
+      die "No --mode provided; pass --mode cloud or --mode local when using --yes."
+    fi
+    if [ ! -t 0 ]; then
       die "No --mode provided and no interactive terminal; pass --mode cloud or --mode local."
     fi
     INTERACTIVE=1
