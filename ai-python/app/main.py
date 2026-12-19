@@ -4,11 +4,12 @@ from contextlib import asynccontextmanager
 import json
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings, load_settings
+from app.metrics import MetricsMiddleware, observe_stream_request, render_metrics
 from app.llm_client import (
     ChunkInput,
     DemoModeUnsupportedError,
@@ -66,6 +67,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await client.aclose()
 
     app = FastAPI(title="Hybrid RAG Engine v2 — Python AI Service", version="0.2.0", lifespan=lifespan)
+    app.add_middleware(MetricsMiddleware)
+
+    @app.get("/metrics")
+    async def metrics_endpoint() -> Response:
+        body, content_type = render_metrics()
+        return Response(content=body, media_type=content_type)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -162,6 +169,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             client.check_generate_ready()
         except MissingApiKeyError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        observe_stream_request()
 
         async def event_stream():
             async for event in client.generate_stream(req.question, chunks):

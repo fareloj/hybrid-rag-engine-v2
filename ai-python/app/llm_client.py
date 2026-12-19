@@ -5,6 +5,7 @@ import base64
 import json
 import math
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from app import metrics as app_metrics
 from app.config import Settings
 from app.demo_mode import (
     DEMO_EMBEDDING_DIM,
@@ -160,58 +162,68 @@ class LlmClient:
                     "model": self._settings.embedding_model,
                     "input": batch,
                 }
-                data = await self._post_json(
-                    client,
-                    self._settings.embedding_url,
-                    self._settings.embedding_api_key,
-                    payload,
-                )
-                usage = data.get("usage")
-                if isinstance(usage, dict):
-                    prompt_tokens = usage.get("prompt_tokens")
-                    total_tokens = usage.get("total_tokens")
-                    if _is_token_count(prompt_tokens) and _is_token_count(total_tokens):
-                        usage_prompt += prompt_tokens
-                        usage_total += total_tokens
-                        usage_found = True
-                model = data.get("model")
-                if model is not None and not isinstance(model, str):
-                    raise UpstreamApiError(502, "Embedding API returned an invalid model field.")
-                resolved_model = str(model or resolved_model)
-                raw_items = data.get("data")
-                if not isinstance(raw_items, list):
-                    raise UpstreamApiError(502, "Embedding API returned an invalid data field.")
+                batch_start = time.perf_counter()
                 try:
-                    items = sorted(raw_items, key=lambda item: item.get("index", 0))
-                except (AttributeError, TypeError) as exc:
-                    raise UpstreamApiError(502, "Embedding API returned malformed embedding entries.") from exc
-                if len(items) != len(batch):
-                    raise UpstreamApiError(
-                        502,
-                        f"Embedding API returned {len(items)} vectors for {len(batch)} inputs.",
+                    data = await self._post_json(
+                        client,
+                        self._settings.embedding_url,
+                        self._settings.embedding_api_key,
+                        payload,
                     )
-                for item in items:
-                    embedding = item.get("embedding")
-                    if not isinstance(embedding, list) or not embedding:
-                        raise UpstreamApiError(502, "Embedding API returned an empty or invalid embedding vector.")
-                    types = set(map(type, embedding))
-                    if not all(t is not bool and issubclass(t, (int, float)) for t in types):
-                        raise UpstreamApiError(502, "Embedding API returned a non-numeric embedding value.")
+                    usage = data.get("usage")
+                    if isinstance(usage, dict):
+                        prompt_tokens = usage.get("prompt_tokens")
+                        total_tokens = usage.get("total_tokens")
+                        if _is_token_count(prompt_tokens) and _is_token_count(total_tokens):
+                            usage_prompt += prompt_tokens
+                            usage_total += total_tokens
+                            usage_found = True
+                    model = data.get("model")
+                    if model is not None and not isinstance(model, str):
+                        raise UpstreamApiError(502, "Embedding API returned an invalid model field.")
+                    resolved_model = str(model or resolved_model)
+                    raw_items = data.get("data")
+                    if not isinstance(raw_items, list):
+                        raise UpstreamApiError(502, "Embedding API returned an invalid data field.")
                     try:
-                        vector = list(map(float, embedding))
-                    except (OverflowError, ValueError) as exc:
-                        raise UpstreamApiError(502, "Embedding API returned an invalid embedding value.") from exc
-                    if not all(map(math.isfinite, vector)):
-                        raise UpstreamApiError(502, "Embedding API returned a non-finite embedding value.")
-                    if expected_dim is None:
-                        expected_dim = len(vector)
-                    elif len(vector) != expected_dim:
+                        items = sorted(raw_items, key=lambda item: item.get("index", 0))
+                    except (AttributeError, TypeError) as exc:
+                        raise UpstreamApiError(502, "Embedding API returned malformed embedding entries.") from exc
+                    if len(items) != len(batch):
                         raise UpstreamApiError(
                             502,
-                            f"Embedding API returned inconsistent vector dimensions: expected {expected_dim}, got {len(vector)}.",
+                            f"Embedding API returned {len(items)} vectors for {len(batch)} inputs.",
                         )
-                    all_vectors.append(vector)
+                    for item in items:
+                        embedding = item.get("embedding")
+                        if not isinstance(embedding, list) or not embedding:
+                            raise UpstreamApiError(502, "Embedding API returned an empty or invalid embedding vector.")
+                        types = set(map(type, embedding))
+                        if not all(t is not bool and issubclass(t, (int, float)) for t in types):
+                            raise UpstreamApiError(502, "Embedding API returned a non-numeric embedding value.")
+                        try:
+                            vector = list(map(float, embedding))
+                        except (OverflowError, ValueError) as exc:
+                            raise UpstreamApiError(502, "Embedding API returned an invalid embedding value.") from exc
+                        if not all(map(math.isfinite, vector)):
+                            raise UpstreamApiError(502, "Embedding API returned a non-finite embedding value.")
+                        if expected_dim is None:
+                            expected_dim = len(vector)
+                        elif len(vector) != expected_dim:
+                            raise UpstreamApiError(
+                                502,
+                                f"Embedding API returned inconsistent vector dimensions: expected {expected_dim}, got {len(vector)}.",
+                            )
+                        all_vectors.append(vector)
 
+                except UpstreamApiError:
+                    app_metrics.observe_upstream(
+                        "embed", "error", time.perf_counter() - batch_start
+                    )
+                    raise
+                app_metrics.observe_upstream(
+                    "embed", "success", time.perf_counter() - batch_start
+                )
         dim = expected_dim if expected_dim is not None else 0
         usage = (
             {"prompt_tokens": usage_prompt, "total_tokens": usage_total}
@@ -240,52 +252,62 @@ class LlmClient:
                     "model": configured_model,
                     "input": batch,
                 }
-                data = await self._post_ollama_embed(client, payload)
-                prompt_eval_count = data.get("prompt_eval_count")
-                if _is_token_count(prompt_eval_count):
-                    usage_prompt += prompt_eval_count
-                    usage_total += prompt_eval_count
-                    usage_found = True
-                model = data.get("model")
-                if model is not None and not isinstance(model, str):
-                    raise UpstreamApiError(502, "Ollama embedding API returned an invalid model field.")
-                resolved_model = str(model or resolved_model)
-                raw_embeddings = data.get("embeddings")
-                if not isinstance(raw_embeddings, list) or not raw_embeddings:
-                    raise UpstreamApiError(502, "Ollama embedding API returned an invalid embeddings field.")
-                if len(raw_embeddings) != len(batch):
-                    raise UpstreamApiError(
-                        502,
-                        f"Ollama embedding API returned {len(raw_embeddings)} vectors for {len(batch)} inputs.",
-                    )
-                for embedding in raw_embeddings:
-                    if not isinstance(embedding, list) or not embedding:
+                batch_start = time.perf_counter()
+                try:
+                    data = await self._post_ollama_embed(client, payload)
+                    prompt_eval_count = data.get("prompt_eval_count")
+                    if _is_token_count(prompt_eval_count):
+                        usage_prompt += prompt_eval_count
+                        usage_total += prompt_eval_count
+                        usage_found = True
+                    model = data.get("model")
+                    if model is not None and not isinstance(model, str):
+                        raise UpstreamApiError(502, "Ollama embedding API returned an invalid model field.")
+                    resolved_model = str(model or resolved_model)
+                    raw_embeddings = data.get("embeddings")
+                    if not isinstance(raw_embeddings, list) or not raw_embeddings:
+                        raise UpstreamApiError(502, "Ollama embedding API returned an invalid embeddings field.")
+                    if len(raw_embeddings) != len(batch):
                         raise UpstreamApiError(
                             502,
-                            "Ollama embedding API returned an empty or invalid embedding vector.",
+                            f"Ollama embedding API returned {len(raw_embeddings)} vectors for {len(batch)} inputs.",
                         )
-                    types = set(map(type, embedding))
-                    if not all(t is not bool and issubclass(t, (int, float)) for t in types):
-                        raise UpstreamApiError(502, "Ollama embedding API returned a non-numeric embedding value.")
-                    try:
-                        vector = list(map(float, embedding))
-                    except (OverflowError, ValueError) as exc:
-                        raise UpstreamApiError(
-                            502,
-                            "Ollama embedding API returned an invalid embedding value.",
-                        ) from exc
-                    if not all(map(math.isfinite, vector)):
-                        raise UpstreamApiError(502, "Ollama embedding API returned a non-finite embedding value.")
-                    if expected_dim is None:
-                        expected_dim = len(vector)
-                    elif len(vector) != expected_dim:
-                        raise UpstreamApiError(
-                            502,
-                            "Ollama embedding API returned inconsistent vector dimensions: "
-                            f"expected {expected_dim}, got {len(vector)}.",
-                        )
-                    all_vectors.append(vector)
+                    for embedding in raw_embeddings:
+                        if not isinstance(embedding, list) or not embedding:
+                            raise UpstreamApiError(
+                                502,
+                                "Ollama embedding API returned an empty or invalid embedding vector.",
+                            )
+                        types = set(map(type, embedding))
+                        if not all(t is not bool and issubclass(t, (int, float)) for t in types):
+                            raise UpstreamApiError(502, "Ollama embedding API returned a non-numeric embedding value.")
+                        try:
+                            vector = list(map(float, embedding))
+                        except (OverflowError, ValueError) as exc:
+                            raise UpstreamApiError(
+                                502,
+                                "Ollama embedding API returned an invalid embedding value.",
+                            ) from exc
+                        if not all(map(math.isfinite, vector)):
+                            raise UpstreamApiError(502, "Ollama embedding API returned a non-finite embedding value.")
+                        if expected_dim is None:
+                            expected_dim = len(vector)
+                        elif len(vector) != expected_dim:
+                            raise UpstreamApiError(
+                                502,
+                                "Ollama embedding API returned inconsistent vector dimensions: "
+                                f"expected {expected_dim}, got {len(vector)}.",
+                            )
+                        all_vectors.append(vector)
 
+                except UpstreamApiError:
+                    app_metrics.observe_upstream(
+                        "embed", "error", time.perf_counter() - batch_start
+                    )
+                    raise
+                app_metrics.observe_upstream(
+                    "embed", "success", time.perf_counter() - batch_start
+                )
         dim = expected_dim if expected_dim is not None else 0
         usage = (
             {"prompt_tokens": usage_prompt, "total_tokens": usage_total}
@@ -311,6 +333,7 @@ class LlmClient:
             raise UpstreamApiError(503, "Ollama embedding service is unavailable.") from exc
 
         if response.status_code == 404:
+            app_metrics.observe_ollama_model_missing()
             model = str(payload.get("model") or self._settings.ollama_embedding_model)
             raise UpstreamApiError(
                 404,
@@ -359,29 +382,39 @@ class LlmClient:
             "temperature": 0.2,
         }
 
-        async with self._client_scope() as client:
-            data = await self._post_json(
-                client,
-                self._settings.chat_url,
-                self._settings.llm_api_key,
-                payload,
-            )
+        generate_start = time.perf_counter()
+        try:
+            async with self._client_scope() as client:
+                data = await self._post_json(
+                    client,
+                    self._settings.chat_url,
+                    self._settings.llm_api_key,
+                    payload,
+                )
 
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise UpstreamApiError(502, "Chat completion API returned no choices.")
-        first = choices[0]
-        if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
-            raise UpstreamApiError(502, "Chat completion API returned a malformed choice.")
-        content = first["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise UpstreamApiError(502, "Chat completion API returned an empty answer.")
-        usage = data.get("usage")
-        if usage is not None and not isinstance(usage, dict):
-            raise UpstreamApiError(502, "Chat completion API returned a malformed usage field.")
-        model = data.get("model")
-        if model is not None and not isinstance(model, str):
-            raise UpstreamApiError(502, "Chat completion API returned an invalid model field.")
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise UpstreamApiError(502, "Chat completion API returned no choices.")
+            first = choices[0]
+            if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+                raise UpstreamApiError(502, "Chat completion API returned a malformed choice.")
+            content = first["message"].get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise UpstreamApiError(502, "Chat completion API returned an empty answer.")
+            usage = data.get("usage")
+            if usage is not None and not isinstance(usage, dict):
+                raise UpstreamApiError(502, "Chat completion API returned a malformed usage field.")
+            model = data.get("model")
+            if model is not None and not isinstance(model, str):
+                raise UpstreamApiError(502, "Chat completion API returned an invalid model field.")
+        except UpstreamApiError:
+            app_metrics.observe_upstream(
+                "generate", "error", time.perf_counter() - generate_start
+            )
+            raise
+        app_metrics.observe_upstream(
+            "generate", "success", time.perf_counter() - generate_start
+        )
         return GenerateResult(
             answer=content.strip(),
             model=str(model or self._settings.text_model),
@@ -437,130 +470,144 @@ class LlmClient:
         captured_usage: dict[str, Any] | None = None
         saw_done = False
 
+        stream_start = time.perf_counter()
+        stream_attempted = False
+        stream_recorded = False
         try:
-            async with self._client_scope() as client:
-                async with client.stream(
-                    "POST",
-                    self._settings.chat_url,
-                    headers=headers,
-                    json=payload,
-                ) as response:
-                    if response.status_code >= 400:
-                        await response.aread()
-                        detail = self._extract_error_detail(response)
-                        yield StreamEvent(
-                            kind="error",
-                            status=response.status_code,
-                            message=self._settings.sanitize(detail),
-                        )
-                        return
-                    async for raw_line in response.aiter_lines():
-                        line = raw_line.rstrip("\r")
-                        if not line or line.startswith(":") or line.startswith("event:"):
-                            continue
-                        if not line.startswith("data:"):
-                            continue
-                        data_text = line[5:].strip()
-                        if data_text == "[DONE]":
-                            saw_done = True
-                            break
-                        try:
-                            data = json.loads(data_text)
-                        except ValueError:
+            try:
+                async with self._client_scope() as client:
+                    stream_attempted = True
+                    async with client.stream(
+                        "POST",
+                        self._settings.chat_url,
+                        headers=headers,
+                        json=payload,
+                    ) as response:
+                        if response.status_code >= 400:
+                            await response.aread()
+                            detail = self._extract_error_detail(response)
                             yield StreamEvent(
                                 kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
+                                status=response.status_code,
+                                message=self._settings.sanitize(detail),
                             )
                             return
-                        if not isinstance(data, dict):
-                            yield StreamEvent(
-                                kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
-                            )
-                            return
-
-                        model = data.get("model")
-                        if model is not None:
-                            if not isinstance(model, str):
+                        async for raw_line in response.aiter_lines():
+                            line = raw_line.rstrip("\r")
+                            if not line or line.startswith(":") or line.startswith("event:"):
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            data_text = line[5:].strip()
+                            if data_text == "[DONE]":
+                                saw_done = True
+                                break
+                            try:
+                                data = json.loads(data_text)
+                            except ValueError:
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
                                     message="Chat completion streaming API returned malformed data.",
                                 )
                                 return
-                            if model:
-                                resolved_model = model
-
-                        usage = data.get("usage")
-                        usage_valid = _is_valid_stream_usage(usage)
-                        choices = data.get("choices")
-                        if not isinstance(choices, list):
-                            yield StreamEvent(
-                                kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
-                            )
-                            return
-                        if not choices:
-                            if not usage_valid:
+                            if not isinstance(data, dict):
                                 yield StreamEvent(
                                     kind="error",
                                     status=502,
                                     message="Chat completion streaming API returned malformed data.",
                                 )
                                 return
-                            captured_usage = dict(usage)
-                            continue
-                        first = choices[0]
-                        if not isinstance(first, dict):
-                            yield StreamEvent(
-                                kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
-                            )
-                            return
-                        delta = first.get("delta")
-                        if delta is None:
-                            delta = {}
-                        elif not isinstance(delta, dict):
-                            yield StreamEvent(
-                                kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
-                            )
-                            return
-                        if usage_valid:
-                            captured_usage = dict(usage)
-                        content = delta.get("content")
-                        if content is None:
-                            continue
-                        if not isinstance(content, str):
-                            yield StreamEvent(
-                                kind="error",
-                                status=502,
-                                message="Chat completion streaming API returned malformed data.",
-                            )
-                            return
-                        if content:
-                            yield StreamEvent(kind="delta", text=content)
-        except httpx.HTTPError:
-            yield StreamEvent(
-                kind="error",
-                status=503,
-                message="Chat completion streaming service is unavailable.",
-            )
-            return
 
-        if not saw_done:
-            yield StreamEvent(
-                kind="error",
-                status=502,
-                message="Chat completion streaming API ended unexpectedly.",
+                            model = data.get("model")
+                            if model is not None:
+                                if not isinstance(model, str):
+                                    yield StreamEvent(
+                                        kind="error",
+                                        status=502,
+                                        message="Chat completion streaming API returned malformed data.",
+                                    )
+                                    return
+                                if model:
+                                    resolved_model = model
+
+                            usage = data.get("usage")
+                            usage_valid = _is_valid_stream_usage(usage)
+                            choices = data.get("choices")
+                            if not isinstance(choices, list):
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            if not choices:
+                                if not usage_valid:
+                                    yield StreamEvent(
+                                        kind="error",
+                                        status=502,
+                                        message="Chat completion streaming API returned malformed data.",
+                                    )
+                                    return
+                                captured_usage = dict(usage)
+                                continue
+                            first = choices[0]
+                            if not isinstance(first, dict):
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            delta = first.get("delta")
+                            if delta is None:
+                                delta = {}
+                            elif not isinstance(delta, dict):
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            if usage_valid:
+                                captured_usage = dict(usage)
+                            content = delta.get("content")
+                            if content is None:
+                                continue
+                            if not isinstance(content, str):
+                                yield StreamEvent(
+                                    kind="error",
+                                    status=502,
+                                    message="Chat completion streaming API returned malformed data.",
+                                )
+                                return
+                            if content:
+                                yield StreamEvent(kind="delta", text=content)
+            except httpx.HTTPError:
+                yield StreamEvent(
+                    kind="error",
+                    status=503,
+                    message="Chat completion streaming service is unavailable.",
+                )
+                return
+
+            if not saw_done:
+                yield StreamEvent(
+                    kind="error",
+                    status=502,
+                    message="Chat completion streaming API ended unexpectedly.",
+                )
+                return
+            app_metrics.observe_upstream(
+                "generate_stream", "success", time.perf_counter() - stream_start
             )
-            return
-        yield StreamEvent(kind="done", model=resolved_model, usage=captured_usage)
+            stream_recorded = True
+            yield StreamEvent(kind="done", model=resolved_model, usage=captured_usage)
+        finally:
+            if stream_attempted and not stream_recorded:
+                app_metrics.observe_upstream(
+                    "generate_stream", "error", time.perf_counter() - stream_start
+                )
 
     async def describe_image(self, filename: str, content: bytes, mime_type: str) -> str:
         if self._settings.generation_mode == "demo":
@@ -597,23 +644,33 @@ class LlmClient:
             "temperature": 0.1,
         }
 
-        async with self._client_scope() as client:
-            data = await self._post_json(
-                client,
-                self._settings.chat_url,
-                self._settings.llm_api_key,
-                payload,
-            )
+        describe_start = time.perf_counter()
+        try:
+            async with self._client_scope() as client:
+                data = await self._post_json(
+                    client,
+                    self._settings.chat_url,
+                    self._settings.llm_api_key,
+                    payload,
+                )
 
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise UpstreamApiError(502, "Vision API returned no choices.")
-        first = choices[0]
-        if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
-            raise UpstreamApiError(502, "Vision API returned a malformed choice.")
-        content = first["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise UpstreamApiError(502, "Vision API returned an empty image description.")
+            choices = data.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise UpstreamApiError(502, "Vision API returned no choices.")
+            first = choices[0]
+            if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+                raise UpstreamApiError(502, "Vision API returned a malformed choice.")
+            content = first["message"].get("content")
+            if not isinstance(content, str) or not content.strip():
+                raise UpstreamApiError(502, "Vision API returned an empty image description.")
+        except UpstreamApiError:
+            app_metrics.observe_upstream(
+                "image_describe", "error", time.perf_counter() - describe_start
+            )
+            raise
+        app_metrics.observe_upstream(
+            "image_describe", "success", time.perf_counter() - describe_start
+        )
         return content.strip()
 
     async def _post_json(
