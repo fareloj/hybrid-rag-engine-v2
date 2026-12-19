@@ -1,12 +1,15 @@
+# syntax=docker/dockerfile:1.7
 FROM maven:3.9-eclipse-temurin-21 AS builder
+
+ARG TARGETARCH
 
 WORKDIR /app
 
-COPY pom.xml ./
-RUN mvn -B -q dependency:go-offline
+COPY pom.xml mvn-retry.sh ./
+RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q dependency:go-offline
 
 COPY src ./src
-RUN mvn -B -q package -DskipTests
+RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
 

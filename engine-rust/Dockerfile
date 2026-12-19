@@ -1,16 +1,25 @@
+# syntax=docker/dockerfile:1.7
 FROM rust:1.85-slim AS builder
+
+ARG TARGETARCH
 
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src \
+RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/cache/target \
+    mkdir src \
     && echo "pub fn _stub() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
-    && cargo build --release --locked \
+    && CARGO_TARGET_DIR=/cache/target cargo build --release --locked \
     && rm -rf src
 
 COPY src ./src
-RUN touch src/lib.rs src/main.rs && cargo build --release --locked
+RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/cache/target \
+    touch src/lib.rs src/main.rs \
+    && CARGO_TARGET_DIR=/cache/target cargo build --release --locked \
+    && cp /cache/target/release/engine-rust /app/engine-rust-bin
 
 FROM debian:bookworm-slim
 
@@ -26,7 +35,7 @@ LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-engine-rust" \
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
-COPY --from=builder /app/target/release/engine-rust /usr/local/bin/engine-rust
+COPY --from=builder /app/engine-rust-bin /usr/local/bin/engine-rust
 
 ENV PORT=8002
 ENV INDEX_STORAGE_PATH=/data/index.json

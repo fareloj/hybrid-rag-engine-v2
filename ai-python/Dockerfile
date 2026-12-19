@@ -1,5 +1,7 @@
+# syntax=docker/dockerfile:1.7
 FROM python:3.12-slim
 
+ARG TARGETARCH
 ARG RAGV2_VERSION=0.2.0
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
@@ -14,7 +16,7 @@ WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 

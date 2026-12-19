@@ -51,12 +51,7 @@ jobs:
 
       - name: Run tests
         working-directory: gateway-java
-        run: |
-          if [ -x ./mvnw ]; then
-            ./mvnw -B test
-          else
-            mvn -B test
-          fi
+        run: sh ./mvn-retry.sh test
 
   rust:
     name: Rust (engine-rust)
