@@ -22,11 +22,18 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+chmod 700 "$TMP_DIR" 2>/dev/null || true
 BODY_FILE="$TMP_DIR/body.json"
 
 AUTH_ARGS=()
 if [ -n "${RAG_API_KEY:-}" ]; then
-  AUTH_ARGS=(-H "Authorization: Bearer ${RAG_API_KEY}")
+  case "$RAG_API_KEY" in
+    *$'\n'*|*$'\r'*) fail "RAG_API_KEY must not contain newline characters" ;;
+  esac
+  AUTH_HEADER_FILE="$TMP_DIR/auth.header"
+  (umask 077; printf 'Authorization: Bearer %s\n' "$RAG_API_KEY" > "$AUTH_HEADER_FILE")
+  chmod 600 "$AUTH_HEADER_FILE" 2>/dev/null || true
+  AUTH_ARGS=(-H "@${AUTH_HEADER_FILE}")
 fi
 
 # Run curl and write the response body to $BODY_FILE; prints the HTTP status code.

@@ -26,31 +26,35 @@ Browser / REST Client
 └───────────────────────────┘
 ```
 
-## Quickstart em 5 minutos (Docker, sem `.env`, sem build)
+## Quickstart em 5 minutos (Docker, sem `.env`)
 
 Pré-requisito: Docker Desktop/Engine com Docker Compose v2.
 
-1. Suba a stack com as imagens de release publicadas no GHCR:
+### 1. Suba a stack
+
+**Opção A — imagens de release do GHCR (requer imagens publicadas).** O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) publica as 3 imagens multi-arch (`linux/amd64` e `linux/arm64`) em `ghcr.io/<owner>/ragv2-{gateway-java,ai-python,engine-rust}` a cada tag `v*`, usando o owner em minúsculas (como o GHCR exige) e as tags `<versão sem v>` e `sha-<7>`. Não há imagens pré-publicadas neste repositório: publique uma tag no seu fork/repo e torne os packages públicos no GHCR para pull anônimo (se ficarem privados, faça `docker login ghcr.io` antes).
+
+O [`compose.yaml`](compose.yaml) usa `image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-...`: `OWNER` é um placeholder e o valor padrão **não** puxa imagens. Informe seu owner via `RAGV2_IMAGE_PREFIX=ghcr.io/<seu-owner>` (e `RAGV2_VERSION=<versão sem v>` se a tag não for `v0.1.0`):
 
 ```bash
-docker compose up -d --wait
+# Bash/Linux/macOS/Git Bash
+RAGV2_IMAGE_PREFIX=ghcr.io/alice docker compose up -d --wait
 ```
 
-O `compose.yaml` usa por padrão `ghcr.io/OWNER/ragv2-{gateway-java,ai-python,engine-rust}:${RAGV2_VERSION:-0.1.0}`. O workflow de release publica imagens multi-arch (`linux/amd64` e `linux/arm64`) em `ghcr.io/<owner>/ragv2-*` a cada tag `v*`, com tags `<versão sem v>` e `sha-<7>`. Se as imagens estiverem em outro namespace/versão, ajuste:
-
-```bash
-RAGV2_IMAGE_PREFIX=ghcr.io/<owner> RAGV2_VERSION=0.1.0 docker compose up -d --wait
+```powershell
+# PowerShell
+$env:RAGV2_IMAGE_PREFIX='ghcr.io/alice'; docker compose up -d --wait
 ```
 
-Sem `.env` e sem chaves, `AI_MODE=auto` sobe em **modo demo** (embedding determinístico de 384 dimensões + resposta extrativa, sem rede). Somente o `gateway-java` publica porta, em `127.0.0.1:8080` por padrão; `ai-python` (`8001`) e `engine-rust` (`8002`) ficam apenas na rede interna.
-
-Fallback local (sem registry, compilando o código na hora):
+**Opção B — fallback dev local (sem registry, sempre disponível).** Enquanto não houver imagens publicadas no seu owner, o caminho garantido é compilar o código localmente, sem `.env`:
 
 ```bash
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 ```
 
-2. Verifique a saúde:
+Sem `.env` e sem chaves, `AI_MODE=auto` sobe em **modo demo** (embedding determinístico de 384 dimensões + resposta extrativa, sem rede). Somente o `gateway-java` publica porta, em `127.0.0.1:8080` por padrão; `ai-python` (`8001`) e `engine-rust` (`8002`) ficam apenas na rede interna.
+
+### 2. Verifique a saúde
 
 ```bash
 curl http://localhost:8080/healthz
@@ -63,7 +67,7 @@ curl http://localhost:8080/v1/health
 - Interface web: **http://localhost:8080**
 - Contrato OpenAPI 3.1.1: **http://localhost:8080/v1/openapi.yaml**
 
-3. Ingira texto via JSON:
+### 3. Ingira texto via JSON
 
 ```bash
 curl -X POST http://localhost:8080/v1/ingest \
@@ -80,7 +84,7 @@ curl -X POST http://localhost:8080/v1/ingest \
   -F "doc_id=readme"
 ```
 
-4. Consulte:
+### 4. Consulte
 
 ```bash
 curl -X POST http://localhost:8080/v1/query \
@@ -96,10 +100,10 @@ Gerencie documentos em `GET /v1/documents`, `GET /v1/documents/{doc_id}` e `DELE
 
 ## Modo demo vs IA real (`.env`)
 
-O `.env` é **opcional**. O [`compose.yaml`](compose.yaml) interpola explicitamente as variáveis de provedor, então copiar [`.env.example`](.env.example) para `.env` sem alterar nada mantém o modo demo pronto.
+O `.env` é **opcional**. O [`compose.yaml`](compose.yaml) interpola explicitamente as variáveis de provedor, então copiar [`.env.example`](.env.example) para `.env` sem alterar nada mantém a configuração da aplicação em modo demo pronto. Isso **não** define o prefixo das imagens de release: `RAGV2_IMAGE_PREFIX` fica independente do `.env.example` copiado e o padrão do compose continua sendo o placeholder `ghcr.io/OWNER`; para puxar imagens do GHCR defina `RAGV2_IMAGE_PREFIX=ghcr.io/<seu-owner>` no shell ou descomente essa variável no `.env`, ou use o fallback dev com `compose.dev.yaml`.
 
 - **Demo (`AI_MODE=auto` sem chaves, ou `AI_MODE=demo`):** embeddings determinísticos normalizados de 384 dimensões (`demo-embedding-384`) e resposta extrativa citando trechos com `[n]`, prefixada por `[DEMO extrativo, sem LLM]`, modelo `demo-extractive`. Nenhuma chamada de rede é feita. Imagens não são suportadas no demo: o `ai-python` (`/parse`) responde `501` explícito, o que no `/v1/ingest` do gateway aparece como `502 upstream_unavailable` (a API legada preserva o `501`). A UI mostra a pill `Python AI: DEMO (extrativo)`.
-- **IA real (`AI_MODE=auto` com alguma chave, ou `AI_MODE=external`):** `auto` escolhe `external` assim que qualquer chave de provedor estiver definida; `external` sem chave retorna `503` (não há fallback silencioso). Copie `.env.example` para `.env`, descomente **um** bloco de provedor e reinicie com `docker compose up -d --wait`:
+- **IA real (`AI_MODE=auto` com alguma chave, ou `AI_MODE=external`):** `auto` escolhe `external` assim que qualquer chave de provedor estiver definida; `external` sem chave retorna `503` (não há fallback silencioso). Copie `.env.example` para `.env`, descomente **um** bloco de provedor e reinicie com o mesmo comando de subida usado (incluindo `-f compose.dev.yaml` se optou pelo fallback dev):
   - **OpenCode Go:** `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`
   - **Genérico OpenAI-compatible (OpenAI, Gemini, OpenRouter, Groq):** `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL` (variáveis genéricas têm precedência sobre `OPENCODE_*`)
   - **Ollama local:** não vem embutido; rode separadamente e aponte `LLM_CHAT_URL`/`EMBEDDING_URL` (ex.: `http://host.docker.internal:11434/v1/...`). O cliente exige um `LLM_API_KEY` não vazio (ex.: `ollama`) para selecionar o modo externo.
@@ -154,7 +158,7 @@ Os dados ficam em dois volumes nomeados que precisam ser **backupados e restaura
 - `gateway_data` → `/data` no `gateway-java` (H2)
 - `rust_index_data` → `/data` no `engine-rust` (`index.json`)
 
-Com o projeto `ragv2` na pasta atual, os nomes usuais são `ragv2_gateway_data` e `ragv2_rust_index_data`; confirme com `docker volume ls` ou `docker compose config --volumes`.
+Com o projeto `ragv2` na pasta atual, os nomes usuais são `ragv2_gateway_data` e `ragv2_rust_index_data` (o Compose prefixa os volumes lógicos `gateway_data`/`rust_index_data` com o project name). Confirme com `docker volume ls --filter name=ragv2`; se mudar o project name (ex.: `-p` ou `COMPOSE_PROJECT_NAME`), o prefixo muda junto (`docker compose config --volumes` lista apenas os nomes lógicos, sem o prefixo).
 
 Backup consistente (com a stack parada):
 
@@ -214,7 +218,17 @@ cd engine-rust
 cargo test --locked
 ```
 
-Sem Rust local, o fallback via Docker é `docker run --rm -v "${PWD}\engine-rust:/app" -w /app rust:1.85-slim cargo test --locked`.
+Sem Rust local, o fallback via Docker é (baixa os crates a cada execução, a menos que você monte um cache ou use `--offline`):
+
+```bash
+# Bash/Linux/macOS/Git Bash
+docker run --rm -v "$PWD/engine-rust:/app" -w /app rust:1.85-slim cargo test --locked
+```
+
+```powershell
+# PowerShell
+docker run --rm -v "${PWD}\engine-rust:/app" -w /app rust:1.85-slim cargo test --locked
+```
 
 O workflow `.github/workflows/ci.yml` roda as três suítes, valida `compose.yaml`/`compose.dev.yaml` sem `.env` e executa um smoke E2E com build local em modo demo. Tags `v*` disparam `.github/workflows/release.yml`, que publica as três imagens multi-arch no GHCR.
 
