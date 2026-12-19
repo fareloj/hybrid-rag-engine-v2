@@ -2,7 +2,7 @@
 
 A **plug-and-play, polyglot Retrieval-Augmented Generation (RAG) engine** built from scratch with **Java**, **Python**, and **Rust**.
 
-Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), and get grounded answers with citations — no API keys required to start. Docker Compose boots the full stack in demo mode, and a single `.env` enables real AI providers.
+Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), and get grounded answers with citations — no API keys required to start. Docker Compose boots the full stack in demo mode, a single `.env` enables cloud AI providers, and an optional Ollama overlay adds local embeddings (guided setup scripts for Windows, macOS, and Linux).
 
 [Quick start](#quick-start) · [Detailed usage guide](docs/USAGE.md) · [MIT License](LICENSE)
 
@@ -87,8 +87,9 @@ Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed rep
 ## Demo mode vs real AI
 
 - **Demo:** `AI_MODE=auto` with no provider key, or `AI_MODE=demo`. Deterministic 384-d token-hash embeddings (`demo-embedding-384`) and extractive answers prefixed with `[DEMO extractive, no LLM]`, with inline `[n]` citations and model `demo-extractive`. No network calls and no keys. Images require an external provider (`ai-python` returns `501`; `/v1/ingest` maps it to `502 upstream_unavailable`). Demo embeddings are not a production semantic model.
-- **Real AI:** copy [`.env.example`](.env.example) to `.env`, uncomment **one** provider block, set a key, and restart with the same compose command. Supported: OpenCode Go, any OpenAI-compatible provider, or Ollama (run separately). `AI_MODE=external` without a key returns `503`; there is no silent fallback.
-- **Changing modes:** the Rust index persists the embedding dimension. Switching demo ↔ external or between providers with different dimensions returns `409 conflict`. Reset both volumes with `docker compose down -v` (this deletes documents and the index) and start again.
+- **Real AI:** copy [`.env.example`](.env.example) to `.env`, uncomment **one** provider block, set a key, and restart with the same compose command. Supported: OpenCode Go, any OpenAI-compatible provider, or local embeddings with Ollama (optional `compose.ollama.yaml` overlay; no embedding API key). `AI_MODE=external` without a key returns `503`; there is no silent fallback.
+- **Local embeddings with Ollama:** run the guided setup ([`setup.cmd`](setup.cmd) double-click on Windows, `scripts/setup.ps1`, or `scripts/setup.sh`) to choose Qwen3-Embedding `0.6b`/`4b`/`8b` (CPU by default) and demo or cloud answers; pass `--dev`/`-Dev` to build locally while the published `0.1.0` images predate this feature. See [Local embeddings with Ollama](docs/USAGE.md#6-local-embeddings-with-ollama) for tiers, GPU notes, and manual Compose commands.
+- **Changing modes:** the Rust index persists the embedding dimension. Switching demo ↔ external, changing providers with a different dimension, or changing Ollama embedding models returns `409 conflict`; equal-dimension model switches are not auto-detected, so reset or re-ingest when switching. Reset volumes with `docker compose down -v` (this also deletes the cached Ollama models) and start again.
 
 ## Expose and protect
 
@@ -114,15 +115,15 @@ Demo mode on the released `0.1.0` images, measured on one local Windows 11 + Doc
 - **[docs/USAGE.md](docs/USAGE.md)** — full guide: deployment, demo vs external AI, `/v1` and legacy `/api` references, auth/security, limits, backup/restore, tests, and troubleshooting.
 - **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** — reproducible `/v1` benchmark harness and v0.1.0 demo-mode results.
 - **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`), benchmark harness (`python -m unittest discover -s scripts -p "test_benchmark.py" -v`).
-- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all three test suites, validates Compose without `.env`, and runs a demo-mode Docker smoke test. Tags `v*` trigger the GHCR release workflow.
+- **CI:** [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all three test suites, validates Compose without `.env`, runs a demo-mode Docker smoke test, and runs an Ollama end-to-end smoke job. Tags `v*` trigger the GHCR release workflow.
 
 | Path | Role |
 | --- | --- |
 | `gateway-java/` | Public API (`/v1` + legacy `/api`), web UI, orchestration, H2 metadata |
 | `ai-python/` | Parsing, embeddings, grounded generation, offline demo mode |
 | `engine-rust/` | Unicode chunker, hybrid cosine + BM25 + RRF index, persistence |
-| `compose.yaml`, `compose.dev.yaml`, `compose.benchmark.yaml` | Release stack, local-build overlay, benchmark worker override |
-| `scripts/` | Smoke tests, `/v1` benchmark harness, and test utilities |
+| `compose.yaml`, `compose.dev.yaml`, `compose.benchmark.yaml`, `compose.ollama.yaml` | Release stack, local-build overlay, benchmark worker override, optional local Ollama embeddings overlay |
+| `scripts/`, `setup.cmd` | Smoke tests, `/v1` benchmark harness, guided setup scripts, and test utilities |
 | `docs/` | Detailed usage guide and benchmark report |
 
 ## License

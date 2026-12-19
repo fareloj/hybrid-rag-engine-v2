@@ -131,3 +131,72 @@ jobs:
       - name: Stop and clean up
         if: always()
         run: docker compose -f compose.yaml -f compose.dev.yaml down -v --remove-orphans
+
+  ollama-smoke:
+    name: Docker smoke (dev compose, Ollama embeddings)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AI_MODE: auto
+      EMBEDDING_PROVIDER: ollama
+      LLM_PROVIDER: demo
+      OLLAMA_EMBEDDING_MODEL: qwen3-embedding:0.6b
+      OLLAMA_BASE_URL: http://ollama:11434
+      GATEWAY_BIND: 127.0.0.1
+      GATEWAY_PORT: "8080"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull embedding model (explicit, foreground)
+        run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml --profile pull run --rm ollama-pull
+
+      - name: Start stack (dev build + Ollama overlay)
+        run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml up -d --build --wait --wait-timeout 300
+
+      - name: Verify health endpoints and modes
+        run: |
+          curl -fsS http://localhost:8080/healthz -o /tmp/rag-healthz.json
+          curl -fsS http://localhost:8080/api/health -o /tmp/rag-health.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/rag-healthz.json", encoding="utf-8") as fh:
+              healthz = json.load(fh)
+          assert healthz.get("status") == "ok", healthz
+
+          with open("/tmp/rag-health.json", encoding="utf-8") as fh:
+              health = json.load(fh)
+          assert health.get("status") == "ok", health
+          ai = health.get("ai_python") or {}
+          assert ai.get("status") == "ok", ai
+          assert ai.get("embedding_mode") == "ollama", ai
+          assert ai.get("generation_mode") == "demo", ai
+          print("health OK:", {k: ai.get(k) for k in ("mode", "embedding_mode", "generation_mode")})
+          PY
+
+      - name: Run smoke test (Ollama embeddings on ingest/query)
+        run: bash scripts/smoke.sh
+
+      - name: Verify only gateway is published / Ollama is internal
+        run: |
+          docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml ps
+          gateway_port="$(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml port gateway-java 8080)"
+          test -n "$gateway_port"
+          echo "gateway-java published on $gateway_port"
+          for entry in "ai-python:8001" "engine-rust:8002" "ollama:11434"; do
+            service="${entry%%:*}"
+            port="${entry##*:}"
+            if output="$(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml port "$service" "$port" 2>&1)"; then
+              echo "FAIL: $service unexpectedly publishes host port: $output" >&2
+              exit 1
+            fi
+            echo "$service publishes no host port"
+          done
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml logs --no-color
+
+      - name: Stop and clean up
+        if: always()
+        run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml down -v --remove-orphans

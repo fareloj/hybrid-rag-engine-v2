@@ -7,15 +7,16 @@ This guide covers everything needed to run, configure, secure, integrate with, b
 - [3. Quick start without `.env`](#3-quick-start-without-env)
 - [4. Using published GHCR images](#4-using-published-ghcr-images)
 - [5. Demo mode vs real AI](#5-demo-mode-vs-real-ai)
-- [6. `/v1` API reference](#6-v1-api-reference)
-- [7. Legacy `/api` and UI compatibility](#7-legacy-api-and-ui-compatibility)
-- [8. Authentication and exposure](#8-authentication-and-exposure)
-- [9. Limits, rate limits, and validation](#9-limits-rate-limits-and-validation)
-- [10. Configuration reference](#10-configuration-reference)
-- [11. Persistence, backup, and restore](#11-persistence-backup-and-restore)
-- [12. Development and testing](#12-development-and-testing)
-- [13. Troubleshooting](#13-troubleshooting)
-- [14. License](#14-license)
+- [6. Local embeddings with Ollama](#6-local-embeddings-with-ollama)
+- [7. `/v1` API reference](#7-v1-api-reference)
+- [8. Legacy `/api` and UI compatibility](#8-legacy-api-and-ui-compatibility)
+- [9. Authentication and exposure](#9-authentication-and-exposure)
+- [10. Limits, rate limits, and validation](#10-limits-rate-limits-and-validation)
+- [11. Configuration reference](#11-configuration-reference)
+- [12. Persistence, backup, and restore](#12-persistence-backup-and-restore)
+- [13. Development and testing](#13-development-and-testing)
+- [14. Troubleshooting](#14-troubleshooting)
+- [15. License](#15-license)
 
 ## 1. Overview and architecture
 
@@ -55,6 +56,7 @@ Data flow:
 ## 2. Requirements
 
 - Docker Desktop or Docker Engine with Docker Compose v2 for the full stack.
+- Optional local embeddings: the `compose.ollama.yaml` overlay downloads the pinned Ollama image and a Qwen3-Embedding model (disk space and RAM depend on the tier; see section 6).
 - Optional for local development: Java 21, Python 3.12 with `uv`, Rust 1.85 (`cargo`).
 - No API keys and no `.env` are required to run in demo mode.
 
@@ -187,11 +189,11 @@ An invalid `AI_MODE` fails at startup.
 
 ### Real AI providers
 
-Copy `.env.example` to `.env`, uncomment **one** provider block, set your key, and restart with the same Compose command you used (include `-f compose.dev.yaml` if you use the local-build fallback). Never commit `.env`.
+For guided configuration, including local Ollama embeddings, use the setup scripts in [Local embeddings with Ollama](#6-local-embeddings-with-ollama) instead of editing `.env` by hand. Otherwise copy `.env.example` to `.env`, uncomment **one** provider block, set your key, and restart with the same Compose command you used (include `-f compose.dev.yaml` if you use the local-build fallback). Never commit `.env`.
 
 1. **OpenCode Go Inference API:** `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`.
 2. **Generic OpenAI-compatible provider (OpenAI, Gemini, OpenRouter, Groq):** `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`. Generic variables take precedence over `OPENCODE_*`.
-3. **Ollama (local):** not bundled; run it separately and keep it reachable from the container (for example `http://host.docker.internal:11434/v1/...`). The client requires a non-empty `LLM_API_KEY` (for example `ollama`) to select external mode.
+3. **Ollama (local embeddings):** bundled through the optional internal-only `compose.ollama.yaml` overlay (or a manual host Ollama reachable from the container). Embeddings call Ollama's native `/api/embed` and require no API key; demo or cloud answers are available. See [Local embeddings with Ollama](#6-local-embeddings-with-ollama).
 
 Optional tuning: `EMBED_BATCH_SIZE` (default `32`), `CHUNK_SIZE` (default `800` characters), `CHUNK_OVERLAP` (default `120` characters).
 
@@ -204,9 +206,205 @@ docker compose down -v
 # include "-f compose.yaml -f compose.dev.yaml" if using the dev overlay
 ```
 
-This deletes documents and the index. Back up first if needed (section 11).
+This deletes documents and the index. Back up first if needed (section 12). For local Ollama embeddings, provider/model switching and volume reset details are in [Local embeddings with Ollama](#6-local-embeddings-with-ollama).
 
-## 6. `/v1` API reference
+## 6. Local embeddings with Ollama
+
+Hybrid RAG Engine v2 can compute document and query embeddings locally with [Ollama](https://ollama.com) running Qwen3-Embedding, while answer generation stays demo-extractive or cloud-based. This removes the external embedding-key requirement. Local chat generation is out of scope for this version.
+
+- `compose.ollama.yaml` is an **optional overlay** (not included by default). It adds an internal-only `ollama` service (`ollama/ollama:0.40.24`, no host `ports`), a persistent `ollama_data` volume for model weights, and a `pull`-profile `ollama-pull` one-shot service.
+- `ai-python` calls Ollama's native `POST /api/embed` on `OLLAMA_BASE_URL` (default in Compose: `http://ollama:11434`); no API key or `Authorization` header is sent to Ollama.
+- Model weights are never baked into the published images; the first pull downloads the model into `ollama_data`.
+- `RAG_API_KEY` is never passed to Ollama or `ai-python`; the gateway is still the only published service.
+
+### Model tiers and hardware
+
+| `OLLAMA_EMBEDDING_MODEL` | Download size | Suggested container limits (`OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT`) | Notes |
+| --- | --- | --- | --- |
+| `qwen3-embedding:0.6b` (default) | ~639 MB | `2.0` / `2g` (defaults) | Fast CPU embeddings, good default. Embedding dimension: 1024. |
+| `qwen3-embedding:4b` | ~2.5 GB | at least `4.0` / `6g` | Higher retrieval quality; slower on CPU. Embedding dimension: 2560. |
+| `qwen3-embedding:8b` | ~4.7 GB | at least `6.0` / `10g` | Best quality in this family; significantly slower on CPU. Embedding dimension: 4096. |
+
+Qwen3-Embedding models support up to 32k-token context; documents are chunked (default `CHUNK_SIZE=800` characters), so context length is not a practical bottleneck. The host needs free disk space for the Ollama image (several GB) plus the chosen model, and enough RAM for the container limit.
+
+**CPU is the default.** `compose.ollama.yaml` uses CPU-only Ollama with conservative limits (`OLLAMA_CPUS=2.0`, `OLLAMA_MEMORY_LIMIT=2g`). Raise them in `.env` for larger tiers. If Ollama is OOM-killed or embeddings time out on larger tiers, increase the limit and/or CPU allocation.
+
+**Optional NVIDIA GPU (manual, not auto-configured):** install a recent NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) so Docker can reserve GPUs. Then add your own Compose override, for example `compose.gpu.yaml`:
+
+```yaml
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+```
+
+Include it in every Ollama Compose command (`-f compose.yaml -f compose.ollama.yaml -f compose.gpu.yaml ...`). NVIDIA GPU passthrough through Docker Desktop is limited/platform-dependent (WSL2 on Windows); Docker Desktop on macOS cannot pass NVIDIA GPUs through to containers. For GPU on those hosts, run Ollama Desktop on the host instead and use the manual host fallback below.
+
+Manual host Ollama fallback (for GPU or if you already run Ollama): keep `EMBEDDING_PROVIDER=ollama` and set `OLLAMA_BASE_URL=http://host.docker.internal:11434` (on Linux add a `host-gateway` entry or use a reachable host address), pull the model on the host (`ollama pull qwen3-embedding:0.6b`), and do not include `compose.ollama.yaml`.
+
+### Guided setup scripts
+
+The setup scripts configure `.env`, preserve existing settings, pull the model explicitly, start Compose, and print the active modes and URLs.
+
+- **Windows one-click:** double-click `setup.cmd` at the repository root. It launches `scripts/setup.ps1` with execution-policy bypass and keeps the window open when launched without arguments (arguments are passed through).
+- **Interactive PowerShell:**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1
+  # or with PowerShell 7: pwsh scripts/setup.ps1
+  ```
+- **Interactive Bash (Linux / macOS / Git Bash):**
+  ```bash
+  bash scripts/setup.sh
+  ```
+- The interactive menu offers:
+  1. **Cloud** — cloud embeddings + cloud generation. Choose `OpenCode Go` or `Generic OpenAI-compatible`; API keys are prompted hidden (or reused from the environment/existing `.env`), and URL/model prompts default to `.env.example` values.
+  2. **Local embeddings** — choose a tier (`0.6b` default, `4b`, `8b`) and answer generation (`demo extractive` default, or `cloud` which then prompts for the cloud provider). Local + demo needs no cloud key.
+
+**Non-interactive examples** (explicit `--mode` disables prompts; cloud keys come from environment variables or the existing `.env`, never CLI arguments):
+
+```powershell
+# Windows PowerShell: local embeddings (0.6b) + demo answers, local build
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation demo -Dev
+
+# Local embeddings + cloud answers (OpenCode preset; key from env)
+$env:OPENCODE_GO_KEY = "your-key-here"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation cloud -Provider opencode -Dev
+
+# Cloud embeddings + cloud generation
+$env:OPENCODE_GO_KEY = "your-key-here"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode cloud -Provider opencode -Dev
+
+# Preview: update the env file and print Compose commands without running Docker
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 4b -Generation demo -DryRun -EnvFile .env.test
+```
+
+```bash
+# Bash: local embeddings (0.6b) + demo answers, local build
+bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dev
+
+# Local embeddings + cloud answers (generic OpenAI-compatible provider)
+LLM_API_KEY="your-key-here" bash scripts/setup.sh --mode local --embedding-tier 0.6b \
+  --generation cloud --provider generic --dev
+
+# Cloud embeddings + cloud generation (OpenCode preset)
+OPENCODE_GO_KEY="your-key-here" bash scripts/setup.sh --mode cloud --provider opencode --dev
+
+# Update a custom env file and print commands only
+bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dry-run --env-file .env.test
+```
+
+PowerShell parameters: `-Mode cloud|local`, `-EmbeddingTier 0.6b|4b|8b`, `-Generation demo|cloud`, `-Provider opencode|generic`, `-Dev`, `-DryRun`, `-Yes`, `-EnvFile PATH`. Bash options: `--mode`, `--embedding-tier`, `--generation`, `--provider`, `--dev`, `--dry-run`, `--yes`, `--env-file`. `--dev`/`-Dev` adds `compose.dev.yaml` to build local images; omit it to use published release images.
+
+**Env-file safety:** if `--env-file`/`-EnvFile` does not exist, the script copies `.env.example` and applies managed keys. If it already exists, the script first writes a timestamped backup (`.env.bak.<timestamp>`, ignored by `.env.*`) and updates only the keys setup owns (`AI_MODE`, `EMBEDDING_PROVIDER`, `LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_EMBEDDING_MODEL`, and cloud provider keys/URLs/models when selected), preserving unrelated keys, comments, ordering, and line endings. If the embedding provider/model changed from the existing file, the script prints a warning that existing vectors are incompatible and that you must reset (`docker compose down -v`) or re-ingest; it never deletes volumes automatically. Secret values are never printed.
+
+### Manual Compose commands
+
+You can configure `.env` yourself. For local embeddings + demo answers:
+
+```dotenv
+AI_MODE=auto
+EMBEDDING_PROVIDER=ollama
+LLM_PROVIDER=demo
+OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b
+OLLAMA_BASE_URL=http://ollama:11434
+```
+
+Then pull the model and start the stack. The pull is **explicit** and runs in the foreground so you see download progress; plain `up` never pulls the model:
+
+```bash
+# Local build from this repository (compose.dev.yaml builds the current code):
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml \
+  --profile pull run --rm ollama-pull
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml \
+  up -d --build --wait
+
+# After compatible release images are published, the release overlay works too:
+docker compose -f compose.yaml -f compose.ollama.yaml --profile pull run --rm ollama-pull
+docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
+```
+
+- `--profile pull run --rm ollama-pull` starts the `ollama` dependency, waits for it to be healthy, downloads `OLLAMA_EMBEDDING_MODEL` into `ollama_data`, and removes the one-shot pull container. Re-running it is idempotent when the model is cached.
+- `up -d --wait` waits for all long-running services (including `ollama` health and gateway `/api/health`). The `ollama-pull` service is behind the `pull` profile and is never started by a plain `up`.
+- If you run plain `up` before pulling, the stack starts but embedding requests fail cleanly with a sanitized upstream error indicating the Ollama embedding model is unavailable until you run the pull command.
+- Only `gateway-java` publishes a host port (`127.0.0.1:8080` by default); `ollama` is reachable only as `http://ollama:11434` on the internal Compose network. There is no host port to conflict with a host Ollama.
+- For local embeddings + cloud answers, keep the Ollama settings and set `LLM_PROVIDER=cloud` plus a cloud chat provider (for example `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL` from `.env.example`, or the OpenCode variables). No embedding API key is needed.
+
+**Release images vs local-build overlay:** the default `compose.yaml` pulls GHCR images tagged `RAGV2_VERSION` (default `0.1.0`). The published `0.1.0` images predate provider-splitting and local Ollama embeddings, so use `compose.dev.yaml` (`--dev`/`-Dev`) until a new release containing this feature is published; new release images must be published after merge for release-mode local embeddings.
+
+### Provider resolution and `AI_MODE` compatibility
+
+`EMBEDDING_PROVIDER` (`auto|demo|cloud|ollama`, default `auto`) and `LLM_PROVIDER` (`auto|demo|cloud`, default `auto`) choose each capability independently. An explicit value wins for its capability. `auto` falls back to the legacy `AI_MODE` matrix:
+
+| `EMBEDDING_PROVIDER` | `LLM_PROVIDER` | `AI_MODE` / keys | Effective embedding / generation |
+| --- | --- | --- | --- |
+| `ollama` | `demo` | any (no key needed) | `ollama` / `demo` |
+| `ollama` | `cloud` | any (cloud chat key needed) | `ollama` / `cloud` |
+| `demo` | `demo` | any | `demo` / `demo` |
+| `cloud` | `cloud` | any (keys needed) | `cloud` / `cloud` |
+| `auto` | `auto` | `AI_MODE=demo` | `demo` / `demo` |
+| `auto` | `auto` | `AI_MODE=external` | `cloud` / `cloud` (missing keys return `503`, no fallback) |
+| `auto` | `auto` | `AI_MODE=auto` (default) and any cloud key | `cloud` / `cloud` |
+| `auto` | `auto` | `AI_MODE=auto` (default) and no cloud key | `demo` / `demo` |
+
+Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto` resolves both capabilities to `cloud` even if the other capability's key is missing; the missing capability returns `503` rather than silently falling back to demo. When embedding is `ollama` and generation is `demo`, no cloud keys are required. `embedding_api_key` falls back to `LLM_API_KEY` internally, but Ollama embedding calls never send an `Authorization` header.
+
+### Health fields and UI labels
+
+`ai-python` `GET /health` (internal-only) keeps its existing fields and adds `embedding_mode` (`demo|cloud|ollama`) and `generation_mode` (`demo|cloud`); it still contains internal models/URLs. The gateway's sanitized `GET /api/health` exposes them under `ai_python` without URLs, models, or keys:
+
+```json
+{
+  "status": "ok",
+  "gateway": { "status": "ok", "documents_in_db": 1 },
+  "ai_python": {
+    "status": "ok",
+    "api_key_configured": false,
+    "mode": "demo",
+    "embedding_mode": "ollama",
+    "generation_mode": "demo"
+  },
+  "engine_rust": {
+    "status": "ok",
+    "document_count": 1,
+    "chunk_count": 1,
+    "embedding_dim": 1024
+  }
+}
+```
+
+- `mode` keeps the legacy `demo|external` value; use `embedding_mode` and `generation_mode` for the effective per-capability modes.
+- `api_key_configured` is `true` only when **both** the LLM key and the embedding key are non-empty (the embedding key falls back to the LLM key). In local-embedding + demo generation it is normally `false` and that is expected (no cloud key is needed). In local-embedding + cloud generation, the LLM key satisfies both and it is `true`. In cloud mode with only one of two distinct keys set, it can be `false` while one capability works; it is informational only, not the mode authority.
+- The web UI shows `DEMO (extractive)` for demo/demo, `Local embeddings · DEMO` for Ollama embeddings with demo answers, `Local embeddings · External AI` (or `(no API key)`) for Ollama embeddings with cloud answers, and `External AI` / `External AI (no API key)` for cloud/cloud. Older gateways without the new fields fall back to legacy `mode` labels.
+
+### Switching providers, reset, and dimension 409
+
+Changing the embedding provider or model makes existing indexed vectors incompatible. The Rust index persists only the vector dimension (`rust_index_data`), so a dimension change returns `409 conflict` (`Embedding dimension mismatch`) on ingest/query; a different model with the same dimension (or any provider/model switch) is **not** detected automatically and will produce meaningless similarity results if old vectors remain. Always reset or re-ingest when switching:
+
+```bash
+# Stop and delete all data volumes (gateway metadata, Rust index, AND the ollama_data model cache):
+docker compose -f compose.yaml -f compose.ollama.yaml down -v
+# Re-pull the model, then start again (include compose.dev.yaml if using the dev overlay):
+docker compose -f compose.yaml -f compose.ollama.yaml --profile pull run --rm ollama-pull
+docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
+```
+
+`down -v` permanently deletes documents, index, and cached Ollama models (the next local start must re-pull the model). To reset documents while keeping downloaded models, stop the Ollama stack and remove only the gateway/rust volumes (`<project>_gateway_data`, `<project>_rust_index_data`), then start again without `-v`. Backup data first if needed (section 12). Re-ingesting all documents is an alternative to volume deletion when you switch models, but there is no automatic re-embed endpoint in this version.
+
+### Local Ollama troubleshooting
+
+- **Model missing / not pulled:** embedding requests fail with a sanitized error saying the Ollama embedding model is unavailable; run the `--profile pull run --rm ollama-pull` command. Check what is cached with `docker compose -f compose.yaml -f compose.ollama.yaml exec ollama ollama list` (add `compose.dev.yaml` if used).
+- **Pull fails or is slow:** the pull needs network access to the Ollama registry, free disk space (~639 MB for `0.6b`, ~2.5 GB for `4b`, ~4.7 GB for `8b`, plus image layers), and time. Check `docker compose -f compose.yaml -f compose.ollama.yaml logs ollama`; re-running the pull is safe and resumes/skips cached layers.
+- **Memory/CPU:** `ollama` defaults to 2 CPUs / 2 GB. Larger tiers need higher `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` and host RAM; watch for OOM kills in `docker compose ... logs ollama`. There is no host port conflict because Ollama publishes no ports.
+- **Logs:** `docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml logs ollama ai-python` (omit `compose.dev.yaml` if not used). `ollama` health is `ollama list` inside the container.
+- **`api_key_configured: false` with local embeddings:** expected for local embeddings + demo generation; see the health notes above.
+- **Release mode fails or lacks local modes:** the existing GHCR `0.1.0` images predate this feature; use `--dev`/`-Dev` until new release images are published, then pull the new tag (`RAGV2_VERSION`).
+
+## 7. `/v1` API reference
 
 Base URL: `http://localhost:8080`. JSON fields are `snake_case`. The static contract at `/v1/openapi.yaml` is authoritative for schemas and status codes.
 
@@ -353,7 +551,7 @@ With zero hits, `/v1/query` returns `200` with the fallback answer, `model: null
 | `502` | `upstream_unavailable` | An upstream service failed (sanitized). |
 | `503` | `service_unavailable` | Ingest concurrency busy or upstream temporarily unavailable; includes `Retry-After`. |
 
-## 7. Legacy `/api` and UI compatibility
+## 8. Legacy `/api` and UI compatibility
 
 The legacy `/api` contract and the built-in web UI are preserved for compatibility; the UI continues to use `/api`. Prefer `/v1` for new integrations.
 
@@ -379,11 +577,11 @@ curl -X POST http://localhost:8080/api/query \
 
 When `RAG_API_KEY` is configured, add `-H "Authorization: Bearer $RAG_API_KEY"` or enter the key in the UI's **API key** field. The UI stores the key only in the tab's `sessionStorage` and sends it in `Authorization: Bearer`; it never appears in URLs or logs.
 
-`/api/health` returns sanitized fields only: `status`, `gateway {status, documents_in_db}`, `ai_python {status, api_key_configured, mode}`, and `engine_rust {status, document_count, chunk_count, embedding_dim}` (no URLs, models, or raw errors). It returns `200` only when both upstreams are `ok`, otherwise `503` with `status: "degraded"`.
+`/api/health` returns sanitized fields only: `status`, `gateway {status, documents_in_db}`, `ai_python {status, api_key_configured, mode, embedding_mode, generation_mode}`, and `engine_rust {status, document_count, chunk_count, embedding_dim}` (no URLs, models, or raw errors). It returns `200` only when both upstreams are `ok`, otherwise `503` with `status: "degraded"`. See [Health fields and UI labels](#health-fields-and-ui-labels) for mode values and UI labels.
 
 Legacy `/api` error responses preserve the legacy `detail` and `service` fields additively while still using Problem Details JSON.
 
-## 8. Authentication and exposure
+## 9. Authentication and exposure
 
 By default the gateway binds to loopback: `GATEWAY_BIND=127.0.0.1` (Compose maps it to `RAG_EXPOSURE`). Local loopback without a key works for demos.
 
@@ -415,7 +613,7 @@ Additional guards and hardening:
 - `/api/health` and `/healthz` are public for container health checks and are sanitized.
 - Error bodies and health responses never include stack traces, SQL, internal URLs/hosts, class names, models, or provider billing messages on `/v1`.
 
-## 9. Limits, rate limits, and validation
+## 10. Limits, rate limits, and validation
 
 Default limits (configurable in `.env` / Compose):
 
@@ -444,16 +642,20 @@ Validation highlights:
 - Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
 - Single-tenant deployment: one `RAG_API_KEY` grants access to all documents; `doc_ids` is only a retrieval filter, not per-user authorization.
 
-## 10. Configuration reference
+## 11. Configuration reference
 
 All variables are optional unless noted. `.env` is read by Docker Compose at the repository root; never commit `.env`. `.env.example` contains the full template with commented provider blocks.
 
 ### AI mode and providers (`ai-python`)
 
-- `AI_MODE=auto|demo|external` (default `auto`).
+- `AI_MODE=auto|demo|external` (default `auto`) — legacy global mode; still used as the fallback when the per-capability providers are `auto`.
+- `EMBEDDING_PROVIDER=auto|demo|cloud|ollama` (default `auto`) — embedding capability override.
+- `LLM_PROVIDER=auto|demo|cloud` (default `auto`) — answer-generation capability override.
+- `OLLAMA_BASE_URL=http://localhost:11434` (default in `ai-python`; Compose sets `http://ollama:11434`) — Ollama base URL used when `embedding_mode=ollama`.
+- `OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b` — Ollama embedding model (`qwen3-embedding:0.6b|4b|8b` tiers; see section 6).
 - OpenCode Go: `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`.
 - Generic: `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`.
-- Ollama: run separately; set `LLM_API_KEY` (e.g. `ollama`), `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_URL`, `EMBEDDING_MODEL`.
+- Ollama: use with the `compose.ollama.yaml` overlay or a reachable host Ollama; see [Local embeddings with Ollama](#6-local-embeddings-with-ollama). No embedding API key is required for the native Ollama path.
 - Batching/chunking: `EMBED_BATCH_SIZE=32`, `CHUNK_SIZE=800`, `CHUNK_OVERLAP=120`.
 
 ### Gateway binding, auth, limits
@@ -467,8 +669,9 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 - `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`; override for a fork/custom registry), `RAGV2_VERSION` (default `0.1.0`), `RAGV2_SOURCE_URL`.
 - `AI_PYTHON_CPUS`, `AI_PYTHON_MEMORY_LIMIT`, `ENGINE_RUST_CPUS`, `ENGINE_RUST_MEMORY_LIMIT`, `GATEWAY_JAVA_CPUS`, `GATEWAY_JAVA_MEMORY_LIMIT`.
+- `OLLAMA_CPUS` (default `2.0`), `OLLAMA_MEMORY_LIMIT` (default `2g`) — resource limits for the optional `compose.ollama.yaml` Ollama service; raise for the 4b/8b tiers (section 6). The overlay sets `OLLAMA_HOST=0.0.0.0:11434` internally.
 
-## 11. Persistence, backup, and restore
+## 12. Persistence, backup, and restore
 
 Two named volumes hold all state and must be backed up and restored **together**:
 
@@ -517,7 +720,7 @@ docker compose start
 
 In PowerShell, replace `"$PWD"` with `"${PWD}"` and adjust volume names if your project name differs. Include the `compose.dev.yaml` overlay in Compose commands if you use the local-build fallback. Store backups outside the repository and never copy `.env` to public places.
 
-## 12. Development and testing
+## 13. Development and testing
 
 Test commands:
 
@@ -576,17 +779,17 @@ The default gateway limits (60 queries/min, 10 ingests/min) will return `429` un
 
 CI and release:
 
-- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml` without `.env`, and executes a demo-mode Docker smoke test with the local-build overlay.
+- `.github/workflows/ci.yml` runs all three test suites, benchmark harness tests, validates `compose.yaml`/`compose.dev.yaml`/`compose.benchmark.yaml`/`compose.ollama.yaml` without `.env`, tests both setup scripts, executes a demo-mode Docker smoke test with the local-build overlay, and runs an `ollama-smoke` job that builds the dev+Ollama overlays, pulls `qwen3-embedding:0.6b`, asserts `embedding_mode=ollama`/`generation_mode=demo`, and runs the end-to-end smoke test.
 - `.github/workflows/release.yml` runs on tags `v*` and publishes the three multi-arch images to GHCR with `<version>` and `sha-<7>` tags.
 
 Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.yaml` when building locally; `docker compose config` works without a `.env` file.
 
-## 13. Troubleshooting
+## 14. Troubleshooting
 
 - **Gateway not ready:** check `docker compose ps` and `docker compose logs gateway-java ai-python engine-rust`; wait for health checks (gateway `start_period` is 30s).
 - **`401 unauthorized`:** set `RAG_API_KEY` as `Authorization: Bearer <key>` or `X-API-Key: <key>`; never append it to the URL. In the UI, enter it in the API key field.
 - **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add it to `RAG_ALLOWED_HOSTS` or use `GATEWAY_BIND=0.0.0.0` with a valid key for non-loopback access.
-- **`409 conflict` / `Embedding dimension mismatch`:** you switched demo ↔ external or changed providers with a different embedding dimension on existing volumes. Back up if needed, run `docker compose down -v` (with the dev overlay if used), and start again.
+- **`409 conflict` / `Embedding dimension mismatch`:** you switched demo ↔ external, changed providers with a different embedding dimension, or changed Ollama embedding tier on existing volumes. Back up if needed, run `docker compose down -v` (with all overlays used, including `compose.ollama.yaml` and `compose.dev.yaml`), and start again. Remember `-v` also deletes the `ollama_data` model cache, so re-pull the model locally; see [Switching providers, reset, and dimension 409](#switching-providers-reset-and-dimension-409).
 - **Images fail in demo mode:** image parsing requires an external vision-capable provider; demo returns `501` from `ai-python` and `/v1/ingest` maps it to `502 upstream_unavailable`.
 - **`502 upstream_unavailable` / `503 service_unavailable`:** check service logs and provider credentials/URLs; `/v1` intentionally hides provider details. For `503` with `Retry-After: 1`, an ingest is already running (default concurrency is 1) or an upstream is rate limited/unavailable.
 - **`413 payload_too_large`:** check file/text size (20 MiB), ingest JSON size (21 MiB), multipart request (25 MiB), or chunk count (`RAG_MAX_CHUNKS_PER_DOC`, default 1000).
@@ -594,7 +797,9 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 - **Windows `curl` looks wrong:** PowerShell 5.1 aliases `curl` to `Invoke-WebRequest`; use `curl.exe` or `Invoke-RestMethod`.
 - **GHCR pull fails:** make sure the `v*` tag was published, use the correct `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`), and make packages public or run `docker login ghcr.io`. Otherwise use the local-build overlay.
 - **Port already in use:** set `GATEWAY_PORT` (for example `8081`) and restart.
+- **Local Ollama issues (model missing, pull failures, memory, GPU, logs, `api_key_configured`):** see [Local Ollama troubleshooting](#local-ollama-troubleshooting) in section 6. The container healthcheck is `ollama list`; Ollama has no host port by design, so only `gateway-java` can conflict on `GATEWAY_PORT`.
+- **Local embeddings fail in release mode:** the published `0.1.0` images predate this feature; build with the dev overlay (`-f compose.dev.yaml` or setup `--dev`/`-Dev`) or publish/pull a newer release tag.
 
-## 14. License
+## 15. License
 
 Hybrid RAG Engine v2 is distributed under the **MIT License**. See [LICENSE](../LICENSE).
