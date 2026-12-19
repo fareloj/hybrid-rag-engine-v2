@@ -2,6 +2,7 @@ package com.ragv2.gateway.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.SecurityProperties;
+import com.ragv2.gateway.security.ApiKeyRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,21 +34,20 @@ public class AuthFilter extends OncePerRequestFilter {
     );
 
     private final SecurityProperties securityProperties;
+    private final ApiKeyRegistry registry;
     private final RateLimitService rateLimitService;
     private final ObjectMapper objectMapper;
-    private final byte[] currentKeyHash;
-    private final byte[] previousKeyHash;
 
     public AuthFilter(
             SecurityProperties securityProperties,
+            ApiKeyRegistry registry,
             RateLimitService rateLimitService,
             ObjectMapper objectMapper
     ) {
         this.securityProperties = securityProperties;
+        this.registry = registry;
         this.rateLimitService = rateLimitService;
         this.objectMapper = objectMapper;
-        this.currentKeyHash = hashOrNull(securityProperties.apiKey());
-        this.previousKeyHash = hashOrNull(securityProperties.apiKeyPrevious());
     }
 
     @Override
@@ -57,23 +57,20 @@ public class AuthFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         String path = path(request);
-        if (!securityProperties.isAuthRequired() || !isProtected(path)) {
+        if (!isProtected(path)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+        if (!securityProperties.isAuthRequired(registry.hasAnyKey())) {
             filterChain.doFilter(request, response);
             return;
         }
 
         String presentedKey = extractPresentedKey(request);
-        byte[] candidateHash = hash(presentedKey != null ? presentedKey : "");
-        boolean valid = false;
-        if (currentKeyHash != null) {
-            valid |= MessageDigest.isEqual(candidateHash, currentKeyHash);
-        }
-        if (previousKeyHash != null) {
-            valid |= MessageDigest.isEqual(candidateHash, previousKeyHash);
-        }
+        boolean valid = presentedKey != null && registry.authenticate(presentedKey).isPresent();
 
-        if (presentedKey != null && valid) {
-            request.setAttribute(CLIENT_KEY_ATTRIBUTE, HexFormat.of().formatHex(candidateHash));
+        if (valid) {
+            request.setAttribute(CLIENT_KEY_ATTRIBUTE, HexFormat.of().formatHex(hash(presentedKey)));
             request.setAttribute(AUTHENTICATED_ATTRIBUTE, Boolean.TRUE);
             filterChain.doFilter(request, response);
             return;
@@ -150,10 +147,6 @@ public class AuthFilter extends OncePerRequestFilter {
     private static String remoteAddress(HttpServletRequest request) {
         String remoteAddr = request.getRemoteAddr();
         return remoteAddr == null || remoteAddr.isBlank() ? "unknown" : remoteAddr;
-    }
-
-    private static byte[] hashOrNull(String key) {
-        return key == null ? null : hash(key);
     }
 
     private static byte[] hash(String value) {

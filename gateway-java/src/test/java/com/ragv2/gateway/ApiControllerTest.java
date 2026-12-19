@@ -3,6 +3,7 @@ package com.ragv2.gateway;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.service.IngestConcurrencyGuard;
+import com.ragv2.gateway.security.ApiKeyRegistry;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +38,9 @@ class ApiControllerTest {
 
     @MockitoBean
     private IngestConcurrencyGuard ingestConcurrencyGuard;
+
+    @MockitoBean
+    private ApiKeyRegistry apiKeyRegistry;
 
     @Test
     void returns400WhenQuestionBlank() throws Exception {

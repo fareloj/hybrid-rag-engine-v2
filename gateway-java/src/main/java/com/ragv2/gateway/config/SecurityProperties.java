@@ -49,27 +49,13 @@ public record SecurityProperties(
                 ? DEFAULT_ALLOWED_HOSTS
                 : allowedHosts.trim();
 
-        boolean local = LOOPBACK_EXPOSURES.contains(exposure);
-        switch (mode) {
-            case "off" -> LOG.warn(
+        if ("off".equals(mode)) {
+            LOG.warn(
                     "RAG_AUTH_MODE=off: authentication is disabled. Use only for trusted development environments."
             );
-            case "api_key" -> {
-                if (apiKey == null) {
-                    throw new IllegalStateException(
-                            "RAG_API_KEY is required when RAG_AUTH_MODE=api_key."
-                    );
-                }
-            }
-            default -> {
-                if (!local && apiKey == null) {
-                    throw new IllegalStateException(
-                            "RAG_API_KEY is required when RAG_EXPOSURE=public. "
-                                    + "Set RAG_EXPOSURE=local only for loopback-only development."
-                    );
-                }
-            }
         }
+        // Missing-key startup validation now lives in SecurityStartupValidator,
+        // which sees both legacy and multi-key registry entries.
     }
 
     private static String normalizeKey(String raw, String name) {
@@ -104,14 +90,14 @@ public record SecurityProperties(
         return apiKey != null || apiKeyPrevious != null;
     }
 
-    public boolean isAuthRequired() {
+    public boolean isAuthRequired(boolean anyApiKeyConfigured) {
         if (isAuthDisabled()) {
             return false;
         }
         if ("api_key".equals(authMode)) {
             return true;
         }
-        return isLocalExposure() ? hasAnyKey() : true;
+        return isLocalExposure() ? anyApiKeyConfigured : true;
     }
 
     public Set<String> allowedHostSet() {

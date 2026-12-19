@@ -1,7 +1,10 @@
 package com.ragv2.gateway;
 
+import com.ragv2.gateway.config.ApiKeysProperties;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.config.SecurityProperties;
+import com.ragv2.gateway.config.SecurityStartupValidator;
+import com.ragv2.gateway.security.ApiKeyRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.Banner;
@@ -11,6 +14,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,8 +25,18 @@ class SecurityPropertiesTest {
     private static final String VALID_KEY = "0123456789abcdef0123456789abcdef"; // 32 chars
 
     @Configuration(proxyBeanMethods = false)
-    @EnableConfigurationProperties(SecurityProperties.class)
-    static class SecurityConfig {}
+    @EnableConfigurationProperties({SecurityProperties.class, ApiKeysProperties.class})
+    static class SecurityConfig {
+        @Bean
+        ApiKeyRegistry apiKeyRegistry(ApiKeysProperties apiKeys, SecurityProperties security) {
+            return new ApiKeyRegistry(apiKeys, security);
+        }
+
+        @Bean
+        SecurityStartupValidator securityStartupValidator(SecurityProperties security, ApiKeyRegistry registry) {
+            return new SecurityStartupValidator(security, registry);
+        }
+    }
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(SecurityConfig.class);
@@ -82,7 +96,7 @@ class SecurityPropertiesTest {
             assertThat(context).hasNotFailed();
             SecurityProperties props = context.getBean(SecurityProperties.class);
             assertThat(props.isLocalExposure()).isFalse();
-            assertThat(props.isAuthRequired()).isTrue();
+            assertThat(props.isAuthRequired(props.hasAnyKey())).isTrue();
             assertThat(props.effectiveAuthMode()).isEqualTo("auto");
         });
     }
@@ -104,7 +118,7 @@ class SecurityPropertiesTest {
         ).run(context -> {
             assertThat(context).hasNotFailed();
             SecurityProperties props = context.getBean(SecurityProperties.class);
-            assertThat(props.isAuthRequired()).isTrue();
+            assertThat(props.isAuthRequired(props.hasAnyKey())).isTrue();
         });
     }
 
@@ -115,7 +129,8 @@ class SecurityPropertiesTest {
                 assertThat(context).as("exposure=%s", exposure).hasNotFailed();
                 SecurityProperties props = context.getBean(SecurityProperties.class);
                 assertThat(props.isLocalExposure()).as("exposure=%s", exposure).isTrue();
-                assertThat(props.isAuthRequired()).as("exposure=%s", exposure).isFalse();
+                assertThat(props.isAuthRequired(false)).as("exposure=%s", exposure).isFalse();
+                assertThat(props.isAuthRequired(true)).as("exposure=%s", exposure).isTrue();
             });
         }
     }
@@ -127,7 +142,7 @@ class SecurityPropertiesTest {
                 "rag.security.api-key=" + VALID_KEY
         ).run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(context.getBean(SecurityProperties.class).isAuthRequired()).isTrue();
+            assertThat(context.getBean(SecurityProperties.class).isAuthRequired(true)).isTrue();
         });
 
         runner.withPropertyValues(
@@ -137,7 +152,7 @@ class SecurityPropertiesTest {
             assertThat(context).hasNotFailed();
             SecurityProperties props = context.getBean(SecurityProperties.class);
             assertThat(props.hasAnyKey()).isTrue();
-            assertThat(props.isAuthRequired()).isTrue();
+            assertThat(props.isAuthRequired(props.hasAnyKey())).isTrue();
         });
     }
 
@@ -153,7 +168,7 @@ class SecurityPropertiesTest {
             assertThat(context).hasNotFailed();
             SecurityProperties props = context.getBean(SecurityProperties.class);
             assertThat(props.isLocalExposure()).isFalse();
-            assertThat(props.isAuthRequired()).isTrue();
+            assertThat(props.isAuthRequired(props.hasAnyKey())).isTrue();
         });
     }
 
@@ -161,7 +176,8 @@ class SecurityPropertiesTest {
     void explicitOffStartsWithoutKeyInPublicAndLogsWarning(CapturedOutput output) {
         SecurityProperties props = new SecurityProperties("off", null, null, "public", null);
 
-        assertThat(props.isAuthRequired()).isFalse();
+        assertThat(props.isAuthRequired(false)).isFalse();
+        assertThat(props.isAuthRequired(true)).isFalse();
         assertThat(props.isAuthDisabled()).isTrue();
         assertThat(output.getAll()).contains("RAG_AUTH_MODE=off");
     }
@@ -185,8 +201,8 @@ class SecurityPropertiesTest {
 
     @Test
     void keyLengthBoundariesAndCharactersAreValidated() {
-        assertThat(new SecurityProperties("api_key", "a".repeat(32), null, "local", null).isAuthRequired()).isTrue();
-        assertThat(new SecurityProperties("api_key", "a".repeat(256), null, "local", null).isAuthRequired()).isTrue();
+        assertThat(new SecurityProperties("api_key", "a".repeat(32), null, "local", null).isAuthRequired(true)).isTrue();
+        assertThat(new SecurityProperties("api_key", "a".repeat(256), null, "local", null).isAuthRequired(true)).isTrue();
 
         for (String invalid : new String[]{
                 "a".repeat(31),

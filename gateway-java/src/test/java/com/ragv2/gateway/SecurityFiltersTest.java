@@ -2,8 +2,10 @@ package com.ragv2.gateway;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragv2.gateway.config.ApiKeysProperties;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.config.SecurityProperties;
+import com.ragv2.gateway.security.ApiKeyRegistry;
 import com.ragv2.gateway.controller.AuthFilter;
 import com.ragv2.gateway.controller.JsonBodyLimitFilter;
 import com.ragv2.gateway.controller.LocalExposureGuardFilter;
@@ -299,7 +301,7 @@ class SecurityFiltersTest {
     // --- AuthFilter ---
 
     private static AuthFilter authFilter(SecurityProperties props, RateLimitService rateLimitService) {
-        return new AuthFilter(props, rateLimitService, MAPPER);
+        return new AuthFilter(props, new ApiKeyRegistry(new ApiKeysProperties("", ""), props), rateLimitService, MAPPER);
     }
 
     private static RateLimitService rateLimitService(LimitsProperties limits) {

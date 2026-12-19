@@ -39,6 +39,9 @@ rag:
     api-key-previous: ${RAG_API_KEY_PREVIOUS:}
     exposure: ${RAG_EXPOSURE:public}
     allowed-hosts: "${RAG_ALLOWED_HOSTS:localhost,127.0.0.1,[::1],gateway-java,host.docker.internal}"
+  api-keys:
+    json: ${RAG_API_KEYS:}
+    file-path: ${RAG_API_KEYS_FILE:}
   limits:
     max-query-chars: ${RAG_MAX_QUERY_CHARS:4000}
     max-json-bytes: ${RAG_MAX_JSON_BYTES:65536}
