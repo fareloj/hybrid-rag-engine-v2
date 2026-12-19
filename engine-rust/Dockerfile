@@ -14,7 +14,7 @@ RUN touch src/lib.rs src/main.rs && cargo build --release --locked
 
 FROM debian:bookworm-slim
 
-ARG RAGV2_VERSION=0.1.0
+ARG RAGV2_VERSION=0.2.0
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
 LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-engine-rust" \

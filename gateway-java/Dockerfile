@@ -10,7 +10,7 @@ RUN mvn -B -q package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
 
-ARG RAGV2_VERSION=0.1.0
+ARG RAGV2_VERSION=0.2.0
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
 LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-gateway-java" \
@@ -22,7 +22,7 @@ LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-gateway-java" \
 RUN apk add --no-cache curl
 WORKDIR /app
 
-COPY --from=builder /app/target/gateway-java-0.1.0.jar /app/app.jar
+COPY --from=builder /app/target/gateway-java-0.2.0.jar /app/app.jar
 
 ENV PORT=8080
 ENV GATEWAY_DB_URL=jdbc:h2:file:/data/gateway;AUTO_SERVER=TRUE

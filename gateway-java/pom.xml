@@ -13,7 +13,7 @@
 
     <groupId>com.ragv2</groupId>
     <artifactId>gateway-java</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <name>gateway-java</name>
     <description>Java API Gateway, Metadata Store, and Web UI for Hybrid RAG Engine v2</description>
     <licenses>
