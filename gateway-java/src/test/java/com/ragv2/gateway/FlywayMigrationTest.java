@@ -1,6 +1,7 @@
 package com.ragv2.gateway;
 
 import com.ragv2.gateway.repository.DocumentRepository;
+import com.ragv2.gateway.repository.IngestJobRepository;
 import org.flywaydb.core.Flyway;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
@@ -50,7 +51,7 @@ class FlywayMigrationTest {
     }
 
     @Test
-    void freshDatabaseMigratesToLatestAndIsolatesTenants() {
+    void freshDatabaseMigratesToLatestAndIsolatesTenants() throws Exception {
         String url = "jdbc:h2:mem:flyway_fresh_test;DB_CLOSE_DELAY=-1";
         DataSource ds = dataSource(url);
         flyway(ds).migrate();
@@ -76,6 +77,31 @@ class FlywayMigrationTest {
         assertThat(repository.findById("tenant-a", "dup-1")).isEmpty();
         assertThat(repository.findById("default", "dup-1")).isPresent();
         assertThat(repository.countAll()).isEqualTo(1);
+
+        // V4: ingest_jobs exists on a fresh DB with the metadata_json default.
+        IngestJobRepository jobs = new IngestJobRepository(JdbcClient.create(ds));
+        jobs.insert(
+                "00000000-0000-0000-0000-0000000000f1", "default", null, "hash-fresh",
+                "doc-fresh", "fresh.md", "text/markdown", 3L, "{}",
+                "abc".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                Instant.parse("2026-01-01T00:00:00Z")
+        );
+        assertThat(jobs.findById("default", "00000000-0000-0000-0000-0000000000f1")).isPresent();
+        assertThat(jobs.countQueued()).isEqualTo(1);
+
+        try (Connection conn = DriverManager.getConnection(url, "sa", "");
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("INSERT INTO ingest_jobs "
+                    + "(job_id, tenant_id, request_hash, doc_id, filename, size_bytes, status, created_at, updated_at) "
+                    + "VALUES ('00000000-0000-0000-0000-0000000000f2', 'default', 'hash-default', "
+                    + "'doc-default', 'default.md', 1, 'QUEUED', "
+                    + "TIMESTAMP '2026-01-01 00:00:00+00', TIMESTAMP '2026-01-01 00:00:00+00')");
+            try (var rs = stmt.executeQuery(
+                    "SELECT metadata_json FROM ingest_jobs WHERE job_id = '00000000-0000-0000-0000-0000000000f2'")) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString(1)).isEqualTo("{}");
+            }
+        }
     }
 
     @Test
@@ -128,5 +154,17 @@ class FlywayMigrationTest {
         assertThat(repository.findById("tenant-a", "legacy-1")).isPresent();
         assertThat(repository.findById("default", "legacy-1")).isPresent();
         assertThat(repository.countAll()).isEqualTo(2);
+
+        // V4 also applies on top of a legacy V1-baselined database.
+        IngestJobRepository jobs = new IngestJobRepository(JdbcClient.create(ds));
+        jobs.insert(
+                "00000000-0000-0000-0000-0000000000a1", "tenant-a", "legacy-key", "hash-legacy",
+                "legacy-1", "old.md", "text/markdown", 4L, "{}",
+                "data".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                Instant.parse("2026-01-02T00:00:00Z")
+        );
+        assertThat(jobs.findByIdempotencyKey("tenant-a", "legacy-key")).isPresent();
+        assertThat(jobs.findOldestQueued().orElseThrow().jobId())
+                .isEqualTo("00000000-0000-0000-0000-0000000000a1");
     }
 }
