@@ -8,9 +8,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BACKUP_SH="$SCRIPT_DIR/backup.sh"
 RESTORE_SH="$SCRIPT_DIR/restore.sh"
 
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+PY_PROBE='import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)'
+if command -v python3 >/dev/null 2>&1 && python3 -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+elif command -v python >/dev/null 2>&1 && python -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python"
 else
   printf 'python3 (or python) is required for these tests\n' >&2
@@ -43,10 +44,11 @@ case "${1:-}" in
     ;;
   ps)
     if [ "${STUB_OLLAMA_ID+x}" = "x" ]; then
-      [ -n "$STUB_OLLAMA_ID" ] && printf '%s\n' "$STUB_OLLAMA_ID"
+      if [ -n "$STUB_OLLAMA_ID" ]; then printf '%s\n' "$STUB_OLLAMA_ID"; fi
     else
       printf '%s\n' "ollama-container-1"
     fi
+    exit 0
     ;;
   inspect)
     format="${3:-}"
@@ -63,6 +65,11 @@ case "${1:-}" in
         esac
         ;;
       *".State.Running"*)
+        if [ -n "${STUB_FAIL_RUNNING_INSPECT_FOR:-}" ]; then
+          case "$id" in
+            *"$STUB_FAIL_RUNNING_INSPECT_FOR"*) printf 'stub inspect failure\n' >&2; exit 1 ;;
+          esac
+        fi
         case "$id" in
           "${STUB_GATEWAY_ID:-gw-container-1}") printf '%s\n' "${STUB_GATEWAY_RUNNING:-true}" ;;
           "${STUB_RUST_ID:-rust-container-1}") printf '%s\n' "${STUB_RUST_RUNNING:-true}" ;;
@@ -74,7 +81,19 @@ case "${1:-}" in
       *) printf 'stub docker: unsupported inspect format: %s\n' "$format" >&2; exit 1 ;;
     esac
     ;;
-  stop|start)
+  stop)
+    if [ -n "${STUB_FAIL_STOP_FOR:-}" ]; then
+      case "$*" in
+        *"$STUB_FAIL_STOP_FOR"*) printf 'stub stop failure\n' >&2; exit 1 ;;
+      esac
+    fi
+    ;;
+  start)
+    if [ -n "${STUB_FAIL_START_FOR:-}" ]; then
+      case "$*" in
+        *"$STUB_FAIL_START_FOR"*) printf 'stub start failure\n' >&2; exit 1 ;;
+      esac
+    fi
     ;;
   run)
     joined="$*"
@@ -110,17 +129,27 @@ case "${1:-}" in
       cat > "$tmp"
       prefix="$(head -c 13 "$tmp" 2>/dev/null || true)"
       rm -f "$tmp"
-      if [ "$prefix" != "RAGV2STUBTAR:" ]; then
-        case "$joined" in
-          *"tar -tzf"*) printf 'stub docker: corrupt archive\n' >&2 ;;
-          *) printf 'stub docker: corrupt archive on extract\n' >&2 ;;
-        esac
-        exit 1
-      fi
-      if [ "${STUB_FAIL_EXTRACT:-0}" = "1" ]; then
-        printf 'stub docker: extract failed\n' >&2
-        exit 1
-      fi
+      case "$joined" in
+        *"tar -tzf"*)
+          # Validation helper: STUB_FAIL_EXTRACT must not affect this path.
+          if [ "$prefix" != "RAGV2STUBTAR:" ]; then
+            printf 'stub docker: corrupt archive\n' >&2
+            exit 1
+          fi
+          exit 0
+          ;;
+        *"-xzf"*)
+          if [ "$prefix" != "RAGV2STUBTAR:" ]; then
+            printf 'stub docker: corrupt archive on extract\n' >&2
+            exit 1
+          fi
+          if [ "${STUB_FAIL_EXTRACT:-0}" = "1" ]; then
+            printf 'stub docker: extract failed\n' >&2
+            exit 1
+          fi
+          exit 0
+          ;;
+      esac
       exit 0
     fi
     printf 'stub docker: unsupported run entrypoint: %s\n' "$entrypoint" >&2
@@ -162,7 +191,8 @@ reset_stub_env() {
   unset STUB_GATEWAY_ID STUB_RUST_ID STUB_OLLAMA_ID STUB_GATEWAY_IMAGE \
     STUB_PROJECT_LABEL STUB_GATEWAY_VOLUME STUB_RUST_VOLUME STUB_OLLAMA_VOLUME \
     STUB_GATEWAY_RUNNING STUB_RUST_RUNNING STUB_OLLAMA_RUNNING STUB_HEALTH \
-    STUB_FAIL_TAR_FOR STUB_FAIL_EXTRACT COMPOSE_PROJECT_NAME 2>/dev/null || true
+    STUB_FAIL_TAR_FOR STUB_FAIL_EXTRACT STUB_FAIL_RUNNING_INSPECT_FOR \
+    STUB_FAIL_STOP_FOR STUB_FAIL_START_FOR COMPOSE_PROJECT_NAME 2>/dev/null || true
 }
 
 new_case() {
@@ -454,6 +484,116 @@ run_script bash "$RESTORE_SH" --help || rc=$?
 check_eq "restore --help exits 0" "$rc" "0"
 check_contains "restore help shows usage" "$OUT_FILE" "Usage:"
 check_contains "restore help mentions --from" "$OUT_FILE" "--from"
+
+# --- Review regressions (C1/I2/M1/M4/M5) -----------------------------------
+new_case
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out" --dry-run || rc=$?
+check_eq "backup dry-run (review) exits 0" "$rc" "0"
+check_not_contains "backup dry-run has no empty ollama= suffix" "$OUT_FILE" "ollama="
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --dry-run || rc=$?
+check_eq "restore dry-run (review) exits 0" "$rc" "0"
+check_not_contains "restore dry-run has no empty ollama= suffix" "$OUT_FILE" "ollama="
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+export STUB_FAIL_EXTRACT=1
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_true "restore extract failure exits non-zero" test "$rc" -ne 0
+check_not_contains "restore extract failure prints no success" "$OUT_FILE" "Restore complete"
+check_true "restore extract failure restarts previously running" docker_log_contains "start gw-container-1"
+check_true "restore extract helper propagates errors (set -e)" docker_log_contains "set -e;"
+
+new_case
+export STUB_FAIL_RUNNING_INSPECT_FOR="gw-container-1"
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out" --yes || rc=$?
+check_true "backup running-inspect failure exits non-zero" test "$rc" -ne 0
+check_true "backup running-inspect failure never stops" docker_log_not_contains "stop "
+check_true "backup running-inspect failure creates no backup dir" test -z "$(latest_backup_dir "$CASE_DIR/out")"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+export STUB_FAIL_RUNNING_INSPECT_FOR="rust-container-1"
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_true "restore running-inspect failure exits non-zero" test "$rc" -ne 0
+check_true "restore running-inspect failure never stops" docker_log_not_contains "stop "
+check_true "restore running-inspect failure never extracts" docker_log_not_contains "-xzf -"
+
+new_case
+export STUB_FAIL_STOP_FOR="rust-container-1"
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out" --yes || rc=$?
+check_true "backup stop failure exits non-zero" test "$rc" -ne 0
+check_true "backup stop failure never archives" docker_log_not_contains "-czf -"
+check_true "backup stop failure restarts already-stopped gateway" docker_log_contains "start gw-container-1"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes --project customproj || rc=$?
+check_eq "restore --project exits 0" "$rc" "0"
+check_true "restore --project forwards -p customproj" docker_log_contains "-p customproj"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+: > "$DOCKER_LOG"
+export COMPOSE_PROJECT_NAME=envproj
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_eq "restore COMPOSE_PROJECT_NAME exits 0" "$rc" "0"
+check_true "restore forwards COMPOSE_PROJECT_NAME as -p" docker_log_contains "-p envproj"
+
+new_case
+export STUB_OLLAMA_RUNNING=true
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out2" --yes --include-ollama || rc=$?
+bdir="$(latest_backup_dir "$CASE_DIR/out2")"
+: > "$DOCKER_LOG"
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_eq "restore ollama (review) exits 0" "$rc" "0"
+if grep -F -- "/root/.ollama" "$DOCKER_LOG" | grep -Fq -- "chown"; then
+  not_ok "restore ollama extract omits chown"
+else
+  ok "restore ollama extract omits chown"
+fi
+check_true "restore ollama extract propagates errors (set -e)" docker_log_contains "set -e;"
+
+new_case
+rc=0
+run_script bash "$BACKUP_SH" --output "$CASE_DIR/out2" --yes --include-ollama || rc=$?
+bdir="$(latest_backup_dir "$CASE_DIR/out2")"
+: > "$DOCKER_LOG"
+export STUB_OLLAMA_ID=""
+rc=0
+run_script bash "$RESTORE_SH" --from "$bdir" --yes || rc=$?
+check_true "restore missing ollama container exits non-zero" test "$rc" -ne 0
+check_true "restore missing ollama never stops" docker_log_not_contains "stop "
+check_contains "restore missing ollama error mentions ollama" "$OUT_FILE" "Ollama container not found"
+
+new_case
+bdir="$(make_valid_backup "$CASE_DIR")"
+if command -v cygpath >/dev/null 2>&1; then
+  win_from="$(cygpath -m "$bdir")"
+  : > "$DOCKER_LOG"
+  rc=0
+  run_script bash "$RESTORE_SH" --from "$win_from" --yes || rc=$?
+  check_eq "restore accepts Windows drive-letter --from" "$rc" "0"
+  check_contains "restore windows path prints success" "$OUT_FILE" "Restore complete"
+else
+  ok "restore windows drive-letter path (skipped: no cygpath)"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then exit 1; fi

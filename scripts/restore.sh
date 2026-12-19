@@ -32,7 +32,7 @@ Options:
   --yes                 Do not prompt (required for non-interactive runs)
   -h, --help            Show this help
 
-Requires Docker Compose v2 and Python 3 (python3, falling back to python)
+Requires Docker Compose v2 and Python >= 3.6 (python3, falling back to python)
 for manifest JSON.
 USAGE
 }
@@ -77,10 +77,9 @@ done
 
 [ -n "$FROM_DIR" ] || die "--from DIR is required."
 [ -d "$FROM_DIR" ] || die "Backup directory not found: $FROM_DIR"
-case "$FROM_DIR" in
-  /*) ;;
-  *) FROM_DIR="$PWD/$FROM_DIR" ;;
-esac
+# Canonicalize (handles relative paths and Windows drive-letter paths
+# such as C:/backups/... under Git Bash as well as /c/... forms).
+FROM_DIR="$(cd -- "$FROM_DIR" && pwd)" || die "Backup directory not found: $FROM_DIR"
 MANIFEST_FILE="$FROM_DIR/manifest.json"
 [ -f "$MANIFEST_FILE" ] || die "Backup manifest not found: $MANIFEST_FILE"
 
@@ -89,12 +88,13 @@ if [ -z "$PROJECT" ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
 fi
 
 command -v docker >/dev/null 2>&1 || die "Docker CLI is required."
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+PY_PROBE='import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)'
+if command -v python3 >/dev/null 2>&1 && python3 -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+elif command -v python >/dev/null 2>&1 && python -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python"
 else
-  die "Python 3 (python3 or python) is required for manifest JSON."
+  die "Python 3 (>= 3.6; python3 or python) is required for manifest JSON."
 fi
 
 COMPOSE_BASE=(docker compose --project-directory "$REPO_ROOT")
@@ -130,8 +130,13 @@ EOF
 
 is_running() {
   local container_id="$1" state
-  state="$(docker inspect -f '{{.State.Running}}' "$container_id" | tr -d '\r')"
-  [ "$state" = "true" ]
+  state="$(docker inspect -f '{{.State.Running}}' "$container_id" | tr -d '\r')" \
+    || die "Failed to inspect running state of container $container_id."
+  case "$state" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) die "Unexpected running state '$state' for container $container_id (expected true or false)." ;;
+  esac
 }
 
 wait_healthy() {
@@ -262,7 +267,8 @@ fi
 OLLAMA_ID=""
 CURRENT_OLLAMA_VOLUME=""
 if [ "$INCLUDE_OLLAMA" = "1" ]; then
-  OLLAMA_ID="$(docker ps -aq --filter "label=com.docker.compose.project=$RESOLVED_PROJECT" --filter "label=com.docker.compose.service=ollama" | tr -d '\r' | head -n 1)"
+  OLLAMA_ID="$(docker ps -aq --filter "label=com.docker.compose.project=$RESOLVED_PROJECT" --filter "label=com.docker.compose.service=ollama" | tr -d '\r' | head -n 1)" \
+    || die "Failed to look up the ollama container for project '$RESOLVED_PROJECT'."
   [ -n "$OLLAMA_ID" ] || die "Ollama container not found for project '$RESOLVED_PROJECT' but the backup includes ollama data."
   CURRENT_OLLAMA_VOLUME="$(volume_for "$OLLAMA_ID" /root/.ollama)"
   if [ "$MANIFEST_OLLAMA_VOLUME" != "$CURRENT_OLLAMA_VOLUME" ]; then
@@ -330,8 +336,14 @@ trap on_exit EXIT
 
 if [ "$DRY_RUN" = "1" ]; then
   log "Dry run: validation passed; no services will be stopped and no data will be extracted."
-  log "Would restore from $FROM_DIR into volumes gateway-java=$CURRENT_GATEWAY_VOLUME engine-rust=$CURRENT_RUST_VOLUME${INCLUDE_OLLAMA:+ ollama=$CURRENT_OLLAMA_VOLUME}"
-  log "Would stop gateway-java (running=$GATEWAY_RUNNING) and engine-rust (running=$RUST_RUNNING)${INCLUDE_OLLAMA:+ and ollama (running=$OLLAMA_RUNNING)}."
+  restore_line="Would restore from $FROM_DIR into volumes gateway-java=$CURRENT_GATEWAY_VOLUME engine-rust=$CURRENT_RUST_VOLUME"
+  stop_line="Would stop gateway-java (running=$GATEWAY_RUNNING) and engine-rust (running=$RUST_RUNNING)"
+  if [ "$INCLUDE_OLLAMA" = "1" ]; then
+    restore_line="$restore_line ollama=$CURRENT_OLLAMA_VOLUME"
+    stop_line="$stop_line and ollama (running=$OLLAMA_RUNNING)"
+  fi
+  log "$restore_line"
+  log "$stop_line."
   RESTARTED=1
   exit 0
 fi
@@ -354,10 +366,10 @@ if [ "$RUST_RUNNING" = "1" ]; then docker stop "$RUST_ID" >/dev/null; STOPPED=1;
 if [ "$INCLUDE_OLLAMA" = "1" ] && [ "$OLLAMA_RUNNING" = "1" ]; then docker stop "$OLLAMA_ID" >/dev/null; STOPPED=1; fi
 
 log "Extracting archives..."
-docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_GATEWAY_VOLUME:/data" "$IMAGE" -c 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf -; chown -R 10001:10001 /data' < "$FROM_DIR/gateway-data.tar.gz"
-docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_RUST_VOLUME:/data" "$IMAGE" -c 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf -; chown -R 10001:10001 /data' < "$FROM_DIR/rust-index-data.tar.gz"
+docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_GATEWAY_VOLUME:/data" "$IMAGE" -c 'set -e; rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf -; chown -R 10001:10001 /data' < "$FROM_DIR/gateway-data.tar.gz"
+docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_RUST_VOLUME:/data" "$IMAGE" -c 'set -e; rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf -; chown -R 10001:10001 /data' < "$FROM_DIR/rust-index-data.tar.gz"
 if [ "$INCLUDE_OLLAMA" = "1" ]; then
-  docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_OLLAMA_VOLUME:/root/.ollama" "$IMAGE" -c 'rm -rf /root/.ollama/* /root/.ollama/.[!.]* /root/.ollama/..?* 2>/dev/null || true; tar -C /root/.ollama -xzf -' < "$FROM_DIR/ollama-data.tar.gz"
+  docker run --rm -i --user 0 --entrypoint sh -v "$CURRENT_OLLAMA_VOLUME:/root/.ollama" "$IMAGE" -c 'set -e; rm -rf /root/.ollama/* /root/.ollama/.[!.]* /root/.ollama/..?* 2>/dev/null || true; tar -C /root/.ollama -xzf -' < "$FROM_DIR/ollama-data.tar.gz"
 fi
 
 restart_previously_running

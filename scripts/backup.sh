@@ -30,7 +30,7 @@ Options:
   --yes                 Do not prompt (required for non-interactive runs)
   -h, --help            Show this help
 
-Requires Docker Compose v2 and Python 3 (python3, falling back to python)
+Requires Docker Compose v2 and Python >= 3.6 (python3, falling back to python)
 for manifest JSON. The .env file is never archived.
 USAGE
 }
@@ -79,12 +79,13 @@ if [ -z "$PROJECT" ] && [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
 fi
 
 command -v docker >/dev/null 2>&1 || die "Docker CLI is required."
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+PY_PROBE='import sys; raise SystemExit(0 if sys.version_info >= (3, 6) else 1)'
+if command -v python3 >/dev/null 2>&1 && python3 -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1 && python -c 'import sys' >/dev/null 2>&1; then
+elif command -v python >/dev/null 2>&1 && python -c "$PY_PROBE" >/dev/null 2>&1; then
   PYTHON_BIN="python"
 else
-  die "Python 3 (python3 or python) is required for manifest JSON."
+  die "Python 3 (>= 3.6; python3 or python) is required for manifest JSON."
 fi
 
 COMPOSE_BASE=(docker compose --project-directory "$REPO_ROOT")
@@ -120,8 +121,13 @@ EOF
 
 is_running() {
   local container_id="$1" state
-  state="$(docker inspect -f '{{.State.Running}}' "$container_id" | tr -d '\r')"
-  [ "$state" = "true" ]
+  state="$(docker inspect -f '{{.State.Running}}' "$container_id" | tr -d '\r')" \
+    || die "Failed to inspect running state of container $container_id."
+  case "$state" in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) die "Unexpected running state '$state' for container $container_id (expected true or false)." ;;
+  esac
 }
 
 wait_healthy() {
@@ -171,7 +177,8 @@ OLLAMA_ID=""
 OLLAMA_VOLUME=""
 OLLAMA_RUNNING=0
 if [ "$INCLUDE_OLLAMA" = "1" ]; then
-  OLLAMA_ID="$(docker ps -aq --filter "label=com.docker.compose.project=$RESOLVED_PROJECT" --filter "label=com.docker.compose.service=ollama" | tr -d '\r' | head -n 1)"
+  OLLAMA_ID="$(docker ps -aq --filter "label=com.docker.compose.project=$RESOLVED_PROJECT" --filter "label=com.docker.compose.service=ollama" | tr -d '\r' | head -n 1)" \
+    || die "Failed to look up the ollama container for project '$RESOLVED_PROJECT'."
   [ -n "$OLLAMA_ID" ] || die "Ollama container not found for project '$RESOLVED_PROJECT' (--include-ollama requires a running/discoverable ollama service)."
   OLLAMA_VOLUME="$(volume_for "$OLLAMA_ID" /root/.ollama)"
   is_running "$OLLAMA_ID" && OLLAMA_RUNNING=1
@@ -214,7 +221,9 @@ trap on_exit EXIT
 if [ "$DRY_RUN" = "1" ]; then
   log "Dry run: no services will be stopped and no files will be written."
   log "Project: ${RESOLVED_PROJECT:-<auto>}"
-  log "Volumes: gateway-java=$GATEWAY_VOLUME engine-rust=$RUST_VOLUME${INCLUDE_OLLAMA:+ ollama=$OLLAMA_VOLUME}"
+  volumes_line="Volumes: gateway-java=$GATEWAY_VOLUME engine-rust=$RUST_VOLUME"
+  if [ "$INCLUDE_OLLAMA" = "1" ]; then volumes_line="$volumes_line ollama=$OLLAMA_VOLUME"; fi
+  log "$volumes_line"
   log "Would stop running services: ${SERVICES_RUNNING[*]:-<none>}"
   log "Would archive gateway-data.tar.gz from $GATEWAY_VOLUME:/data"
   log "Would archive rust-index-data.tar.gz from $RUST_VOLUME:/data"
