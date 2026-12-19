@@ -159,6 +159,7 @@ public class OpenAiController {
                     new OpenAiDtos.ChatDelta("assistant", null), null, null));
 
             if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
+                orchestrator.recordRetrievalStages(retrieval);
                 writeChatData(output, chunk(id, created, model,
                         new OpenAiDtos.ChatDelta(null, NO_HITS_ANSWER), null, null));
                 writeChatData(output, chunk(id, created, model,

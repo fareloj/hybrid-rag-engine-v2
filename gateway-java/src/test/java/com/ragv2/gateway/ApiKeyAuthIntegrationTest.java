@@ -26,6 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:api_key_auth_integration_test;DB_CLOSE_DELAY=-1",
         "rag.security.exposure=public",
+        "rag.metrics.token=test-metrics-token-123",
         "rag.security.auth-mode=auto",
         "rag.security.api-key=current-key-0123456789abcdef0123456789",
         "rag.security.api-key-previous=previous-key-0123456789abcdef01234567"

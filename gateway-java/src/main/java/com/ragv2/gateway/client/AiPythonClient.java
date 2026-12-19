@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,6 +40,7 @@ public class AiPythonClient {
     private static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     private final RestClient restClient;
+    private final GatewayMetrics metrics;
 
     public interface StreamHandler {
         void onDelta(String text);
@@ -47,12 +49,23 @@ public class AiPythonClient {
     }
 
     @Autowired
-    public AiPythonClient(AppProperties properties) {
-        this(buildHttp11RestClient(properties.aiPythonUrl()));
+    public AiPythonClient(AppProperties properties, GatewayMetrics metrics) {
+        this(buildHttp11RestClient(properties.aiPythonUrl()), metrics);
     }
 
     public AiPythonClient(RestClient restClient) {
+        this(restClient, null);
+    }
+
+    public AiPythonClient(RestClient restClient, GatewayMetrics metrics) {
         this.restClient = restClient;
+        this.metrics = metrics;
+    }
+
+    private void recordUpstreamFailure() {
+        if (metrics != null) {
+            metrics.recordUpstreamFailure(SERVICE);
+        }
     }
 
     private static RestClient buildHttp11RestClient(String baseUrl) {
@@ -100,6 +113,7 @@ public class AiPythonClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach ai-python /parse: " + ex.getMessage());
         }
     }
@@ -115,6 +129,7 @@ public class AiPythonClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach ai-python /embed: " + ex.getMessage());
         }
     }
@@ -130,6 +145,7 @@ public class AiPythonClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach ai-python /generate: " + ex.getMessage());
         }
     }
@@ -151,12 +167,14 @@ public class AiPythonClient {
                         try (InputStream body = response.getBody()) {
                             raw = readBoundedUtf8(body, MAX_STREAM_ERROR_BODY_BYTES);
                         } catch (IOException ex) {
+                            recordUpstreamFailure();
                             throw new UpstreamServiceException(
                                     502, SERVICE, "Streaming generation service is unavailable.");
                         }
                         throw translateStatus(status, raw, response.getStatusText());
                     });
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(
                     502, SERVICE, "Streaming generation service is unavailable.");
         }
@@ -248,6 +266,7 @@ public class AiPythonClient {
                     if (messageNode == null || !messageNode.isTextual()) {
                         throw malformedStream();
                     }
+                    recordUpstreamFailure();
                     throw new UpstreamServiceException(status, SERVICE, messageNode.textValue());
                 } else {
                     throw malformedStream();
@@ -258,15 +277,18 @@ public class AiPythonClient {
                 // The done callback already completed; a close failure must not turn success into 502.
                 return;
             }
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Streaming generation service is unavailable.");
         }
         if (!doneSeen) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(
                     502, SERVICE, "Streaming generation API ended unexpectedly.");
         }
     }
 
-    private static UpstreamServiceException malformedStream() {
+    private UpstreamServiceException malformedStream() {
+        recordUpstreamFailure();
         return new UpstreamServiceException(
                 502, SERVICE, "Streaming generation API returned malformed data.");
     }
@@ -289,6 +311,7 @@ public class AiPythonClient {
     }
 
     UpstreamServiceException translateStatus(int status, String raw, String statusText) {
+        recordUpstreamFailure();
         String detail = raw;
         if (raw != null && !raw.isBlank()) {
             try {

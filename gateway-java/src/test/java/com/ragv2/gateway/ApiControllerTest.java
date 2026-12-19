@@ -6,6 +6,7 @@ import com.ragv2.gateway.service.IngestConcurrencyGuard;
 import com.ragv2.gateway.service.IngestJobService;
 import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiKeyRegistry;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.service.RagOrchestrator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,9 @@ class ApiControllerTest {
 
     @MockitoBean
     private RagOrchestrator orchestrator;
+
+    @MockitoBean
+    private GatewayMetrics gatewayMetrics;
 
     @MockitoBean
     private IngestConcurrencyGuard ingestConcurrencyGuard;

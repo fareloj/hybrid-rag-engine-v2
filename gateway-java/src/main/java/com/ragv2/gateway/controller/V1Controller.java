@@ -15,6 +15,7 @@ import com.ragv2.gateway.service.IngestJobService;
 import com.ragv2.gateway.service.PayloadTooLargeException;
 import com.ragv2.gateway.security.RequestIdentity;
 import com.ragv2.gateway.service.DocumentCursor;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -25,6 +26,7 @@ import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -62,6 +64,26 @@ public class V1Controller {
     private final IngestConcurrencyGuard ingestConcurrencyGuard;
     private final IngestJobService jobService;
     private final ObjectMapper objectMapper;
+    private final GatewayMetrics metrics;
+
+    @Autowired
+    public V1Controller(
+            RagOrchestrator orchestrator,
+            AppProperties appProperties,
+            LimitsProperties limits,
+            IngestConcurrencyGuard ingestConcurrencyGuard,
+            IngestJobService jobService,
+            ObjectMapper objectMapper,
+            GatewayMetrics metrics
+    ) {
+        this.orchestrator = orchestrator;
+        this.appProperties = appProperties;
+        this.limits = limits;
+        this.ingestConcurrencyGuard = ingestConcurrencyGuard;
+        this.jobService = jobService;
+        this.objectMapper = objectMapper;
+        this.metrics = metrics;
+    }
 
     public V1Controller(
             RagOrchestrator orchestrator,
@@ -71,12 +93,7 @@ public class V1Controller {
             IngestJobService jobService,
             ObjectMapper objectMapper
     ) {
-        this.orchestrator = orchestrator;
-        this.appProperties = appProperties;
-        this.limits = limits;
-        this.ingestConcurrencyGuard = ingestConcurrencyGuard;
-        this.jobService = jobService;
-        this.objectMapper = objectMapper;
+        this(orchestrator, appProperties, limits, ingestConcurrencyGuard, jobService, objectMapper, null);
     }
 
     private record PreparedIngest(
@@ -327,6 +344,7 @@ public class V1Controller {
             writeSseEvent(output, "sources", sourcesEvent);
 
             if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
+                orchestrator.recordRetrievalStages(retrieval);
                 Map<String, Object> fallback = new LinkedHashMap<>();
                 fallback.put("text", RagOrchestrator.NO_HITS_ANSWER);
                 writeSseEvent(output, "delta", fallback);
@@ -475,7 +493,9 @@ public class V1Controller {
             byte[] bytes,
             Map<String, String> metadata
     ) {
+        long startNanos = System.nanoTime();
         if (!ingestConcurrencyGuard.tryAcquire()) {
+            recordIngestOutcome(false, null, startNanos);
             throw new ApiProblemException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "service_unavailable",
@@ -496,9 +516,20 @@ public class V1Controller {
                     outcome.created()
             );
             HttpStatus httpStatus = outcome.created() ? HttpStatus.CREATED : HttpStatus.OK;
+            recordIngestOutcome(true, outcome.response().timingsMs(), startNanos);
             return ResponseEntity.status(httpStatus).body(response);
+        } catch (RuntimeException ex) {
+            recordIngestOutcome(false, null, startNanos);
+            throw ex;
         } finally {
             ingestConcurrencyGuard.release();
+        }
+    }
+
+    private void recordIngestOutcome(boolean success, Dtos.IngestTimings timings, long startNanos) {
+        if (metrics != null) {
+            long measuredTotalMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            metrics.recordIngestOutcome(success, timings, measuredTotalMs);
         }
     }
 

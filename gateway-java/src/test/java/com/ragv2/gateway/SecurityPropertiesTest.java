@@ -56,6 +56,7 @@ class SecurityPropertiesTest {
         application.setBannerMode(Banner.Mode.OFF);
         assertThatThrownBy(() -> application.run(
                 "--spring.datasource.url=jdbc:h2:mem:startup_fail_closed_test;DB_CLOSE_DELAY=-1",
+                "--rag.metrics.token=test-metrics-token-123",
                 "--logging.level.root=OFF",
                 "--spring.main.register-shutdown-hook=false"
         ))

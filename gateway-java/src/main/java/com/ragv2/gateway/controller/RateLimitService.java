@@ -3,6 +3,7 @@ package com.ragv2.gateway.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.LimitsProperties;
 import com.ragv2.gateway.security.ApiKeyIdentity;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.security.RequestIdentity;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -44,17 +45,28 @@ public class RateLimitService extends OncePerRequestFilter {
     private final LimitsProperties limits;
     private final ObjectMapper objectMapper;
     private final LongSupplier nanoClock;
+    private final GatewayMetrics metrics;
     private final ConcurrentHashMap<String, Bucket> buckets = new ConcurrentHashMap<>();
 
     @Autowired
+    public RateLimitService(LimitsProperties limits, ObjectMapper objectMapper, GatewayMetrics metrics) {
+        this(limits, objectMapper, System::nanoTime, metrics);
+    }
+
     public RateLimitService(LimitsProperties limits, ObjectMapper objectMapper) {
-        this(limits, objectMapper, System::nanoTime);
+        this(limits, objectMapper, System::nanoTime, null);
     }
 
     public RateLimitService(LimitsProperties limits, ObjectMapper objectMapper, LongSupplier nanoClock) {
+        this(limits, objectMapper, nanoClock, null);
+    }
+
+    public RateLimitService(
+            LimitsProperties limits, ObjectMapper objectMapper, LongSupplier nanoClock, GatewayMetrics metrics) {
         this.limits = limits;
         this.objectMapper = objectMapper;
         this.nanoClock = nanoClock;
+        this.metrics = metrics;
     }
 
     public Decision tryConsume(Category category, String clientId) {
@@ -74,6 +86,9 @@ public class RateLimitService extends OncePerRequestFilter {
             }
             double missing = 1.0 - bucket.tokens;
             long retryAfter = (long) Math.ceil(missing / ratePerSecond);
+            if (metrics != null) {
+                metrics.recordRateLimitRejection(category);
+            }
             return new Decision(false, Math.max(1L, retryAfter));
         }
     }

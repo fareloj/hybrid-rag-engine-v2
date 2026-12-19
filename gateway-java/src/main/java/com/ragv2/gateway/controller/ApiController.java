@@ -2,8 +2,10 @@ package com.ragv2.gateway.controller;
 
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.security.RequestIdentity;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -25,9 +27,16 @@ import java.util.Map;
 @RequestMapping("/api")
 public class ApiController {
     private final RagOrchestrator orchestrator;
+    private final GatewayMetrics metrics;
+
+    @Autowired
+    public ApiController(RagOrchestrator orchestrator, GatewayMetrics metrics) {
+        this.orchestrator = orchestrator;
+        this.metrics = metrics;
+    }
 
     public ApiController(RagOrchestrator orchestrator) {
-        this.orchestrator = orchestrator;
+        this(orchestrator, null);
     }
 
     @GetMapping("/health")
@@ -44,13 +53,26 @@ public class ApiController {
 
     @PostMapping(value = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Dtos.IngestResponse> uploadDocument(@RequestParam("file") MultipartFile file, HttpServletRequest request) throws IOException {
-        Dtos.IngestResponse response = orchestrator.ingest(
-                RequestIdentity.from(request).tenant(),
-                file.getOriginalFilename(),
-                file.getContentType(),
-                file.getBytes()
-        );
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        long startNanos = System.nanoTime();
+        try {
+            Dtos.IngestResponse response = orchestrator.ingest(
+                    RequestIdentity.from(request).tenant(),
+                    file.getOriginalFilename(),
+                    file.getContentType(),
+                    file.getBytes()
+            );
+            if (metrics != null) {
+                metrics.recordIngestOutcome(true, response.timingsMs(),
+                        (System.nanoTime() - startNanos) / 1_000_000L);
+            }
+            return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        } catch (RuntimeException ex) {
+            if (metrics != null) {
+                metrics.recordIngestOutcome(false, null,
+                        (System.nanoTime() - startNanos) / 1_000_000L);
+            }
+            throw ex;
+        }
     }
 
     @DeleteMapping("/documents/{docId}")

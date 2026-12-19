@@ -6,6 +6,7 @@ import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.repository.DocumentRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -35,6 +36,7 @@ public class RagOrchestrator {
     private final DocumentRepository repository;
     private final AiPythonClient aiPythonClient;
     private final EngineRustClient engineRustClient;
+    private final GatewayMetrics metrics;
     private final Object[] docLocks = createDocLocks();
 
     private static Object[] createDocLocks() {
@@ -53,16 +55,28 @@ public class RagOrchestrator {
         return tenantId == null || tenantId.isBlank() ? "default" : tenantId;
     }
 
+    @Autowired
+    public RagOrchestrator(
+            AppProperties properties,
+            DocumentRepository repository,
+            AiPythonClient aiPythonClient,
+            EngineRustClient engineRustClient,
+            GatewayMetrics metrics
+    ) {
+        this.properties = properties;
+        this.repository = repository;
+        this.aiPythonClient = aiPythonClient;
+        this.engineRustClient = engineRustClient;
+        this.metrics = metrics;
+    }
+
     public RagOrchestrator(
             AppProperties properties,
             DocumentRepository repository,
             AiPythonClient aiPythonClient,
             EngineRustClient engineRustClient
     ) {
-        this.properties = properties;
-        this.repository = repository;
-        this.aiPythonClient = aiPythonClient;
-        this.engineRustClient = engineRustClient;
+        this(properties, repository, aiPythonClient, engineRustClient, null);
     }
 
     public Map<String, Object> health() {
@@ -400,6 +414,7 @@ public class RagOrchestrator {
                     new Dtos.QueryTimings(
                             result.embedMs(), result.searchMs(), 0L, elapsedMs(totalStart))
             );
+            recordQueryStages(result.embedMs(), result.searchMs(), 0L);
             return new QueryOutcome(response, null);
         }
         long t2 = System.nanoTime();
@@ -414,6 +429,7 @@ public class RagOrchestrator {
                 new Dtos.QueryTimings(
                         result.embedMs(), result.searchMs(), generateMs, elapsedMs(totalStart))
         );
+        recordQueryStages(result.embedMs(), result.searchMs(), generateMs);
         return new QueryOutcome(response, generated.usage());
     }
 
@@ -503,7 +519,26 @@ public class RagOrchestrator {
     }
 
     public void streamAnswer(RetrievalResult result, AiPythonClient.StreamHandler handler) {
-        aiPythonClient.streamGenerate(result.question(), generateChunks(result), handler);
+        recordRetrievalStages(result);
+        long start = System.nanoTime();
+        try {
+            aiPythonClient.streamGenerate(result.question(), generateChunks(result), handler);
+        } finally {
+            recordQueryStages(null, null, elapsedMs(start));
+        }
+    }
+
+    public void recordRetrievalStages(RetrievalResult result) {
+        if (result == null) {
+            return;
+        }
+        recordQueryStages(result.embedMs(), result.searchMs(), null);
+    }
+
+    private void recordQueryStages(Long embedMs, Long searchMs, Long generateMs) {
+        if (metrics != null) {
+            metrics.recordQueryStages(embedMs, searchMs, generateMs);
+        }
     }
 
     private static long elapsedMs(long startNanos) {

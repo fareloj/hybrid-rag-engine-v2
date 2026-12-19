@@ -62,3 +62,24 @@ rag:
   cors:
     allowed-origins: "${RAG_CORS_ALLOWED_ORIGINS:}"
     max-age-seconds: ${RAG_CORS_MAX_AGE_SECONDS:600}
+  metrics:
+    enabled: ${RAG_METRICS_ENABLED:true}
+    token: ${RAG_METRICS_TOKEN:}
+
+management:
+  endpoints:
+    web:
+      base-path: /
+      exposure:
+        include: prometheus
+      path-mapping:
+        prometheus: metrics
+  endpoint:
+    prometheus:
+      enabled: ${RAG_METRICS_ENABLED:true}
+  metrics:
+    tags:
+      service: gateway-java
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

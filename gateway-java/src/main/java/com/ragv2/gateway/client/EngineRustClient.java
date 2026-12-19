@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
 import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,14 +27,26 @@ public class EngineRustClient {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final RestClient restClient;
+    private final GatewayMetrics metrics;
 
     @Autowired
-    public EngineRustClient(AppProperties properties) {
-        this(buildHttp11RestClient(properties.engineRustUrl()));
+    public EngineRustClient(AppProperties properties, GatewayMetrics metrics) {
+        this(buildHttp11RestClient(properties.engineRustUrl()), metrics);
     }
 
     public EngineRustClient(RestClient restClient) {
+        this(restClient, null);
+    }
+
+    public EngineRustClient(RestClient restClient, GatewayMetrics metrics) {
         this.restClient = restClient;
+        this.metrics = metrics;
+    }
+
+    private void recordUpstreamFailure() {
+        if (metrics != null) {
+            metrics.recordUpstreamFailure(SERVICE);
+        }
     }
 
     private static RestClient buildHttp11RestClient(String baseUrl) {
@@ -80,6 +93,7 @@ public class EngineRustClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach engine-rust /chunk: " + ex.getMessage());
         }
     }
@@ -96,6 +110,7 @@ public class EngineRustClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach engine-rust /index: " + ex.getMessage());
         }
     }
@@ -112,6 +127,7 @@ public class EngineRustClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach engine-rust /search: " + ex.getMessage());
         }
     }
@@ -126,11 +142,13 @@ public class EngineRustClient {
         } catch (RestClientResponseException ex) {
             throw translate(ex);
         } catch (RestClientException ex) {
+            recordUpstreamFailure();
             throw new UpstreamServiceException(502, SERVICE, "Could not reach engine-rust DELETE: " + ex.getMessage());
         }
     }
 
     private UpstreamServiceException translate(RestClientResponseException ex) {
+        recordUpstreamFailure();
         String raw = ex.getResponseBodyAsString();
         String detail = raw;
         try {

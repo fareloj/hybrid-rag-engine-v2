@@ -20,7 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:cors_disabled_test;DB_CLOSE_DELAY=-1",
-        "rag.security.auth-mode=off"
+        "rag.security.auth-mode=off",
+        "rag.metrics.enabled=false"
 })
 class CorsDisabledIntegrationTest {
     @Autowired

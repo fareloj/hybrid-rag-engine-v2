@@ -33,6 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:multikey_rbac_test;DB_CLOSE_DELAY=-1",
         "rag.security.exposure=public",
+        "rag.metrics.token=test-metrics-token-123",
         "rag.security.auth-mode=auto",
         "rag.limits.rate-limit-auth-failures-per-minute=2",
         "rag.api-keys.json=["

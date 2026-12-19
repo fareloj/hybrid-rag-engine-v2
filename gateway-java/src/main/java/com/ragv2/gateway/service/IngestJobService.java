@@ -11,6 +11,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -49,11 +50,29 @@ public class IngestJobService {
     private final IngestConcurrencyGuard guard;
     private final JobProperties properties;
     private final Clock clock;
+    private final GatewayMetrics metrics;
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition queuedSignal = lock.newCondition();
     private final List<Thread> workers = new ArrayList<>();
     private volatile boolean running;
+
+    @Autowired
+    public IngestJobService(
+            IngestJobRepository repository,
+            RagOrchestrator orchestrator,
+            IngestConcurrencyGuard guard,
+            JobProperties properties,
+            Clock clock,
+            GatewayMetrics metrics
+    ) {
+        this.repository = repository;
+        this.orchestrator = orchestrator;
+        this.guard = guard;
+        this.properties = properties;
+        this.clock = clock;
+        this.metrics = metrics;
+    }
 
     public IngestJobService(
             IngestJobRepository repository,
@@ -62,11 +81,7 @@ public class IngestJobService {
             JobProperties properties,
             Clock clock
     ) {
-        this.repository = repository;
-        this.orchestrator = orchestrator;
-        this.guard = guard;
-        this.properties = properties;
-        this.clock = clock;
+        this(repository, orchestrator, guard, properties, clock, null);
     }
 
     public record Submission(V1Dtos.IngestJobResponse job, boolean replayed) {
@@ -361,6 +376,9 @@ public class IngestJobService {
                     outcome.response().document().chunkCount(),
                     outcome.created(),
                     clock.instant());
+            if (metrics != null) {
+                metrics.recordJobOutcome("succeeded");
+            }
         } catch (RuntimeException ex) {
             LOG.warn("Failed to record success for ingest job {} tenant {} ({}).",
                     record.jobId(), record.tenantId(), ex.getClass().getSimpleName());
@@ -370,6 +388,9 @@ public class IngestJobService {
     private void recordFailed(IngestJobRecord record, String errorCode, String errorMessage) {
         try {
             repository.markFailed(record.tenantId(), record.jobId(), errorCode, errorMessage, clock.instant());
+            if (metrics != null) {
+                metrics.recordJobOutcome("failed");
+            }
         } catch (RuntimeException ex) {
             LOG.warn("Failed to record failure for ingest job {} tenant {} ({}).",
                     record.jobId(), record.tenantId(), ex.getClass().getSimpleName());

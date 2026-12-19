@@ -36,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "spring.datasource.url=jdbc:h2:mem:v1_pagination_test;DB_CLOSE_DELAY=-1",
         "rag.security.exposure=public",
+        "rag.metrics.token=test-metrics-token-123",
         "rag.security.auth-mode=auto",
         "rag.limits.rate-limit-query-per-minute=10000",
         "rag.limits.rate-limit-ingest-per-minute=10000",
