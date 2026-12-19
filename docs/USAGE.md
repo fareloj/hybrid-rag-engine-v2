@@ -755,11 +755,11 @@ The runtime images run as non-root uid/gid `10001` (`ragv2`). Compose mounts the
 Named volumes created by images `<= 0.2.0` are root-owned, so a hardened container may fail with permission errors under `/data` (gateway H2 database or Rust `index.json`). Before the first start of hardened images (or once after upgrading an existing deployment), fix ownership in place with the helper containers; no volume deletion or data reset is needed:
 
 ```bash
-docker compose run --rm --no-deps --user 0 --entrypoint sh gateway-java -c 'chown -R 10001:10001 /data'
-docker compose run --rm --no-deps --user 0 --entrypoint sh engine-rust -c 'chown -R 10001:10001 /data'
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint sh gateway-java -c 'chown -R 10001:10001 /data'
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint sh engine-rust -c 'chown -R 10001:10001 /data'
 ```
 
-Add the same Compose overlay flags you normally use (for example include `-f compose.ollama.yaml` only if using the Ollama overlay, and `-f compose.dev.yaml` when using the local-build overlay). Do **not** run `docker compose down -v` for this migration; the ownership fix preserves all documents, the index, and cached Ollama models. After the ownership fix, start or restart the stack normally.
+Because the hardened services set `cap_drop: ALL`, the one-time helper must explicitly add back only `CAP_CHOWN` with `--cap-add CHOWN`. Add the same Compose overlay flags you normally use (for example include `-f compose.ollama.yaml` only if using the Ollama overlay, and `-f compose.dev.yaml` when using the local-build overlay). Do **not** run `docker compose down -v` for this migration; the ownership fix preserves all documents, the index, and cached Ollama models. After the ownership fix, start or restart the stack normally.
 
 ## 13. Development and testing
 

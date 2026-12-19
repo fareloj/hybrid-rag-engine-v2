@@ -89,10 +89,10 @@ Apply to both `scripts/setup.sh` and `scripts/setup.ps1` with matching behavior 
 - `compose.ollama.yaml`: `ollama` service adds `read_only: true`, `cap_drop: ["ALL"]`, and tmpfs `/tmp:rw,noexec,nosuid,size=256m` (models remain in `ollama_data`). One-shot `ollama-pull` adds `read_only: true`, `cap_drop: ["ALL"]`, tmpfs `/tmp` and ephemeral `/root/.ollama` so the CLI cannot write outside tmpfs; the model is downloaded by the server into `ollama_data` over HTTP. CI `ollama-smoke` is the validation gate.
 - **Existing volume migration:** volumes created by images ≤0.2.0 are root-owned. Document a one-time ownership fix in `docs/USAGE.md` before first start of hardened images, without automatic volume deletion:
   ```
-  docker compose run --rm --no-deps --user 0 --entrypoint sh gateway-java -c 'chown -R 10001:10001 /data'
-  docker compose run --rm --no-deps --user 0 --entrypoint sh engine-rust -c 'chown -R 10001:10001 /data'
+  docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint sh gateway-java -c 'chown -R 10001:10001 /data'
+  docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint sh engine-rust -c 'chown -R 10001:10001 /data'
   ```
-  (include `-f compose.ollama.yaml` only if using overlay; no `down -v`).
+  Services drop all capabilities (`cap_drop: ALL`), so the one-time helper must explicitly add back only `CAP_CHOWN` with `--cap-add CHOWN` (include `-f compose.ollama.yaml` only if using overlay; no `down -v`).
 - CI smoke asserts containers run as uid 10001 for the three app services and `HostConfig.ReadonlyRootfs=true`, while ingest/query still pass (proving `/data` writes and `/tmp` work). Ollama smoke covers the Ollama hardening.
 
 ### 3.5 SBOM, Trivy, Dependabot, CodeQL

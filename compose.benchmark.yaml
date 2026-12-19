@@ -7,11 +7,7 @@
 services:
   ai-python:
     command:
-      - uv
-      - run
-      - --frozen
-      - --no-dev
-      - uvicorn
+      - /app/.venv/bin/uvicorn
       - app.main:app
       - --host
       - 0.0.0.0

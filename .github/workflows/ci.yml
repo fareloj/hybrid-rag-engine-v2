@@ -94,6 +94,51 @@ jobs:
           AI_PYTHON_WORKERS: "4"
         run: docker compose -f compose.yaml -f compose.benchmark.yaml config -q
 
+      - name: Verify benchmark overlay uses direct venv uvicorn
+        env:
+          AI_PYTHON_WORKERS: "4"
+        run: |
+          docker compose -f compose.yaml -f compose.benchmark.yaml config --format json > /tmp/benchmark-compose.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/benchmark-compose.json", encoding="utf-8") as fh:
+              config = json.load(fh)
+          command = config["services"]["ai-python"].get("command")
+          if isinstance(command, str):
+              command = command.split()
+          expected = [
+              "/app/.venv/bin/uvicorn",
+              "app.main:app",
+              "--host",
+              "0.0.0.0",
+              "--port",
+              "8001",
+              "--workers",
+              "4",
+          ]
+          assert command == expected, command
+          print("benchmark ai-python command:", " ".join(command))
+          PY
+
+      - name: Verify container volume migration docs
+        run: |
+          for doc in docs/USAGE.md docs/superpowers/specs/2026-12-19-improvement-fronts-1-3-4-design.md; do
+            for service in gateway-java engine-rust; do
+              expected="docker compose run --rm --no-deps --user 0 --cap-add CHOWN --entrypoint sh $service -c 'chown -R 10001:10001 /data'"
+              legacy="docker compose run --rm --no-deps --user 0 --entrypoint sh $service -c 'chown -R 10001:10001 /data'"
+              if ! grep -Fq -- "$expected" "$doc"; then
+                echo "FAIL: $doc is missing --cap-add CHOWN migration command for $service" >&2
+                exit 1
+              fi
+              if grep -Fq -- "$legacy" "$doc"; then
+                echo "FAIL: $doc still contains migration command without --cap-add CHOWN for $service" >&2
+                exit 1
+              fi
+            done
+          done
+          echo "container migration docs verified"
+
       - name: Validate Ollama compose overlay
         run: docker compose -f compose.yaml -f compose.ollama.yaml config -q
 
