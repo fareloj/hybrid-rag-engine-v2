@@ -10,7 +10,9 @@ const questionInput = document.getElementById("questionInput");
 const modeSelect = document.getElementById("modeSelect");
 const topKInput = document.getElementById("topKInput");
 const askBtn = document.getElementById("askBtn");
+const apiKeyInput = document.getElementById("apiKeyInput");
 
+const API_KEY_STORAGE_KEY = "ragv2.apiKey";
 const selectedDocs = new Set();
 
 function escapeHtml(str) {
@@ -21,22 +23,97 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function loadStoredApiKey() {
+  try {
+    return sessionStorage.getItem(API_KEY_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function getApiKey() {
+  if (apiKeyInput && apiKeyInput.value.trim()) {
+    return apiKeyInput.value.trim();
+  }
+  return loadStoredApiKey().trim();
+}
+
+function persistApiKey(value) {
+  const trimmed = String(value || "").trim();
+  try {
+    if (trimmed) sessionStorage.setItem(API_KEY_STORAGE_KEY, trimmed);
+    else sessionStorage.removeItem(API_KEY_STORAGE_KEY);
+  } catch {
+    // sessionStorage indisponível (ex.: modo privado): mantém apenas no input.
+  }
+}
+
+function authHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  const key = getApiKey();
+  if (key) headers["Authorization"] = `Bearer ${key}`;
+  return headers;
+}
+
+function problemDetail(data, fallback) {
+  if (data && typeof data === "object") {
+    const detail = data.detail || data.title || data.error || data.message;
+    if (detail) return String(detail);
+  }
+  return fallback;
+}
+
+function errorMessage(res, data) {
+  const code = data && typeof data === "object" ? data.code || data.service : "";
+  const detail = problemDetail(
+    data,
+    res.status === 401 ? "API key ausente ou inválida" : "erro inesperado"
+  );
+  return `Erro (${res.status}${code ? " · " + code : ""}): ${detail}`;
+}
+
+async function readJsonSafe(res) {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
 async function fetchHealth() {
   try {
     const res = await fetch("/api/health");
-    const data = await res.json();
-    const pyOk = data.ai_python?.status === "ok";
-    const pyKey = data.ai_python?.api_key_configured;
-    const rsOk = data.engine_rust?.status === "ok";
-    const chunks = data.engine_rust?.chunk_count ?? 0;
+    const data = await readJsonSafe(res);
+    if (!data) throw new Error("resposta inválida");
+    const py = data.ai_python || {};
+    const rs = data.engine_rust || {};
+    const pyOk = py.status === "ok";
+    const pyKey = Boolean(py.api_key_configured);
+    const pyMode = py.mode || "";
+    const rsOk = rs.status === "ok";
+    const chunks = rs.chunk_count ?? 0;
+
+    let pyLabel;
+    let pyClass;
+    if (!pyOk) {
+      pyLabel = "offline";
+      pyClass = "pill-err";
+    } else if (pyMode === "demo") {
+      pyLabel = "DEMO (extrativo)";
+      pyClass = "pill-warn";
+    } else if (pyMode === "external") {
+      pyLabel = pyKey ? "IA externa" : "IA externa (sem API key)";
+      pyClass = pyKey ? "pill-ok" : "pill-warn";
+    } else {
+      pyLabel = pyKey ? "ok" : "sem API key";
+      pyClass = pyKey ? "pill-ok" : "pill-warn";
+    }
 
     healthBar.innerHTML = `
       <span class="pill pill-ok">Java Gateway: OK</span>
-      <span class="pill ${pyOk ? (pyKey ? "pill-ok" : "pill-warn") : "pill-err"}">
-        Python AI: ${pyOk ? (pyKey ? escapeHtml(data.ai_python.text_model) : "sem API key") : "offline"}
-      </span>
+      <span class="pill ${pyClass}">Python AI: ${escapeHtml(pyLabel)}</span>
       <span class="pill ${rsOk ? "pill-ok" : "pill-err"}">
-        Rust Engine: ${rsOk ? `${chunks} chunks` : "offline"}
+        Rust Engine: ${rsOk ? `${escapeHtml(chunks)} chunks` : "offline"}
       </span>
     `;
   } catch {
@@ -45,58 +122,85 @@ async function fetchHealth() {
 }
 
 async function fetchDocuments() {
-  const res = await fetch("/api/documents");
-  const docs = await res.json();
-  if (!docs.length) {
-    docList.innerHTML = `<p class="empty">Nenhum documento ainda.</p>`;
-    return;
+  try {
+    const res = await fetch("/api/documents", { headers: authHeaders() });
+    const docs = await readJsonSafe(res);
+    if (!res.ok) {
+      const hint = res.status === 401 ? " — informe a API key no campo acima." : "";
+      docList.innerHTML = `<p class="empty error-text">${escapeHtml(errorMessage(res, docs) + hint)}</p>`;
+      return;
+    }
+    if (!Array.isArray(docs) || !docs.length) {
+      docList.innerHTML = `<p class="empty">Nenhum documento ainda.</p>`;
+      return;
+    }
+
+    docList.innerHTML = docs
+      .map((d) => {
+        const checked = selectedDocs.has(d.doc_id) ? "checked" : "";
+        const statusUpper = String(d.status || "").toUpperCase();
+        const pillCls =
+          statusUpper === "READY" ? "pill-ok" : statusUpper === "FAILED" ? "pill-err" : "pill-warn";
+        const errBlock = d.error_message
+          ? `<div class="doc-err">${escapeHtml(d.error_message)}</div>`
+          : "";
+        const sizeKb = (Number(d.size_bytes || 0) / 1024).toFixed(1);
+        return `
+          <div class="doc-item">
+            <div class="doc-row">
+              <label style="display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer;">
+                <input type="checkbox" data-doc-id="${escapeHtml(d.doc_id)}" ${checked} />
+                <span class="doc-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</span>
+              </label>
+              <button class="btn-ghost btn-del" data-delete-id="${escapeHtml(d.doc_id)}" title="Remover">✕</button>
+            </div>
+            <div class="doc-meta">
+              <span class="pill ${pillCls}">${escapeHtml(d.status)}</span>
+              <span>${escapeHtml(d.chunk_count ?? 0)} chunks</span>
+              <span>${escapeHtml(sizeKb)} KB</span>
+            </div>
+            ${errBlock}
+          </div>
+        `;
+      })
+      .join("");
+
+    docList.querySelectorAll("input[data-doc-id]").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        const id = e.target.getAttribute("data-doc-id");
+        if (e.target.checked) selectedDocs.add(id);
+        else selectedDocs.delete(id);
+      });
+    });
+
+    docList.querySelectorAll("button[data-delete-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-delete-id");
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/documents/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            headers: authHeaders(),
+          });
+          if (!res.ok) {
+            const data = await readJsonSafe(res);
+            uploadStatus.className = "status-line error";
+            uploadStatus.textContent = errorMessage(res, data);
+            return;
+          }
+          selectedDocs.delete(id);
+          await Promise.all([fetchDocuments(), fetchHealth()]);
+        } catch (err) {
+          uploadStatus.className = "status-line error";
+          uploadStatus.textContent = `Erro de rede: ${err.message}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (err) {
+    docList.innerHTML = `<p class="empty error-text">Erro de rede: ${escapeHtml(err.message)}</p>`;
   }
-
-  docList.innerHTML = docs
-    .map((d) => {
-      const checked = selectedDocs.has(d.doc_id) ? "checked" : "";
-      const pillCls =
-        d.status === "READY" ? "pill-ok" : d.status === "FAILED" ? "pill-err" : "pill-warn";
-      const errBlock = d.error_message
-        ? `<div class="doc-err">${escapeHtml(d.error_message)}</div>`
-        : "";
-      return `
-        <div class="doc-item">
-          <div class="doc-row">
-            <label style="display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer;">
-              <input type="checkbox" data-doc-id="${escapeHtml(d.doc_id)}" ${checked} />
-              <span class="doc-name" title="${escapeHtml(d.filename)}">${escapeHtml(d.filename)}</span>
-            </label>
-            <button class="btn-ghost btn-del" data-delete-id="${escapeHtml(d.doc_id)}" title="Remover">✕</button>
-          </div>
-          <div class="doc-meta">
-            <span class="pill ${pillCls}">${escapeHtml(d.status)}</span>
-            <span>${d.chunk_count} chunks</span>
-            <span>${(d.size_bytes / 1024).toFixed(1)} KB</span>
-          </div>
-          ${errBlock}
-        </div>
-      `;
-    })
-    .join("");
-
-  docList.querySelectorAll("input[data-doc-id]").forEach((cb) => {
-    cb.addEventListener("change", (e) => {
-      const id = e.target.getAttribute("data-doc-id");
-      if (e.target.checked) selectedDocs.add(id);
-      else selectedDocs.delete(id);
-    });
-  });
-
-  docList.querySelectorAll("button[data-delete-id]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.getAttribute("data-delete-id");
-      btn.disabled = true;
-      await fetch(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
-      selectedDocs.delete(id);
-      await Promise.all([fetchDocuments(), fetchHealth()]);
-    });
-  });
 }
 
 async function uploadFile(file) {
@@ -108,15 +212,21 @@ async function uploadFile(file) {
   form.append("file", file);
 
   try {
-    const res = await fetch("/api/documents", { method: "POST", body: form });
-    const data = await res.json();
+    const res = await fetch("/api/documents", {
+      method: "POST",
+      headers: authHeaders(),
+      body: form,
+    });
+    const data = await readJsonSafe(res);
     if (!res.ok) {
       uploadStatus.className = "status-line error";
-      uploadStatus.textContent = `Erro (${res.status}): ${data.detail || "falha ao indexar"}`;
+      uploadStatus.textContent = errorMessage(res, data);
     } else {
-      const t = data.timings_ms;
+      const t = (data && data.timings_ms) || {};
+      const doc = data && data.document;
+      if (!doc) throw new Error("resposta inválida do gateway");
       uploadStatus.className = "status-line ok";
-      uploadStatus.textContent = `OK! ${data.document.chunk_count} chunks — parse ${t.parse}ms · chunk ${t.chunk}ms · embed ${t.embed}ms · index ${t.index}ms`;
+      uploadStatus.textContent = `OK! ${doc.chunk_count} chunks — parse ${t.parse}ms · chunk ${t.chunk}ms · embed ${t.embed}ms · index ${t.index}ms`;
     }
   } catch (err) {
     uploadStatus.className = "status-line error";
@@ -124,6 +234,15 @@ async function uploadFile(file) {
   }
 
   await Promise.all([fetchDocuments(), fetchHealth()]);
+}
+
+if (apiKeyInput) {
+  apiKeyInput.value = loadStoredApiKey();
+  apiKeyInput.addEventListener("input", () => persistApiKey(apiKeyInput.value));
+  apiKeyInput.addEventListener("change", () => {
+    persistApiKey(apiKeyInput.value);
+    Promise.all([fetchDocuments(), fetchHealth()]);
+  });
 }
 
 dropzone.addEventListener("dragover", (e) => {
@@ -173,33 +292,39 @@ queryForm.addEventListener("submit", async (e) => {
     };
     const res = await fetch("/api/query", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await readJsonSafe(res);
     if (!res.ok) {
+      const hint = res.status === 401 ? " — informe a API key no campo acima." : "";
       loading.classList.add("msg-error");
-      loading.innerHTML = `<div class="msg-text">Erro (${res.status}${data.service ? " · " + escapeHtml(data.service) : ""}): ${escapeHtml(data.detail || "erro inesperado")}</div>`;
+      loading.innerHTML = `<div class="msg-text">${escapeHtml(errorMessage(res, data) + hint)}</div>`;
     } else {
-      const t = data.timings_ms;
+      const t = (data && data.timings_ms) || {};
       const sourcesHtml = (data.sources || [])
-        .map(
-          (s) => `
+        .map((s) => {
+          const score = Number(s.score ?? 0).toFixed(4);
+          const details =
+            s.vector_score != null
+              ? ` (cos ${Number(s.vector_score).toFixed(3)} · bm25 ${Number(s.bm25_score ?? 0).toFixed(2)})`
+              : "";
+          return `
           <details class="source-card">
-            <summary>[${s.citation_id}] ${escapeHtml(s.filename)} #${s.chunk_index} · score ${s.score.toFixed(4)} (cos ${s.vector_score.toFixed(3)} · bm25 ${s.bm25_score.toFixed(2)})</summary>
+            <summary>[${escapeHtml(s.citation_id)}] ${escapeHtml(s.filename)} #${escapeHtml(s.chunk_index)} · score ${score}${details}</summary>
             <div class="source-body">${escapeHtml(s.snippet)}</div>
           </details>
-        `
-        )
+        `;
+        })
         .join("");
 
       loading.innerHTML = `
         <div class="msg-text">${escapeHtml(data.answer)}</div>
         <div class="timings">
-          <span class="badge badge-python">Python embed: ${t.embed}ms</span>
-          <span class="badge badge-rust">Rust search (${escapeHtml(data.mode)}): ${t.search}ms</span>
-          <span class="badge badge-python">Python LLM${data.model ? " (" + escapeHtml(data.model) + ")" : ""}: ${t.generate}ms</span>
-          <span class="badge badge-java">Total: ${t.total}ms</span>
+          <span class="badge badge-python">Python embed: ${escapeHtml(t.embed)}ms</span>
+          <span class="badge badge-rust">Rust search (${escapeHtml(data.mode)}): ${escapeHtml(t.search)}ms</span>
+          <span class="badge badge-python">Python LLM${data.model ? " (" + escapeHtml(data.model) + ")" : ""}: ${escapeHtml(t.generate)}ms</span>
+          <span class="badge badge-java">Total: ${escapeHtml(t.total)}ms</span>
         </div>
         ${sourcesHtml ? `<div class="sources">${sourcesHtml}</div>` : ""}
       `;

@@ -1,0 +1,27 @@
+# Local build override for development/offline use (no GHCR pull required):
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
+
+services:
+  ai-python:
+    image: ragv2-ai-python-dev:local
+    build:
+      context: ./ai-python
+      args:
+        RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/ragv2}"
+
+  engine-rust:
+    image: ragv2-engine-rust-dev:local
+    build:
+      context: ./engine-rust
+      args:
+        RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/ragv2}"
+
+  gateway-java:
+    image: ragv2-gateway-java-dev:local
+    build:
+      context: ./gateway-java
+      args:
+        RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/ragv2}"

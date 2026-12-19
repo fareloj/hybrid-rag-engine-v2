@@ -10,6 +10,14 @@ RUN mvn -B -q package -DskipTests
 
 FROM eclipse-temurin:21-jre-alpine
 
+ARG RAGV2_VERSION=0.1.0
+ARG RAGV2_SOURCE_URL=https://github.com/OWNER/ragv2
+
+LABEL org.opencontainers.image.title="ragv2-gateway-java" \
+      org.opencontainers.image.description="RAGv2 Java gateway: REST API, web UI, orchestration and H2 metadata (Spring Boot)" \
+      org.opencontainers.image.source="${RAGV2_SOURCE_URL}" \
+      org.opencontainers.image.version="${RAGV2_VERSION}"
+
 RUN apk add --no-cache curl
 WORKDIR /app
 

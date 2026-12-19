@@ -145,6 +145,8 @@ html, body {
   padding: 5px 8px;
 }
 .control input[type="number"] { width: 64px; }
+.auth-control input { width: 220px; max-width: 100%; }
+.auth-control input:focus { outline: 1px solid var(--accent); }
 
 .chat-feed {
   flex: 1;
@@ -250,3 +252,4 @@ html, body {
 .btn-primary:hover { background: var(--accent-hover); }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 .empty { color: var(--muted); font-size: 12px; }
+.error-text { color: var(--err); }

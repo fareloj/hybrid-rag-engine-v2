@@ -56,6 +56,18 @@
           Top-K
           <input id="topKInput" type="number" min="1" max="20" value="5" />
         </label>
+        <label class="control auth-control">
+          API key
+          <input
+            id="apiKeyInput"
+            type="password"
+            placeholder="RAG_API_KEY (opcional)"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            title="Enviada apenas no header Authorization: Bearer; guardada no sessionStorage desta aba."
+          />
+        </label>
       </div>
 
       <div id="chatFeed" class="chat-feed">

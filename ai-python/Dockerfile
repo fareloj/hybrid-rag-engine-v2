@@ -1,14 +1,22 @@
 FROM python:3.12-slim
 
+ARG RAGV2_VERSION=0.1.0
+ARG RAGV2_SOURCE_URL=https://github.com/OWNER/ragv2
+
+LABEL org.opencontainers.image.title="ragv2-ai-python" \
+      org.opencontainers.image.description="RAGv2 AI service: document parsing, embeddings and grounded answer generation (FastAPI)" \
+      org.opencontainers.image.source="${RAGV2_SOURCE_URL}" \
+      org.opencontainers.image.version="${RAGV2_VERSION}"
+
 WORKDIR /app
 
-COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
 
-COPY pyproject.toml ./
-RUN uv sync --no-dev --no-install-project
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 
 EXPOSE 8001
 
-CMD ["uv", "run", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["uv", "run", "--frozen", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]

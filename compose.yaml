@@ -1,0 +1,126 @@
+# RAGv2 release compose — pulls published multi-arch images from GHCR.
+# Works without a .env file: with no provider keys, ai-python runs in demo mode.
+# Local build fallback:
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  ai-python:
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-ai-python:${RAGV2_VERSION:-0.1.0}
+    pull_policy: missing
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AI_MODE: "${AI_MODE:-auto}"
+      EMBED_BATCH_SIZE: "${EMBED_BATCH_SIZE:-32}"
+      OPENCODE_GO_KEY: "${OPENCODE_GO_KEY:-}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+      LLM_CHAT_URL: "${LLM_CHAT_URL:-}"
+      ENDPOINT_TEXT_OPENCODE: "${ENDPOINT_TEXT_OPENCODE:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      TEXT_MODEL: "${TEXT_MODEL:-}"
+      EMBEDDING_URL: "${EMBEDDING_URL:-}"
+      ENDPOINT_OPENCODE: "${ENDPOINT_OPENCODE:-}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-}"
+      EMBEDDING: "${EMBEDDING:-}"
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "${AI_PYTHON_CPUS:-1.0}"
+          memory: "${AI_PYTHON_MEMORY_LIMIT:-512m}"
+
+  engine-rust:
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-engine-rust:${RAGV2_VERSION:-0.1.0}
+    pull_policy: missing
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PORT: "8002"
+      INDEX_STORAGE_PATH: "/data/index.json"
+    expose:
+      - "8002"
+    volumes:
+      - rust_index_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "${ENGINE_RUST_CPUS:-1.0}"
+          memory: "${ENGINE_RUST_MEMORY_LIMIT:-512m}"
+
+  gateway-java:
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/ragv2-gateway-java:${RAGV2_VERSION:-0.1.0}
+    pull_policy: missing
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PORT: "8080"
+      AI_PYTHON_URL: "http://ai-python:8001"
+      ENGINE_RUST_URL: "http://engine-rust:8002"
+      GATEWAY_DB_URL: "jdbc:h2:file:/data/gateway;AUTO_SERVER=TRUE"
+      CHUNK_SIZE: "${CHUNK_SIZE:-800}"
+      CHUNK_OVERLAP: "${CHUNK_OVERLAP:-120}"
+      RAG_EXPOSURE: "${GATEWAY_BIND:-127.0.0.1}"
+      RAG_AUTH_MODE: "${RAG_AUTH_MODE:-auto}"
+      RAG_API_KEY: "${RAG_API_KEY:-}"
+      RAG_API_KEY_PREVIOUS: "${RAG_API_KEY_PREVIOUS:-}"
+      RAG_ALLOWED_HOSTS: "${RAG_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1],gateway-java,host.docker.internal}"
+      RAG_MAX_FILE_BYTES: "${RAG_MAX_FILE_BYTES:-20971520}"
+      RAG_MAX_CHUNKS_PER_DOC: "${RAG_MAX_CHUNKS_PER_DOC:-1000}"
+      RAG_MAX_QUERY_CHARS: "${RAG_MAX_QUERY_CHARS:-4000}"
+      RAG_MAX_JSON_BYTES: "${RAG_MAX_JSON_BYTES:-65536}"
+      RAG_MAX_INGEST_JSON_BYTES: "${RAG_MAX_INGEST_JSON_BYTES:-22020096}"
+      RAG_MAX_DOC_IDS: "${RAG_MAX_DOC_IDS:-100}"
+      RAG_MAX_CONCURRENT_INGESTS: "${RAG_MAX_CONCURRENT_INGESTS:-1}"
+      RAG_RATE_LIMIT_QUERY_PER_MINUTE: "${RAG_RATE_LIMIT_QUERY_PER_MINUTE:-60}"
+      RAG_RATE_LIMIT_INGEST_PER_MINUTE: "${RAG_RATE_LIMIT_INGEST_PER_MINUTE:-10}"
+      RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE: "${RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE:-30}"
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - gateway_data:/data
+    depends_on:
+      ai-python:
+        condition: service_healthy
+      engine-rust:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: "${GATEWAY_JAVA_CPUS:-1.0}"
+          memory: "${GATEWAY_JAVA_MEMORY_LIMIT:-768m}"
+
+volumes:
+  rust_index_data:
+  gateway_data:

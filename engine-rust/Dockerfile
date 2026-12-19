@@ -2,18 +2,25 @@ FROM rust:1.85-slim AS builder
 
 WORKDIR /app
 
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 RUN mkdir src \
     && echo "pub fn _stub() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
-    && cargo build --release \
+    && cargo build --release --locked \
     && rm -rf src
 
 COPY src ./src
-COPY tests ./tests
-RUN touch src/lib.rs src/main.rs && cargo build --release
+RUN touch src/lib.rs src/main.rs && cargo build --release --locked
 
 FROM debian:bookworm-slim
+
+ARG RAGV2_VERSION=0.1.0
+ARG RAGV2_SOURCE_URL=https://github.com/OWNER/ragv2
+
+LABEL org.opencontainers.image.title="ragv2-engine-rust" \
+      org.opencontainers.image.description="RAGv2 Rust engine: Unicode chunker and hybrid Cosine + BM25 + RRF search service (Axum)" \
+      org.opencontainers.image.source="${RAGV2_SOURCE_URL}" \
+      org.opencontainers.image.version="${RAGV2_VERSION}"
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
