@@ -11,7 +11,7 @@ RUN mvn -B -q package -DskipTests
 FROM eclipse-temurin:21-jre-alpine
 
 ARG RAGV2_VERSION=0.1.0
-ARG RAGV2_SOURCE_URL=https://github.com/OWNER/hybrid-rag-engine-v2
+ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
 LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-gateway-java" \
       org.opencontainers.image.description="Hybrid RAG Engine v2 Java gateway: REST API, web UI, orchestration and H2 metadata (Spring Boot)" \

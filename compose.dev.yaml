@@ -8,7 +8,7 @@ services:
       context: ./ai-python
       args:
         RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
-        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/hybrid-rag-engine-v2}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/fareloj/hybrid-rag-engine-v2}"
 
   engine-rust:
     image: hybrid-rag-engine-v2-engine-rust-dev:local
@@ -16,7 +16,7 @@ services:
       context: ./engine-rust
       args:
         RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
-        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/hybrid-rag-engine-v2}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/fareloj/hybrid-rag-engine-v2}"
 
   gateway-java:
     image: hybrid-rag-engine-v2-gateway-java-dev:local
@@ -24,4 +24,4 @@ services:
       context: ./gateway-java
       args:
         RAGV2_VERSION: "${RAGV2_VERSION:-0.1.0}"
-        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/OWNER/hybrid-rag-engine-v2}"
+        RAGV2_SOURCE_URL: "${RAGV2_SOURCE_URL:-https://github.com/fareloj/hybrid-rag-engine-v2}"

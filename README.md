@@ -39,24 +39,21 @@ Browser / REST client
 
 Requirements: Docker Desktop/Engine with Docker Compose v2.
 
-### 1. Start the stack (no `.env`, no keys, no registry needed)
+### 1. Start the stack (no `.env`, no keys)
+
+```bash
+docker compose up -d --wait
+```
+
+This pulls the public multi-arch images from GHCR (`ghcr.io/fareloj/hybrid-rag-engine-v2-{gateway-java,ai-python,engine-rust}`), published by [`.github/workflows/release.yml`](.github/workflows/release.yml) on tags `v*`. Forks or custom registries can override `RAGV2_IMAGE_PREFIX=ghcr.io/<owner>` (PowerShell: `$env:RAGV2_IMAGE_PREFIX='...'`); use `RAGV2_VERSION` for a different tag. If images are private, run `docker login ghcr.io` first.
+
+No registry or local build fallback:
 
 ```bash
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 ```
 
-This local-build fallback always works. With no `.env`, the stack runs in demo mode.
-
-To use published GHCR release images instead, tag a release (`v*`) so [`.github/workflows/release.yml`](.github/workflows/release.yml) publishes the multi-arch images `ghcr.io/<owner>/hybrid-rag-engine-v2-{gateway-java,ai-python,engine-rust}`, make the packages public (or run `docker login ghcr.io`), then:
-
-```bash
-# Bash/Linux/macOS/Git Bash; the default "ghcr.io/OWNER" will not pull.
-RAGV2_IMAGE_PREFIX=ghcr.io/<owner> docker compose up -d --wait
-```
-
-On PowerShell, set `$env:RAGV2_IMAGE_PREFIX = 'ghcr.io/<owner>'` first.
-
-The detailed guide covers GHCR, version pinning, PowerShell, and private packages.
+With no `.env`, the stack runs in demo mode either way. The detailed guide covers version pinning, PowerShell, and custom registries.
 
 ### 2. Verify and explore
 

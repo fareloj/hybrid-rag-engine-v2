@@ -63,10 +63,17 @@ Data flow:
 From the repository root:
 
 ```bash
+docker compose up -d --wait
+```
+
+- The release `compose.yaml` pulls the public multi-arch images from GHCR (`ghcr.io/fareloj/hybrid-rag-engine-v2-{gateway-java,ai-python,engine-rust}`).
+- To build locally without pulling anything from a registry, use the overlay:
+
+```bash
 docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 ```
 
-- The release `compose.yaml` pulls images from GHCR; `compose.dev.yaml` adds local `build:` contexts and dev image tags as a guaranteed offline/local-build fallback.
+- `compose.dev.yaml` adds local `build:` contexts and dev image tags as a guaranteed offline/local-build fallback.
 - No `.env` is read or required: `AI_MODE` defaults to `auto`, and with no provider keys the AI service starts in demo mode.
 - `gateway-java` is published at `127.0.0.1:8080` by default. `ai-python` and `engine-rust` are not published.
 
@@ -121,15 +128,15 @@ ghcr.io/<owner>/hybrid-rag-engine-v2-ai-python
 ghcr.io/<owner>/hybrid-rag-engine-v2-engine-rust
 ```
 
-`<owner>` is the GitHub repository owner in lowercase. The repository does not ship pre-published images: publish a tag such as `v0.1.0` in your fork/repository and make the packages public for anonymous pulls (if they stay private, run `docker login ghcr.io` before pulling).
+`<owner>` is the GitHub repository owner in lowercase. This repository publishes `v0.1.0` (and later `v*` tags) as public packages; in a fork, publish a tag such as `v0.1.0` and make the packages public for anonymous pulls (if they stay private, run `docker login ghcr.io` before pulling).
 
 The release [`compose.yaml`](../compose.yaml) uses:
 
 ```yaml
-image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/OWNER}/hybrid-rag-engine-v2-<service>:${RAGV2_VERSION:-0.1.0}
+image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-<service>:${RAGV2_VERSION:-0.1.0}
 ```
 
-`OWNER` is a placeholder and the default does **not** pull images. Set your prefix in the shell (or uncomment it in `.env`). Use `RAGV2_VERSION` if the tag is not `v0.1.0`:
+The default prefix is `ghcr.io/fareloj`, so `docker compose up -d --wait` works after the images are published and public. To use a fork or custom registry, override `RAGV2_IMAGE_PREFIX`; use `RAGV2_VERSION` if the tag is not `v0.1.0`:
 
 ```bash
 # Bash / Linux / macOS / Git Bash
@@ -157,7 +164,7 @@ Other release options:
 
 ## 5. Demo mode vs real AI
 
-The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. Copying `.env.example` does not set an image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/OWNER`; define it in the shell or uncomment it in `.env` to pull GHCR images.
+The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. Copying `.env.example` does not change the image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/fareloj`; define it in the shell or uncomment it in `.env` to use a fork/custom registry.
 
 ### AI mode selection
 
@@ -458,7 +465,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 ### Images and resources
 
-- `RAGV2_IMAGE_PREFIX` (e.g. `ghcr.io/<owner>`), `RAGV2_VERSION` (default `0.1.0`), `RAGV2_SOURCE_URL`.
+- `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`; override for a fork/custom registry), `RAGV2_VERSION` (default `0.1.0`), `RAGV2_SOURCE_URL`.
 - `AI_PYTHON_CPUS`, `AI_PYTHON_MEMORY_LIMIT`, `ENGINE_RUST_CPUS`, `ENGINE_RUST_MEMORY_LIMIT`, `GATEWAY_JAVA_CPUS`, `GATEWAY_JAVA_MEMORY_LIMIT`.
 
 ## 11. Persistence, backup, and restore
@@ -571,7 +578,7 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 - **`413 payload_too_large`:** check file/text size (20 MiB), ingest JSON size (21 MiB), multipart request (25 MiB), or chunk count (`RAG_MAX_CHUNKS_PER_DOC`, default 1000).
 - **`422 unprocessable_entity`:** file bytes do not match its extension/magic bytes, text contains NUL, or text is not valid UTF-8.
 - **Windows `curl` looks wrong:** PowerShell 5.1 aliases `curl` to `Invoke-WebRequest`; use `curl.exe` or `Invoke-RestMethod`.
-- **GHCR pull fails:** make sure you tagged `v*` to publish images, set `RAGV2_IMAGE_PREFIX=ghcr.io/<owner>`, and make packages public or run `docker login ghcr.io`. Otherwise use the local-build overlay.
+- **GHCR pull fails:** make sure the `v*` tag was published, use the correct `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`), and make packages public or run `docker login ghcr.io`. Otherwise use the local-build overlay.
 - **Port already in use:** set `GATEWAY_PORT` (for example `8081`) and restart.
 
 ## 14. License
