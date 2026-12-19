@@ -35,3 +35,12 @@ Thumbs.db
 # Local-only / disposable
 redteam/
 sample_docs/
+
+# Optional tooling / local overrides
+*.pyo
+.mypy_cache/
+.ruff_cache/
+*.iml
+desktop.ini
+*.log
+compose.override.yaml
