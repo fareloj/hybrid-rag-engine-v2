@@ -105,6 +105,9 @@ jobs:
       - name: Test Bash setup script
         run: bash scripts/test_setup.sh
 
+      - name: Test PowerShell setup script
+        run: pwsh -NoProfile -File scripts/test_setup.ps1
+
   smoke:
     name: Docker smoke (dev compose, demo mode)
     runs-on: ubuntu-latest

@@ -1,0 +1,757 @@
+# Tests for scripts/setup.ps1. Uses only temporary env files and a stub docker.
+# Works on Windows PowerShell 5.1 and PowerShell 7 (Windows or Unix).
+
+$script:ScriptRoot = $PSScriptRoot
+if (-not $script:ScriptRoot) {
+  $script:ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+$script:RepoRoot = Split-Path -Parent $script:ScriptRoot
+$script:SetupPath = Join-Path $script:ScriptRoot 'setup.ps1'
+$script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$isWindowsVar = Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue
+$script:IsUnix = ($PSVersionTable.PSEdition -eq 'Core') -and (-not $isWindowsVar)
+
+$script:Pass = 0
+$script:Fail = 0
+$script:CaseNum = 0
+$script:TmpRoot = $null
+$script:CaseDir = $null
+$script:EnvFile = $null
+$script:OriginalEnv = $null
+$script:DockerLog = $null
+$script:OutFile = $null
+$script:BinDir = $null
+$script:HostExecutable = $null
+
+$script:CleanEnvVars = @(
+  'AI_MODE', 'EMBEDDING_PROVIDER', 'LLM_PROVIDER', 'OLLAMA_BASE_URL', 'OLLAMA_EMBEDDING_MODEL',
+  'OPENCODE_GO_KEY', 'LLM_API_KEY', 'EMBEDDING_API_KEY', 'LLM_CHAT_URL', 'LLM_MODEL',
+  'EMBEDDING_URL', 'EMBEDDING_MODEL', 'GATEWAY_PORT', 'GATEWAY_BIND', 'GATEWAY_HOST',
+  'RAG_API_KEY', 'RAG_AUTH_MODE', 'ENDPOINT_OPENCODE', 'ENDPOINT_TEXT_OPENCODE',
+  'EMBEDDING', 'TEXT_MODEL', 'DOCKER_STUB_LOG'
+)
+
+function Write-TextFile {
+  param([string]$Path, [string]$Text)
+  [System.IO.File]::WriteAllText($Path, $Text, $script:Utf8NoBom)
+}
+
+function Read-TextFile {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+  return [System.IO.File]::ReadAllText($Path, $script:Utf8NoBom)
+}
+
+function Add-Pass {
+  param([string]$Label)
+  $script:Pass++
+  Write-Output "ok - $Label"
+}
+
+function Add-Fail {
+  param([string]$Label)
+  $script:Fail++
+  Write-Output "not ok - $Label"
+}
+
+function Check-Eq {
+  param([string]$Label, [string]$Actual, [string]$Expected)
+  if ($Actual -ceq $Expected) {
+    Add-Pass $Label
+  } else {
+    Add-Fail ("{0} (expected '{1}', got '{2}')" -f $Label, $Expected, $Actual)
+  }
+}
+
+function Check-True {
+  param([string]$Label, [bool]$Condition)
+  if ($Condition) { Add-Pass $Label } else { Add-Fail $Label }
+}
+
+function Check-Contains {
+  param([string]$Label, [string]$File, [string]$Pattern)
+  $text = Read-TextFile $File
+  if ((Test-Path -LiteralPath $File -PathType Leaf) -and ($text.IndexOf($Pattern, [System.StringComparison]::Ordinal) -ge 0)) {
+    Add-Pass $Label
+  } else {
+    Add-Fail ("{0} (missing '{1}')" -f $Label, $Pattern)
+  }
+}
+
+function Check-NotContains {
+  param([string]$Label, [string]$File, [string]$Pattern)
+  $text = Read-TextFile $File
+  if ((Test-Path -LiteralPath $File -PathType Leaf) -and ($text.IndexOf($Pattern, [System.StringComparison]::Ordinal) -ge 0)) {
+    Add-Fail ("{0} (unexpected '{1}')" -f $Label, $Pattern)
+  } else {
+    Add-Pass $Label
+  }
+}
+
+function Files-Equal {
+  param([string]$PathA, [string]$PathB)
+  if (-not (Test-Path -LiteralPath $PathA -PathType Leaf)) { return $false }
+  if (-not (Test-Path -LiteralPath $PathB -PathType Leaf)) { return $false }
+  $a = [System.IO.File]::ReadAllBytes($PathA)
+  $b = [System.IO.File]::ReadAllBytes($PathB)
+  return ([Convert]::ToBase64String($a) -ceq [Convert]::ToBase64String($b))
+}
+
+function Test-NoUtf8Bom {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+  $bytes = [System.IO.File]::ReadAllBytes($Path)
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+    return $false
+  }
+  return $true
+}
+
+function Get-EnvFileValue {
+  param([string]$File, [string]$Key)
+  $text = Read-TextFile $File
+  if ($text.Length -eq 0) { return '' }
+  $value = ''
+  foreach ($raw in ($text -split "`n")) {
+    $line = $raw
+    if ($line.EndsWith("`r")) { $line = $line.Substring(0, $line.Length - 1) }
+    if ($line.StartsWith("$Key=", [System.StringComparison]::Ordinal)) {
+      $value = $line.Substring($Key.Length + 1)
+    }
+  }
+  return $value
+}
+
+function Get-EnvActiveCount {
+  param([string]$File, [string]$Key)
+  $text = Read-TextFile $File
+  $count = 0
+  if ($text.Length -eq 0) { return 0 }
+  foreach ($raw in ($text -split "`n")) {
+    $line = $raw
+    if ($line.EndsWith("`r")) { $line = $line.Substring(0, $line.Length - 1) }
+    if ($line.StartsWith("$Key=", [System.StringComparison]::Ordinal)) { $count++ }
+  }
+  return $count
+}
+
+function Check-EnvValue {
+  param([string]$Label, [string]$File, [string]$Key, [string]$Expected)
+  $actual = Get-EnvFileValue $File $Key
+  if ($actual -ceq $Expected) {
+    Add-Pass $Label
+  } else {
+    Add-Fail ("{0} (value mismatch for {1})" -f $Label, $Key)
+  }
+}
+
+function Check-NoSecretInOutput {
+  param([string]$Label, [string]$Secret)
+  $text = Read-TextFile $script:OutFile
+  if ($text.IndexOf($Secret, [System.StringComparison]::Ordinal) -ge 0) {
+    Add-Fail $Label
+  } else {
+    Add-Pass $Label
+  }
+}
+
+function Get-BackupPaths {
+  param([string]$EnvPath)
+  $dir = [System.IO.Path]::GetDirectoryName($EnvPath)
+  $leaf = [System.IO.Path]::GetFileName($EnvPath)
+  $prefix = $leaf + '.bak.'
+  $result = New-Object System.Collections.ArrayList
+  if (Test-Path -LiteralPath $dir -PathType Container) {
+    foreach ($item in (Get-ChildItem -LiteralPath $dir -Force)) {
+      if ((-not $item.PSIsContainer) -and $item.Name.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+        [void]$result.Add($item.FullName)
+      }
+    }
+  }
+  return $result.ToArray()
+}
+
+function Check-BackupMatches {
+  param([string]$Label, [string]$Original, [string]$EnvPath)
+  $backups = @(Get-BackupPaths $EnvPath)
+  if ($backups.Count -ne 1) {
+    Add-Fail ("{0} (expected 1 backup, found {1})" -f $Label, $backups.Count)
+    return
+  }
+  if (Files-Equal $Original $backups[0]) {
+    Add-Pass $Label
+  } else {
+    Add-Fail ("{0} (backup content differs from original)" -f $Label)
+  }
+}
+
+function Check-NoBackups {
+  param([string]$Label, [string]$EnvPath)
+  $backups = @(Get-BackupPaths $EnvPath)
+  Check-Eq $Label ([string]$backups.Count) '0'
+}
+
+function Get-DockerCallCount {
+  if (-not (Test-Path -LiteralPath $script:DockerLog -PathType Leaf)) { return 0 }
+  $text = Read-TextFile $script:DockerLog
+  if ($text.Length -eq 0) { return 0 }
+  $trimmed = $text.TrimEnd([char[]]@([char]13, [char]10))
+  if ($trimmed.Length -eq 0) { return 0 }
+  return @($trimmed -split '\r?\n').Count
+}
+
+function Get-DockerCallLine {
+  param([int]$Index)
+  if (-not (Test-Path -LiteralPath $script:DockerLog -PathType Leaf)) { return '' }
+  $text = Read-TextFile $script:DockerLog
+  if ($text.Length -eq 0) { return '' }
+  $lines = @($text.TrimEnd([char[]]@([char]13, [char]10)) -split '\r?\n')
+  if ($Index -ge 1 -and $Index -le $lines.Count) { return $lines[$Index - 1] }
+  return ''
+}
+
+function Line-Has {
+  param([string]$Line, [string]$Needle)
+  return ($Line.IndexOf($Needle, [System.StringComparison]::Ordinal) -ge 0)
+}
+
+function Line-Lacks {
+  param([string]$Line, [string]$Needle)
+  return ($Line.IndexOf($Needle, [System.StringComparison]::Ordinal) -lt 0)
+}
+
+function Get-UnmanagedText {
+  param([string]$File, [string[]]$Keys)
+  $text = Read-TextFile $File
+  $escaped = @()
+  foreach ($k in $Keys) { $escaped += [regex]::Escape($k) }
+  $pattern = '^(?:' + ($escaped -join '|') + ')='
+  $builder = New-Object System.Text.StringBuilder
+  foreach ($chunk in [regex]::Split($text, '(?<=\n)')) {
+    if ($chunk.Length -eq 0) { continue }
+    $line = $chunk
+    if ($line.EndsWith("`r`n")) {
+      $line = $line.Substring(0, $line.Length - 2)
+    } elseif ($line.EndsWith("`n")) {
+      $line = $line.Substring(0, $line.Length - 1)
+    }
+    if ([regex]::IsMatch($line, $pattern)) { continue }
+    [void]$builder.Append($chunk)
+  }
+  return $builder.ToString()
+}
+
+function ConvertTo-ProcessArgument {
+  param([string]$Arg)
+  if ($null -eq $Arg) { return '""' }
+  if ($Arg.Length -eq 0) { return '""' }
+  if ($Arg -notmatch '[\s"]') { return $Arg }
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append('"')
+  $backslashes = 0
+  for ($i = 0; $i -lt $Arg.Length; $i++) {
+    $c = $Arg[$i]
+    if ($c -eq '\') {
+      $backslashes++
+    } elseif ($c -eq '"') {
+      [void]$builder.Append(('\' * ($backslashes * 2 + 1)))
+      [void]$builder.Append('"')
+      $backslashes = 0
+    } else {
+      if ($backslashes -gt 0) {
+        [void]$builder.Append(('\' * $backslashes))
+        $backslashes = 0
+      }
+      [void]$builder.Append([string]$c)
+    }
+  }
+  if ($backslashes -gt 0) {
+    [void]$builder.Append(('\' * ($backslashes * 2)))
+  }
+  [void]$builder.Append('"')
+  return $builder.ToString()
+}
+
+function Resolve-HostExecutable {
+  try {
+    $proc = Get-Process -Id $PID -ErrorAction Stop
+    if ($proc.Path) { return $proc.Path }
+  } catch { }
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    if ($script:IsUnix) { $name = 'pwsh' } else { $name = 'pwsh.exe' }
+  } else {
+    $name = 'powershell.exe'
+  }
+  $candidate = Join-Path $PSHOME $name
+  if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  $cmd = Get-Command $name -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  return $name
+}
+
+function New-Case {
+  $script:CaseNum++
+  $script:CaseDir = Join-Path $script:TmpRoot ("case" + $script:CaseNum)
+  [void](New-Item -ItemType Directory -Path $script:CaseDir -Force)
+  $script:EnvFile = Join-Path $script:CaseDir '.env'
+  $script:OriginalEnv = Join-Path $script:CaseDir 'original.env'
+  $script:DockerLog = Join-Path $script:CaseDir 'docker.log'
+  $script:OutFile = Join-Path $script:CaseDir 'output.txt'
+}
+
+function Save-OriginalEnv {
+  [System.IO.File]::Copy($script:EnvFile, $script:OriginalEnv, $true)
+}
+
+function Invoke-SetupClean {
+  param([string[]]$SetupArgs, [hashtable]$ExtraEnv = @{})
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $script:HostExecutable
+  $argList = @('-NoProfile')
+  if (-not $script:IsUnix) {
+    $argList += @('-ExecutionPolicy', 'Bypass')
+  }
+  $argList += @('-File', $script:SetupPath)
+  if ($SetupArgs) { $argList += $SetupArgs }
+  $quoted = @()
+  foreach ($a in $argList) { $quoted += (ConvertTo-ProcessArgument ([string]$a)) }
+  $psi.Arguments = ($quoted -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $psi.WorkingDirectory = $script:RepoRoot
+
+  foreach ($name in $script:CleanEnvVars) {
+    if ($psi.EnvironmentVariables.ContainsKey($name)) {
+      $psi.EnvironmentVariables.Remove($name)
+    }
+  }
+  $basePath = $psi.EnvironmentVariables['PATH']
+  if ($null -eq $basePath) { $basePath = '' }
+  $psi.EnvironmentVariables['PATH'] = $script:BinDir + [System.IO.Path]::PathSeparator + $basePath
+  $psi.EnvironmentVariables['DOCKER_STUB_LOG'] = $script:DockerLog
+  foreach ($k in $ExtraEnv.Keys) {
+    $psi.EnvironmentVariables[[string]$k] = [string]$ExtraEnv[$k]
+  }
+
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  [void]$proc.Start()
+  $proc.StandardInput.Close()
+  $outTask = $proc.StandardOutput.ReadToEndAsync()
+  $errTask = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit()
+  $out = $outTask.Result
+  $err = $errTask.Result
+  $combined = $out
+  if ($err) { $combined += $err }
+  Write-TextFile $script:OutFile $combined
+  return $proc.ExitCode
+}
+
+function Assert-UnchangedAfterFailure {
+  param([string]$Label)
+  Check-True "$Label`: env unchanged" (Files-Equal $script:OriginalEnv $script:EnvFile)
+  Check-NoBackups "$Label`: no backup created" $script:EnvFile
+  Check-Eq "$Label`: no docker calls" ([string](Get-DockerCallCount)) '0'
+}
+
+function Invoke-AllCases {
+  # -------------------------------------------------------------------------
+  # 1. local + demo against existing .env with unrelated settings and old cloud keys
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    '# User-managed settings (must stay byte-for-byte)',
+    'RAG_API_KEY=rag-existing-secret-key-0123456789abcdef',
+    'GATEWAY_BIND=127.0.0.1',
+    'GATEWAY_PORT=9090',
+    'RAG_AUTH_MODE=api_key',
+    'RAG_MAX_FILE_BYTES=123456',
+    'CHUNK_SIZE=500',
+    '',
+    '# Old cloud settings left over from an earlier attempt',
+    'AI_MODE=external',
+    'EMBEDDING_PROVIDER=cloud',
+    'LLM_PROVIDER=cloud',
+    'LLM_API_KEY=sk-old-llm-secret-value',
+    'LLM_CHAT_URL=https://old.example.invalid/v1/chat/completions',
+    'LLM_MODEL=old-chat-model',
+    'EMBEDDING_API_KEY=sk-old-embedding-secret',
+    'EMBEDDING_URL=https://old.example.invalid/v1/embeddings',
+    'EMBEDDING_MODEL=old-embedding-model',
+    'OPENCODE_GO_KEY=sk-old-opencode-secret',
+    'OLLAMA_BASE_URL=http://host.docker.internal:11434'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo')
+  Check-Eq '1: local+demo exits 0' ([string]$rc) '0'
+  Check-BackupMatches '1: backup preserves original content' $script:OriginalEnv $script:EnvFile
+  Check-EnvValue '1: AI_MODE=auto' $script:EnvFile 'AI_MODE' 'auto'
+  Check-EnvValue '1: EMBEDDING_PROVIDER=ollama' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'
+  Check-EnvValue '1: LLM_PROVIDER=demo' $script:EnvFile 'LLM_PROVIDER' 'demo'
+  Check-EnvValue '1: OLLAMA_BASE_URL' $script:EnvFile 'OLLAMA_BASE_URL' 'http://ollama:11434'
+  Check-EnvValue '1: OLLAMA_EMBEDDING_MODEL' $script:EnvFile 'OLLAMA_EMBEDDING_MODEL' 'qwen3-embedding:0.6b'
+  $counts = '' + (Get-EnvActiveCount $script:EnvFile 'AI_MODE') + (Get-EnvActiveCount $script:EnvFile 'EMBEDDING_PROVIDER') + (Get-EnvActiveCount $script:EnvFile 'LLM_PROVIDER') + (Get-EnvActiveCount $script:EnvFile 'OLLAMA_BASE_URL') + (Get-EnvActiveCount $script:EnvFile 'OLLAMA_EMBEDDING_MODEL')
+  Check-Eq '1: managed keys appear once' $counts '11111'
+  $managedKeys = @('AI_MODE', 'EMBEDDING_PROVIDER', 'LLM_PROVIDER', 'OLLAMA_BASE_URL', 'OLLAMA_EMBEDDING_MODEL')
+  $unmanagedOrig = Get-UnmanagedText $script:OriginalEnv $managedKeys
+  $unmanagedNew = Get-UnmanagedText $script:EnvFile $managedKeys
+  Check-True '1: unrelated lines/comments kept in order byte-for-byte' ([string]::Equals($unmanagedOrig, $unmanagedNew, [System.StringComparison]::Ordinal))
+  Check-Contains '1: old cloud keys preserved (LLM)' $script:EnvFile 'LLM_API_KEY=sk-old-llm-secret-value'
+  Check-Contains '1: old cloud keys preserved (embedding)' $script:EnvFile 'EMBEDDING_API_KEY=sk-old-embedding-secret'
+  Check-Contains '1: old opencode key preserved' $script:EnvFile 'OPENCODE_GO_KEY=sk-old-opencode-secret'
+  Check-Eq '1: two docker calls' ([string](Get-DockerCallCount)) '2'
+  $line1 = Get-DockerCallLine 1
+  $line2 = Get-DockerCallLine 2
+  Check-True '1: pull call uses compose.ollama' (Line-Has $line1 '-f compose.ollama.yaml')
+  Check-True '1: pull call uses --profile pull run --rm ollama-pull' (Line-Has $line1 '--profile pull run --rm ollama-pull')
+  Check-True '1: pull call has --env-file' (Line-Has $line1 "--env-file $($script:EnvFile)")
+  Check-True '1: pull call lacks up' (Line-Lacks $line1 'up -d')
+  Check-True '1: up call uses compose.ollama' (Line-Has $line2 '-f compose.ollama.yaml')
+  Check-True '1: up call uses up -d --wait' (Line-Has $line2 'up -d --wait')
+  Check-True '1: up call lacks ollama-pull' (Line-Lacks $line2 'ollama-pull')
+  Check-True '1: no dev overlay by default' (Line-Lacks $line1 'compose.dev.yaml')
+  Check-NotContains '1: no volume deletion invoked' $script:DockerLog ' down'
+  Check-Contains '1: embedding switch warning mentions incompatible' $script:OutFile 'incompatible'
+  Check-Contains '1: warning mentions docker compose down -v' $script:OutFile 'docker compose down -v'
+  Check-Contains '1: warning mentions re-ingest' $script:OutFile 're-ingest'
+  Check-Contains '1: output prints active model' $script:OutFile 'qwen3-embedding:0.6b'
+  Check-Contains '1: output prints UI URL with preserved port' $script:OutFile 'http://localhost:9090'
+  $secretIndex = 0
+  foreach ($secret in @('rag-existing-secret-key-0123456789abcdef', 'sk-old-llm-secret-value', 'sk-old-embedding-secret', 'sk-old-opencode-secret')) {
+    $secretIndex++
+    Check-NoSecretInOutput "1: output hides secret #$secretIndex" $secret
+  }
+
+  # -------------------------------------------------------------------------
+  # 2. missing .env copies .env.example then applies managed keys
+  # -------------------------------------------------------------------------
+  New-Case
+  $script:EnvFile = Join-Path $script:CaseDir 'new.env'
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local')
+  Check-Eq '2: missing env file exits 0' ([string]$rc) '0'
+  Check-True '2: env file created' (Test-Path -LiteralPath $script:EnvFile -PathType Leaf)
+  Check-True '2: env file is UTF-8 without BOM' (Test-NoUtf8Bom $script:EnvFile)
+  Check-NoBackups '2: no backup when env absent' $script:EnvFile
+  Check-Contains '2: templates unrelated limits' $script:EnvFile 'RAG_MAX_FILE_BYTES=20971520'
+  Check-Contains '2: template comments preserved' $script:EnvFile '# --- Gateway bind/exposure & authentication ---'
+  Check-EnvValue '2: AI_MODE=auto' $script:EnvFile 'AI_MODE' 'auto'
+  Check-Eq '2: AI_MODE single active line' ([string](Get-EnvActiveCount $script:EnvFile 'AI_MODE')) '1'
+  Check-EnvValue '2: EMBEDDING_PROVIDER=ollama' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'
+  Check-EnvValue '2: LLM_PROVIDER=demo default' $script:EnvFile 'LLM_PROVIDER' 'demo'
+  Check-EnvValue '2: OLLAMA_BASE_URL' $script:EnvFile 'OLLAMA_BASE_URL' 'http://ollama:11434'
+  Check-EnvValue '2: default model tier 0.6b' $script:EnvFile 'OLLAMA_EMBEDDING_MODEL' 'qwen3-embedding:0.6b'
+  Check-NotContains '2: fresh env has no switch warning' $script:OutFile 'incompatible'
+  Check-Eq '2: local runs pull then up' ([string](Get-DockerCallCount)) '2'
+  Check-True '2: pull call present' (Line-Has (Get-DockerCallLine 1) '--profile pull run --rm ollama-pull')
+  Check-True '2: up call present' (Line-Has (Get-DockerCallLine 2) 'up -d --wait')
+
+  # -------------------------------------------------------------------------
+  # 3. model tier switch warns, never deletes volumes, writes 4b tag
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'AI_MODE=auto',
+    'EMBEDDING_PROVIDER=ollama',
+    'LLM_PROVIDER=demo',
+    'OLLAMA_BASE_URL=http://ollama:11434',
+    'OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '4b', '-Generation', 'demo')
+  Check-Eq '3: tier change exits 0' ([string]$rc) '0'
+  Check-EnvValue '3: new 4b model tag written' $script:EnvFile 'OLLAMA_EMBEDDING_MODEL' 'qwen3-embedding:4b'
+  Check-BackupMatches '3: backup preserves original' $script:OriginalEnv $script:EnvFile
+  Check-Contains '3: warning mentions old model' $script:OutFile 'qwen3-embedding:0.6b'
+  Check-Contains '3: warning mentions new model' $script:OutFile 'qwen3-embedding:4b'
+  Check-Contains '3: warning mentions incompatible vectors' $script:OutFile 'incompatible'
+  Check-Contains '3: warning mentions docker compose down -v' $script:OutFile 'docker compose down -v'
+  Check-Contains '3: warning mentions re-ingest' $script:OutFile 're-ingest'
+  $dockerLogText = Read-TextFile $script:DockerLog
+  if ([regex]::IsMatch($dockerLogText, '(^| )(down|volume|rm)( |$)|(^| )-v( |$)')) {
+    Add-Fail '3: docker never runs down/volume deletion'
+  } else {
+    Add-Pass '3: docker never runs down/volume deletion'
+  }
+  Check-Eq '3: only pull and up executed' ([string](Get-DockerCallCount)) '2'
+
+  # -------------------------------------------------------------------------
+  # 4. local embeddings + cloud generic generation (no embedding key required)
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'RAG_API_KEY=rag-keep-secret-local-cloud',
+    'AI_MODE=auto'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -ExtraEnv @{ 'LLM_API_KEY' = 'sk-local-cloud-secret-123' } -SetupArgs @(
+    '-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b',
+    '-Generation', 'cloud', '-Provider', 'generic'
+  )
+  Check-Eq '4: local+cloud generic exits 0' ([string]$rc) '0'
+  Check-EnvValue '4: AI_MODE=auto' $script:EnvFile 'AI_MODE' 'auto'
+  Check-EnvValue '4: EMBEDDING_PROVIDER=ollama' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'
+  Check-EnvValue '4: LLM_PROVIDER=cloud' $script:EnvFile 'LLM_PROVIDER' 'cloud'
+  Check-EnvValue '4: model tier' $script:EnvFile 'OLLAMA_EMBEDDING_MODEL' 'qwen3-embedding:0.6b'
+  Check-EnvValue '4: LLM_API_KEY written' $script:EnvFile 'LLM_API_KEY' 'sk-local-cloud-secret-123'
+  Check-EnvValue '4: generic LLM_CHAT_URL default' $script:EnvFile 'LLM_CHAT_URL' 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
+  Check-EnvValue '4: generic LLM_MODEL default' $script:EnvFile 'LLM_MODEL' 'gemini-2.5-flash'
+  Check-Eq '4: no embedding key written' ([string](Get-EnvActiveCount $script:EnvFile 'EMBEDDING_API_KEY')) '0'
+  Check-Eq '4: no embedding URL written' ([string](Get-EnvActiveCount $script:EnvFile 'EMBEDDING_URL')) '0'
+  Check-Eq '4: no embedding model written' ([string](Get-EnvActiveCount $script:EnvFile 'EMBEDDING_MODEL')) '0'
+  Check-EnvValue '4: RAG_API_KEY preserved' $script:EnvFile 'RAG_API_KEY' 'rag-keep-secret-local-cloud'
+  Check-Eq '4: local docker calls include pull' ([string](Get-DockerCallCount)) '2'
+  Check-True '4: pull has compose.ollama' (Line-Has (Get-DockerCallLine 1) '-f compose.ollama.yaml')
+  Check-True '4: pull uses profile' (Line-Has (Get-DockerCallLine 1) '--profile pull run --rm ollama-pull')
+  Check-True '4: up waits' (Line-Has (Get-DockerCallLine 2) 'up -d --wait')
+  Check-NoSecretInOutput '4: output hides LLM key' 'sk-local-cloud-secret-123'
+  Check-NoSecretInOutput '4: output hides RAG key' 'rag-keep-secret-local-cloud'
+
+  # -------------------------------------------------------------------------
+  # 5. cloud OpenCode via OPENCODE_GO_KEY
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'RAG_API_KEY=rag-keep-secret-cloud-opencode',
+    'GATEWAY_PORT=8088',
+    'AI_MODE=auto',
+    'EMBEDDING_PROVIDER=ollama',
+    'LLM_PROVIDER=demo',
+    'OLLAMA_BASE_URL=http://ollama:11434',
+    'OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -ExtraEnv @{ 'OPENCODE_GO_KEY' = 'sk-opencode-secret-123' } -SetupArgs @(
+    '-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'opencode'
+  )
+  Check-Eq '5: cloud opencode exits 0' ([string]$rc) '0'
+  Check-EnvValue '5: AI_MODE=external' $script:EnvFile 'AI_MODE' 'external'
+  Check-EnvValue '5: EMBEDDING_PROVIDER=cloud' $script:EnvFile 'EMBEDDING_PROVIDER' 'cloud'
+  Check-EnvValue '5: LLM_PROVIDER=cloud' $script:EnvFile 'LLM_PROVIDER' 'cloud'
+  Check-EnvValue '5: OLLAMA_BASE_URL managed' $script:EnvFile 'OLLAMA_BASE_URL' 'http://ollama:11434'
+  Check-EnvValue '5: LLM_API_KEY written' $script:EnvFile 'LLM_API_KEY' 'sk-opencode-secret-123'
+  Check-EnvValue '5: LLM_CHAT_URL OpenCode default' $script:EnvFile 'LLM_CHAT_URL' 'https://opencode.ai/inference/go/openai/v1/chat/completions'
+  Check-EnvValue '5: LLM_MODEL OpenCode default' $script:EnvFile 'LLM_MODEL' 'deepseek-v4.1-flash'
+  Check-EnvValue '5: EMBEDDING_API_KEY reuses key' $script:EnvFile 'EMBEDDING_API_KEY' 'sk-opencode-secret-123'
+  Check-EnvValue '5: EMBEDDING_URL OpenCode default' $script:EnvFile 'EMBEDDING_URL' 'https://opencode.ai/inference/go/openai/v1/embeddings'
+  Check-EnvValue '5: EMBEDDING_MODEL OpenCode default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
+  Check-EnvValue '5: RAG_API_KEY preserved' $script:EnvFile 'RAG_API_KEY' 'rag-keep-secret-cloud-opencode'
+  Check-EnvValue '5: GATEWAY_PORT preserved' $script:EnvFile 'GATEWAY_PORT' '8088'
+  Check-BackupMatches '5: backup preserves original' $script:OriginalEnv $script:EnvFile
+  Check-Eq '5: cloud runs single up' ([string](Get-DockerCallCount)) '1'
+  $cloudLine = Get-DockerCallLine 1
+  Check-True '5: cloud up has env-file' (Line-Has $cloudLine "--env-file $($script:EnvFile)")
+  Check-True '5: cloud up uses compose.yaml' (Line-Has $cloudLine '-f compose.yaml')
+  Check-True '5: cloud up waits' (Line-Has $cloudLine 'up -d --wait')
+  Check-True '5: cloud up excludes ollama overlay' (Line-Lacks $cloudLine 'compose.ollama.yaml')
+  Check-True '5: cloud up excludes pull' (Line-Lacks $cloudLine 'ollama-pull')
+  Check-True '5: cloud up excludes pull profile' (Line-Lacks $cloudLine '--profile')
+  Check-NoSecretInOutput '5: output hides OpenCode key' 'sk-opencode-secret-123'
+  Check-NoSecretInOutput '5: output hides RAG key' 'rag-keep-secret-cloud-opencode'
+  Check-Contains '5: switch warning mentions down -v' $script:OutFile 'docker compose down -v'
+  Check-Contains '5: output prints gateway URL' $script:OutFile 'http://localhost:8088'
+
+  # 5b: OpenCode cloud accepts LLM_API_KEY as the source key
+  New-Case
+  $rc = Invoke-SetupClean -ExtraEnv @{ 'LLM_API_KEY' = 'sk-opencode-fallback-secret' } -SetupArgs @(
+    '-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'opencode'
+  )
+  Check-Eq '5b: cloud opencode with LLM_API_KEY exits 0' ([string]$rc) '0'
+  Check-EnvValue '5b: LLM_API_KEY written' $script:EnvFile 'LLM_API_KEY' 'sk-opencode-fallback-secret'
+  Check-EnvValue '5b: EMBEDDING_API_KEY reuses key' $script:EnvFile 'EMBEDDING_API_KEY' 'sk-opencode-fallback-secret'
+  Check-EnvValue '5b: LLM_CHAT_URL OpenCode default' $script:EnvFile 'LLM_CHAT_URL' 'https://opencode.ai/inference/go/openai/v1/chat/completions'
+  Check-EnvValue '5b: LLM_MODEL OpenCode default' $script:EnvFile 'LLM_MODEL' 'deepseek-v4.1-flash'
+  Check-EnvValue '5b: EMBEDDING_MODEL OpenCode default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
+  Check-Eq '5b: cloud runs single up' ([string](Get-DockerCallCount)) '1'
+  Check-True '5b: no ollama overlay' (Line-Lacks (Get-DockerCallLine 1) 'compose.ollama.yaml')
+  Check-NoSecretInOutput '5b: output hides key' 'sk-opencode-fallback-secret'
+
+  # -------------------------------------------------------------------------
+  # 6. invalid arguments and missing cloud key leave .env unchanged
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    '# keep me untouched',
+    'AI_MODE=auto',
+    'RAG_API_KEY=rag-secret-unchanged-0123456789',
+    'RAG_AUTH_MODE=auto'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'banana')
+  Check-True '6: invalid -Mode exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 invalid mode'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '9b')
+  Check-True '6: invalid -EmbeddingTier exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 invalid tier'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-Generation', 'sometimes')
+  Check-True '6: invalid -Generation exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 invalid generation'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Generation', 'demo')
+  Check-True '6: cloud mode with demo generation exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 cloud demo generation'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'generic')
+  Check-True '6: missing cloud key (generic) exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 missing generic key'
+  Check-Contains '6: missing generic key explains requirement' $script:OutFile 'LLM_API_KEY'
+  Check-NotContains '6: error does not leak RAG key' $script:OutFile 'rag-secret-unchanged-0123456789'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'opencode')
+  Check-True '6: missing cloud key (opencode) exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 missing opencode key'
+  Check-Contains '6: missing opencode key explains requirement' $script:OutFile 'OPENCODE_GO_KEY'
+  Check-NotContains '6: missing opencode error hides RAG key' $script:OutFile 'rag-secret-unchanged-0123456789'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-UnknownFlag')
+  Check-True '6: unknown flag exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 unknown flag'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', '')
+  Check-True '6: empty -Mode exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 empty mode'
+
+  $rc = Invoke-SetupClean @('-EnvFile', '', '-Mode', 'local')
+  Check-True '6: empty -EnvFile exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 empty env file'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Yes')
+  Check-True '6: -Yes without -Mode exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 yes without mode'
+  Check-Contains '6: -Yes error mentions -Mode' $script:OutFile '-Mode'
+
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile)
+  Check-True '6: no -Mode noninteractive exits nonzero' ($rc -ne 0)
+  Assert-UnchangedAfterFailure '6 no mode noninteractive'
+
+  # -------------------------------------------------------------------------
+  # 7. -DryRun updates env and prints commands without calling docker
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'RAG_API_KEY=rag-keep-secret-dry-run',
+    'AI_MODE=auto'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo', '-DryRun')
+  Check-Eq '7: dry-run exits 0' ([string]$rc) '0'
+  Check-EnvValue '7: dry-run still updates env' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'
+  Check-EnvValue '7: dry-run writes model' $script:EnvFile 'OLLAMA_EMBEDDING_MODEL' 'qwen3-embedding:0.6b'
+  Check-EnvValue '7: dry-run preserves RAG key' $script:EnvFile 'RAG_API_KEY' 'rag-keep-secret-dry-run'
+  Check-BackupMatches '7: dry-run still backs up' $script:OriginalEnv $script:EnvFile
+  Check-Eq '7: dry-run executes no docker' ([string](Get-DockerCallCount)) '0'
+  Check-Contains '7: dry-run prints pull command' $script:OutFile '--profile pull run --rm ollama-pull'
+  Check-Contains '7: dry-run prints up command' $script:OutFile 'up -d --wait'
+  Check-Contains '7: dry-run mentions docker compose' $script:OutFile 'docker compose'
+  Check-Contains '7: dry-run prints env-file path' $script:OutFile "--env-file $($script:EnvFile)"
+  Check-NoSecretInOutput '7: dry-run output hides secret' 'rag-keep-secret-dry-run'
+
+  # -------------------------------------------------------------------------
+  # 8. -Dev includes compose.dev.yaml in both local commands
+  # -------------------------------------------------------------------------
+  New-Case
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-Dev', '-EmbeddingTier', '0.6b', '-Generation', 'demo')
+  Check-Eq '8: local -Dev exits 0' ([string]$rc) '0'
+  Check-Eq '8: two docker calls' ([string](Get-DockerCallCount)) '2'
+  $devPull = Get-DockerCallLine 1
+  $devUp = Get-DockerCallLine 2
+  Check-True '8: pull includes dev overlay' (Line-Has $devPull '-f compose.dev.yaml')
+  Check-True '8: pull includes ollama overlay' (Line-Has $devPull '-f compose.ollama.yaml')
+  Check-True '8: pull includes profile' (Line-Has $devPull '--profile pull run --rm ollama-pull')
+  Check-True '8: up includes dev overlay' (Line-Has $devUp '-f compose.dev.yaml')
+  Check-True '8: up includes ollama overlay' (Line-Has $devUp '-f compose.ollama.yaml')
+  Check-True '8: up waits' (Line-Has $devUp 'up -d --wait')
+
+  # 8b. -Yes with an explicit -Mode is non-interactive and succeeds
+  New-Case
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-DryRun', '-Yes')
+  Check-Eq '8b: -Yes with -Mode exits 0' ([string]$rc) '0'
+  Check-EnvValue '8b: -Yes with -Mode updates env' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'
+  Check-Eq '8b: -Yes with -Mode executes no docker in dry-run' ([string](Get-DockerCallCount)) '0'
+
+  # -------------------------------------------------------------------------
+  # 9. existing CRLF line endings are preserved for existing/unmanaged lines
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    '# keep CRLF comment',
+    'RAG_API_KEY=rag-crlf-secret',
+    'AI_MODE=external',
+    'EMBEDDING_PROVIDER=cloud'
+  ) -join "`r`n"
+  Write-TextFile $script:EnvFile ($content + "`r`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo', '-DryRun')
+  Check-Eq '9: CRLF env exits 0' ([string]$rc) '0'
+  $newText = Read-TextFile $script:EnvFile
+  Check-True '9: CRLF comment preserved' (($newText.IndexOf("# keep CRLF comment`r`n", [System.StringComparison]::Ordinal) -ge 0))
+  Check-True '9: CRLF unmanaged key preserved' (($newText.IndexOf("RAG_API_KEY=rag-crlf-secret`r`n", [System.StringComparison]::Ordinal) -ge 0))
+  Check-True '9: CRLF AI_MODE line updated in place' (($newText.IndexOf("AI_MODE=auto`r`n", [System.StringComparison]::Ordinal) -ge 0))
+  Check-True '9: CRLF EMBEDDING_PROVIDER line updated in place' (($newText.IndexOf("EMBEDDING_PROVIDER=ollama`r`n", [System.StringComparison]::Ordinal) -ge 0))
+  Check-BackupMatches '9: CRLF backup preserves original bytes' $script:OriginalEnv $script:EnvFile
+  Check-NoSecretInOutput '9: CRLF output hides secret' 'rag-crlf-secret'
+
+  # -------------------------------------------------------------------------
+  # 10. Windows wrapper setup.cmd content
+  # -------------------------------------------------------------------------
+  $wrapper = Join-Path $script:RepoRoot 'setup.cmd'
+  Check-True '10: setup.cmd exists' (Test-Path -LiteralPath $wrapper -PathType Leaf)
+  if (Test-Path -LiteralPath $wrapper -PathType Leaf) {
+    $wrapperText = Read-TextFile $wrapper
+    Check-True '10: wrapper resolves own directory' (($wrapperText.IndexOf('%~dp0', [System.StringComparison]::Ordinal) -ge 0))
+    Check-True '10: wrapper invokes setup.ps1' (($wrapperText.IndexOf('%~dp0scripts\setup.ps1', [System.StringComparison]::Ordinal) -ge 0))
+    Check-True '10: wrapper uses NoProfile + Bypass' (($wrapperText.IndexOf('-NoProfile', [System.StringComparison]::Ordinal) -ge 0) -and ($wrapperText.IndexOf('-ExecutionPolicy Bypass', [System.StringComparison]::Ordinal) -ge 0))
+    Check-True '10: wrapper forwards args' (($wrapperText.IndexOf('-File "%~dp0scripts\setup.ps1" %*', [System.StringComparison]::Ordinal) -ge 0))
+    Check-True '10: wrapper pauses only without args' (($wrapperText.IndexOf('if "%~1"==""', [System.StringComparison]::Ordinal) -ge 0) -and ($wrapperText.IndexOf('pause', [System.StringComparison]::Ordinal) -ge 0))
+  }
+}
+
+$exitCode = 0
+try {
+  if (-not (Test-Path -LiteralPath $script:SetupPath -PathType Leaf)) {
+    Add-Fail "setup script exists: $($script:SetupPath)"
+  } else {
+    $script:HostExecutable = Resolve-HostExecutable
+    $script:TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ragv2-setup-ps-' + [Guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $script:TmpRoot -Force)
+    $script:BinDir = Join-Path $script:TmpRoot 'bin'
+    [void](New-Item -ItemType Directory -Path $script:BinDir -Force)
+
+    if ($script:IsUnix) {
+      $dockerStub = Join-Path $script:BinDir 'docker'
+      $stub = "#!/bin/sh`nif [ -n `"`$DOCKER_STUB_LOG`" ]; then printf '%s\n' `"`$*`" >> `"`$DOCKER_STUB_LOG`"; fi`nexit 0`n"
+      Write-TextFile $dockerStub $stub
+      & chmod +x $dockerStub
+    } else {
+      $dockerStub = Join-Path $script:BinDir 'docker.cmd'
+      $stub = "@echo off`r`nif not defined DOCKER_STUB_LOG exit /b 0`r`necho(%* >>`"%DOCKER_STUB_LOG%`"`r`nexit /b 0`r`n"
+      Write-TextFile $dockerStub $stub
+    }
+
+    Invoke-AllCases
+  }
+} catch {
+  Add-Fail ("unexpected test error: " + $_.Exception.Message)
+} finally {
+  if ($script:TmpRoot -and (Test-Path -LiteralPath $script:TmpRoot)) {
+    Remove-Item -LiteralPath $script:TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
+
+Write-Output ''
+Write-Output ("{0} passed, {1} failed" -f $script:Pass, $script:Fail)
+if ($script:Fail -gt 0) { $exitCode = 1 }
+exit $exitCode
