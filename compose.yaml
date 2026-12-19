@@ -16,6 +16,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
     environment:
       AI_MODE: "${AI_MODE:-auto}"
       EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-auto}"
@@ -55,6 +60,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
     environment:
       PORT: "8002"
       INDEX_STORAGE_PATH: "/data/index.json"
@@ -81,6 +91,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    cap_drop:
+      - ALL
     environment:
       PORT: "8080"
       AI_PYTHON_URL: "http://ai-python:8001"

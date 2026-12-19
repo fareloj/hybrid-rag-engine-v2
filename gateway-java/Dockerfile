@@ -22,13 +22,18 @@ LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-gateway-java" \
       org.opencontainers.image.version="${RAGV2_VERSION}" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl \
+    && addgroup -g 10001 -S ragv2 \
+    && adduser -u 10001 -S -D -H -G ragv2 -h /app -s /sbin/nologin ragv2 \
+    && mkdir -p /app /data \
+    && chown -R 10001:10001 /app /data
 WORKDIR /app
 
-COPY --from=builder /app/target/gateway-java-0.2.0.jar /app/app.jar
+COPY --from=builder --chown=10001:10001 /app/target/gateway-java-0.2.0.jar /app/app.jar
 
 ENV PORT=8080
 ENV GATEWAY_DB_URL=jdbc:h2:file:/data/gateway;AUTO_SERVER=TRUE
 EXPOSE 8080
 
+USER 10001:10001
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

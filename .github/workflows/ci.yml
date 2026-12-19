@@ -119,6 +119,30 @@ jobs:
           GATEWAY_PORT: "8080"
         run: docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait --wait-timeout 300
 
+      - name: Verify non-root and read-only containers
+        run: |
+          compose=(docker compose -f compose.yaml -f compose.dev.yaml)
+          for entry in "gateway-java:10001" "ai-python:10001" "engine-rust:10001"; do
+            service="${entry%%:*}"
+            expected_uid="${entry##*:}"
+            container_id="$("${compose[@]}" ps -q "$service")"
+            if [ -z "$container_id" ]; then
+              echo "FAIL: $service container not found" >&2
+              exit 1
+            fi
+            actual_uid="$("${compose[@]}" exec -T "$service" id -u | tr -d '\r')"
+            if [ "$actual_uid" != "$expected_uid" ]; then
+              echo "FAIL: $service runs as uid $actual_uid, expected $expected_uid" >&2
+              exit 1
+            fi
+            read_only="$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$container_id" | tr -d '\r')"
+            if [ "$read_only" != "true" ]; then
+              echo "FAIL: $service HostConfig.ReadonlyRootfs=$read_only, expected true" >&2
+              exit 1
+            fi
+            echo "$service runs as uid $actual_uid with read-only rootfs"
+          done
+
       - name: Run smoke test
         run: bash scripts/smoke.sh
 
@@ -145,11 +169,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Pull embedding model (explicit, foreground)
+      - name: Pull embedding model (explicit, foreground; validates hardened ollama-pull)
         run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml --profile pull run --rm ollama-pull
 
       - name: Start stack (dev build + Ollama overlay)
         run: docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml up -d --build --wait --wait-timeout 300
+
+      - name: Verify hardened Ollama container
+        run: |
+          compose=(docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml)
+          ollama_id="$("${compose[@]}" ps -q ollama)"
+          if [ -z "$ollama_id" ]; then
+            echo "FAIL: ollama container not found" >&2
+            exit 1
+          fi
+          read_only="$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$ollama_id" | tr -d '\r')"
+          if [ "$read_only" != "true" ]; then
+            echo "FAIL: ollama HostConfig.ReadonlyRootfs=$read_only, expected true" >&2
+            exit 1
+          fi
+          echo "ollama runs with read-only rootfs"
 
       - name: Verify health endpoints and modes
         run: |

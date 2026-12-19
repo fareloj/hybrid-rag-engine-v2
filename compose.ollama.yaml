@@ -19,6 +19,11 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
     environment:
       OLLAMA_HOST: "0.0.0.0:11434"
     expose:
@@ -45,6 +50,12 @@ services:
     restart: "no"
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+      - /root/.ollama:rw,noexec,nosuid,size=64m
     environment:
       OLLAMA_HOST: "http://ollama:11434"
       OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-qwen3-embedding:0.6b}"

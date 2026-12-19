@@ -20,6 +20,14 @@ RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv uv sync --froz
 
 COPY app ./app
 
+RUN groupadd --gid 10001 ragv2 \
+    && useradd --uid 10001 --gid 10001 --home-dir /app --no-create-home --shell /usr/sbin/nologin ragv2 \
+    && chown -R 10001:10001 /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
 EXPOSE 8001
 
-CMD ["uv", "run", "--frozen", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+USER 10001:10001
+CMD ["/app/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]

@@ -32,13 +32,19 @@ LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-engine-rust" \
       org.opencontainers.image.version="${RAGV2_VERSION}" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 ragv2 \
+    && useradd --uid 10001 --gid 10001 --home-dir /app --no-create-home --shell /usr/sbin/nologin ragv2 \
+    && mkdir -p /app /data \
+    && chown -R 10001:10001 /app /data
 WORKDIR /app
 
-COPY --from=builder /app/engine-rust-bin /usr/local/bin/engine-rust
+COPY --from=builder --chown=10001:10001 /app/engine-rust-bin /usr/local/bin/engine-rust
 
 ENV PORT=8002
 ENV INDEX_STORAGE_PATH=/data/index.json
 EXPOSE 8002
 
+USER 10001:10001
 CMD ["engine-rust"]
