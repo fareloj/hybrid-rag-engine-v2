@@ -1,0 +1,583 @@
+package com.ragv2.gateway;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragv2.gateway.client.AiPythonClient;
+import com.ragv2.gateway.client.EngineRustClient;
+import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.model.UpstreamServiceException;
+import com.ragv2.gateway.repository.DocumentRepository;
+import com.ragv2.gateway.service.IngestConcurrencyGuard;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:h2:mem:v1_api_test;DB_CLOSE_DELAY=-1",
+        "rag.security.exposure=local",
+        "rag.limits.rate-limit-query-per-minute=10000",
+        "rag.limits.rate-limit-ingest-per-minute=10000",
+        "rag.limits.rate-limit-auth-failures-per-minute=10000"
+})
+class V1ApiTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private DocumentRepository documentRepository;
+
+    @Autowired
+    private IngestConcurrencyGuard ingestConcurrencyGuard;
+
+    @MockitoBean
+    private AiPythonClient aiPythonClient;
+
+    @MockitoBean
+    private EngineRustClient engineRustClient;
+
+    @BeforeEach
+    void setUp() {
+        jdbcTemplate.update("DELETE FROM documents");
+        stubSuccessfulParse();
+        lenient().when(engineRustClient.chunk(any())).thenAnswer(invocation -> {
+            Dtos.ChunkRequest request = invocation.getArgument(0);
+            List<Dtos.ChunkItem> items = List.of(new Dtos.ChunkItem(
+                    request.docId() + "#chunk-0",
+                    0,
+                    request.text(),
+                    0,
+                    request.text().length()
+            ));
+            return new Dtos.ChunkResponse(items);
+        });
+        lenient().when(aiPythonClient.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<List<Double>> vectors = texts.stream().map(ignored -> List.of(1.0, 0.0)).toList();
+            return new Dtos.EmbedResponse(vectors, "fake-embed", 2);
+        });
+        lenient().when(engineRustClient.index(any())).thenAnswer(invocation -> {
+            Dtos.IndexRequest request = invocation.getArgument(0);
+            return new Dtos.IndexResponse(
+                    request.docId(),
+                    request.chunks().size(),
+                    request.chunks().size(),
+                    request.dim()
+            );
+        });
+        lenient().when(engineRustClient.deleteDocument(anyString()))
+                .thenAnswer(invocation -> new Dtos.DeleteIndexResponse(invocation.getArgument(0), 1));
+        lenient().when(engineRustClient.search(any()))
+                .thenReturn(new Dtos.SearchResponse(List.of()));
+    }
+
+    private void stubSuccessfulParse() {
+        doAnswer(invocation -> {
+            String filename = invocation.getArgument(0);
+            byte[] bytes = invocation.getArgument(1);
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            return new Dtos.ParseResponse(filename, text, text.length(), null);
+        }).when(aiPythonClient).parse(anyString(), any(byte[].class));
+    }
+
+    private static List<String> fieldNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.fieldNames().forEachRemaining(names::add);
+        return names;
+    }
+
+    private JsonNode postJson(String path, String body, int expectedStatus) throws Exception {
+        MvcResult result = mockMvc.perform(post(path)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().is(expectedStatus))
+                .andReturn();
+        return MAPPER.readTree(result.getResponse().getContentAsString());
+    }
+
+    @Test
+    void healthReturnsMinimalSanitizedBodyAnd503WhenDegraded() throws Exception {
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "mode", "demo",
+                "api_key_configured", false,
+                "chat_url", "http://internal-ai:8001",
+                "text_model", "secret-text-model"
+        ));
+        when(engineRustClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "document_count", 3,
+                "chunk_count", 7,
+                "embedding_dim", 384,
+                "error", "raw rust error"
+        ));
+
+        MvcResult healthy = mockMvc.perform(get("/v1/health").header("X-Request-Id", "req-health"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("X-Request-Id", "req-health"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"))
+                .andExpect(jsonPath("$.status").value("ok"))
+                .andExpect(jsonPath("$.documents").value(3))
+                .andExpect(jsonPath("$.chunks").value(7))
+                .andExpect(jsonPath("$.length()").value(3))
+                .andReturn();
+        JsonNode healthyBody = MAPPER.readTree(healthy.getResponse().getContentAsString());
+        assertThat(fieldNames(healthyBody)).containsExactlyInAnyOrder("status", "documents", "chunks");
+        assertThat(healthy.getResponse().getContentAsString())
+                .doesNotContain("internal-ai")
+                .doesNotContain("secret-text-model")
+                .doesNotContain("raw rust error")
+                .doesNotContain("embedding_dim");
+
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "unreachable",
+                "error", "secret http://internal-ai:8001/down"
+        ));
+        MvcResult degraded = mockMvc.perform(get("/v1/health"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value("degraded"))
+                .andExpect(jsonPath("$.documents").value(3))
+                .andExpect(jsonPath("$.chunks").value(7))
+                .andExpect(jsonPath("$.length()").value(3))
+                .andReturn();
+        JsonNode degradedBody = MAPPER.readTree(degraded.getResponse().getContentAsString());
+        assertThat(fieldNames(degradedBody)).containsExactlyInAnyOrder("status", "documents", "chunks");
+        assertThat(degraded.getResponse().getContentAsString())
+                .doesNotContain("internal-ai")
+                .doesNotContain("secret")
+                .doesNotContain("error");
+    }
+
+    @Test
+    void jsonIngestCreates201WithDefaultsAndUpsertReturns200() throws Exception {
+        MvcResult createdResult = mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "req-ingest-1")
+                        .content("{\"text\":\"Garantia de 12 meses.\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("X-Request-Id", "req-ingest-1"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(jsonPath("$.filename").value("notes.md"))
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.chunks").value(1))
+                .andExpect(jsonPath("$.created").value(true))
+                .andExpect(jsonPath("$.doc_id").isString())
+                .andReturn();
+
+        JsonNode created = MAPPER.readTree(createdResult.getResponse().getContentAsString());
+        assertThat(fieldNames(created)).containsExactlyInAnyOrder("doc_id", "filename", "status", "chunks", "created");
+        String docId = created.path("doc_id").asText();
+        assertThat(docId).matches("^[A-Za-z0-9._-]{1,64}$");
+
+        String upsertBody = "{\"text\":\"Garantia de 24 meses.\",\"filename\":\"faq.txt\",\"doc_id\":\"" + docId + "\"}";
+        JsonNode updated = postJson("/v1/ingest", upsertBody, 200);
+        assertThat(fieldNames(updated)).containsExactlyInAnyOrder("doc_id", "filename", "status", "chunks", "created");
+        assertThat(updated.path("doc_id").asText()).isEqualTo(docId);
+        assertThat(updated.path("filename").asText()).isEqualTo("faq.txt");
+        assertThat(updated.path("status").asText()).isEqualTo("ready");
+        assertThat(updated.path("chunks").asInt()).isEqualTo(1);
+        assertThat(updated.path("created").asBoolean()).isFalse();
+
+        mockMvc.perform(get("/v1/documents/{docId}", docId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.doc_id").value(docId))
+                .andExpect(jsonPath("$.filename").value("faq.txt"))
+                .andExpect(jsonPath("$.content_type").value("text/plain"))
+                .andExpect(jsonPath("$.size_bytes").isNumber())
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.chunk_count").value(1))
+                .andExpect(jsonPath("$.created_at").isString())
+                .andExpect(jsonPath("$.error_message").doesNotExist());
+
+        mockMvc.perform(get("/v1/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].doc_id").value(docId))
+                .andExpect(jsonPath("$[0].status").value("ready"))
+                .andExpect(jsonPath("$[0].error_message").doesNotExist());
+
+        verify(aiPythonClient).parse(eq("notes.md"), any(byte[].class));
+        verify(aiPythonClient).parse(eq("faq.txt"), any(byte[].class));
+    }
+
+    @Test
+    void multipartIngestCreatesAndUpsertsDocumentWithDocId() throws Exception {
+        MockMultipartFile first = new MockMultipartFile(
+                "file",
+                "manual.md",
+                "text/markdown",
+                "# Manual\nGarantia de 12 meses.".getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/v1/ingest").file(first).param("doc_id", "manual-1"))
+                .andExpect(status().isCreated())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.doc_id").value("manual-1"))
+                .andExpect(jsonPath("$.filename").value("manual.md"))
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.chunks").value(1))
+                .andExpect(jsonPath("$.created").value(true));
+
+        mockMvc.perform(get("/v1/documents/manual-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content_type").value("text/markdown"))
+                .andExpect(jsonPath("$.status").value("ready"));
+
+        MockMultipartFile second = new MockMultipartFile(
+                "file",
+                "manual.txt",
+                "text/plain",
+                "Novo conteudo".getBytes(StandardCharsets.UTF_8)
+        );
+        mockMvc.perform(multipart("/v1/ingest").file(second).param("doc_id", "manual-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.doc_id").value("manual-1"))
+                .andExpect(jsonPath("$.filename").value("manual.txt"))
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.chunks").value(1))
+                .andExpect(jsonPath("$.created").value(false));
+
+        mockMvc.perform(get("/v1/documents/manual-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content_type").value("text/plain"))
+                .andExpect(jsonPath("$.filename").value("manual.txt"));
+    }
+
+    @Test
+    void queryReturnsLeanResponseWithExactSourceFields() throws Exception {
+        Dtos.SearchHit hit1 = new Dtos.SearchHit(
+                "doc-a#chunk-0", "doc-a", "faq.md", 0, "Garantia de 12 meses.", 0.91, 0.8, 0.7
+        );
+        Dtos.SearchHit hit2 = new Dtos.SearchHit(
+                "doc-b#chunk-1", "doc-b", "manual.txt", 1, "Garantia estendida.", 0.75, 0.6, 0.5
+        );
+        doReturn(new Dtos.SearchResponse(List.of(hit1, hit2))).when(engineRustClient).search(any());
+        when(aiPythonClient.generate(anyString(), anyList()))
+                .thenReturn(new Dtos.GenerateResponse("Resposta [1]", "demo-extractive", null));
+
+        MvcResult result = mockMvc.perform(post("/v1/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "req-query-1")
+                        .content("{\"question\":\"Qual a garantia?\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("X-Request-Id", "req-query-1"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(jsonPath("$.answer").value("Resposta [1]"))
+                .andExpect(jsonPath("$.model").value("demo-extractive"))
+                .andExpect(jsonPath("$.mode").value("hybrid"))
+                .andExpect(jsonPath("$.sources.length()").value(2))
+                .andExpect(jsonPath("$.sources[0].citation_id").value(1))
+                .andExpect(jsonPath("$.sources[0].doc_id").value("doc-a"))
+                .andExpect(jsonPath("$.sources[0].filename").value("faq.md"))
+                .andExpect(jsonPath("$.sources[0].chunk_index").value(0))
+                .andExpect(jsonPath("$.sources[0].snippet").value("Garantia de 12 meses."))
+                .andExpect(jsonPath("$.sources[0].score").value(0.91))
+                .andExpect(jsonPath("$.sources[1].citation_id").value(2))
+                .andExpect(jsonPath("$.sources[1].chunk_index").value(1))
+                .andReturn();
+
+        JsonNode body = MAPPER.readTree(result.getResponse().getContentAsString());
+        assertThat(fieldNames(body)).containsExactlyInAnyOrder("answer", "model", "mode", "sources");
+        assertThat(fieldNames(body.path("sources").get(0)))
+                .containsExactlyInAnyOrder("citation_id", "doc_id", "filename", "chunk_index", "snippet", "score");
+        assertThat(body.path("sources").get(0).has("vector_score")).isFalse();
+        assertThat(body.path("sources").get(0).has("bm25_score")).isFalse();
+        assertThat(body.has("timings_ms")).isFalse();
+        assertThat(result.getResponse().getContentAsString())
+                .doesNotContain("vector_score")
+                .doesNotContain("bm25_score")
+                .doesNotContain("timings_ms");
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient).search(captor.capture());
+        assertThat(captor.getValue().queryText()).isEqualTo("Qual a garantia?");
+        assertThat(captor.getValue().topK()).isEqualTo(5);
+        assertThat(captor.getValue().mode()).isEqualTo("hybrid");
+        assertThat(captor.getValue().docIds()).isNull();
+    }
+
+    @Test
+    void queryAppliesDefaultTopKClampModeAndDocIdFilter() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        postJson("/v1/query", "{\"question\":\"q\"}", 200);
+        postJson("/v1/query", "{\"question\":\"q\",\"top_k\":0,\"doc_ids\":[\"doc-a\",\"doc-b\"]}", 200);
+        postJson("/v1/query", "{\"question\":\"q\",\"top_k\":999,\"mode\":\"vector\"}", 200);
+        postJson("/v1/query", "{\"question\":\"q\",\"mode\":\"bm25\"}", 200);
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient, times(4)).search(captor.capture());
+        List<Dtos.SearchRequest> requests = captor.getAllValues();
+        assertThat(requests.get(0).topK()).isEqualTo(5);
+        assertThat(requests.get(0).mode()).isEqualTo("hybrid");
+        assertThat(requests.get(0).docIds()).isNull();
+
+        assertThat(requests.get(1).topK()).isEqualTo(1);
+        assertThat(requests.get(1).mode()).isEqualTo("hybrid");
+        assertThat(requests.get(1).docIds()).containsExactly("doc-a", "doc-b");
+
+        assertThat(requests.get(2).topK()).isEqualTo(20);
+        assertThat(requests.get(2).mode()).isEqualTo("vector");
+        assertThat(requests.get(2).docIds()).isNull();
+
+        assertThat(requests.get(3).topK()).isEqualTo(5);
+        assertThat(requests.get(3).mode()).isEqualTo("bm25");
+        verify(aiPythonClient, times(3)).embed(anyList());
+    }
+
+    @Test
+    void queryWithZeroHitsReturnsFallbackWithEmptySourcesAndNullModel() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        MvcResult result = mockMvc.perform(post("/v1/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"pergunta sem resposta\"}"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.mode").value("hybrid"))
+                .andExpect(jsonPath("$.sources").isArray())
+                .andExpect(jsonPath("$.sources.length()").value(0))
+                .andReturn();
+
+        JsonNode body = MAPPER.readTree(result.getResponse().getContentAsString());
+        assertThat(fieldNames(body)).containsExactlyInAnyOrder("answer", "model", "mode", "sources");
+        assertThat(body.path("answer").asText()).isNotBlank();
+        assertThat(body.has("model")).isTrue();
+        assertThat(body.path("model").isNull()).isTrue();
+        verify(aiPythonClient, never()).generate(anyString(), anyList());
+    }
+
+    @Test
+    void documentsListGetDeleteAndNotFoundSemanticsPreserveLegacyApi() throws Exception {
+        documentRepository.insertProcessing("failed-1", "bad.md", "text/markdown", 10L);
+        documentRepository.markFailed("failed-1", "raw secret SQL SELECT * FROM documents http://internal:8002");
+
+        MvcResult listResult = mockMvc.perform(get("/v1/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].doc_id").value("failed-1"))
+                .andExpect(jsonPath("$[0].status").value("failed"))
+                .andExpect(jsonPath("$[0].error_message").doesNotExist())
+                .andReturn();
+        assertThat(listResult.getResponse().getContentAsString())
+                .doesNotContain("secret")
+                .doesNotContain("SQL")
+                .doesNotContain("internal:8002")
+                .doesNotContain("error_message");
+
+        MvcResult detailResult = mockMvc.perform(get("/v1/documents/failed-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("failed"))
+                .andExpect(jsonPath("$.filename").value("bad.md"))
+                .andExpect(jsonPath("$.error_message").doesNotExist())
+                .andReturn();
+        assertThat(detailResult.getResponse().getContentAsString())
+                .doesNotContain("secret")
+                .doesNotContain("SQL")
+                .doesNotContain("internal:8002");
+
+        mockMvc.perform(get("/v1/documents/missing-1").header("X-Request-Id", "req-404"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("X-Request-Id", "req-404"))
+                .andExpect(jsonPath("$.code").value("not_found"))
+                .andExpect(jsonPath("$.request_id").value("req-404"))
+                .andExpect(jsonPath("$.instance").value("/v1/documents/missing-1"))
+                .andExpect(jsonPath("$.detail").isString());
+
+        mockMvc.perform(delete("/v1/documents/missing-1").header("X-Request-Id", "req-del-404"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("X-Request-Id", "req-del-404"))
+                .andExpect(jsonPath("$.code").value("not_found"))
+                .andExpect(jsonPath("$.request_id").value("req-del-404"));
+        verify(engineRustClient, never()).deleteDocument("missing-1");
+
+        JsonNode created = postJson(
+                "/v1/ingest",
+                "{\"text\":\"para deletar\",\"doc_id\":\"doc-del\"}",
+                201
+        );
+        assertThat(created.path("doc_id").asText()).isEqualTo("doc-del");
+
+        mockMvc.perform(delete("/v1/documents/doc-del").header("X-Request-Id", "req-del-ok"))
+                .andExpect(status().isNoContent())
+                .andExpect(header().string("X-Request-Id", "req-del-ok"))
+                .andExpect(content().string(""));
+        verify(engineRustClient).deleteDocument("doc-del");
+
+        mockMvc.perform(get("/v1/documents/doc-del"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("not_found"));
+        mockMvc.perform(delete("/v1/documents/doc-del"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("not_found"));
+
+        mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].doc_id").value("failed-1"))
+                .andExpect(jsonPath("$[0].status").value("FAILED"))
+                .andExpect(jsonPath("$[0].error_message").isString());
+
+        mockMvc.perform(delete("/api/documents/never-existed"))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void ingestConcurrencyBusyReturns503WithRetryAfterAndFailureReleasesPermit() throws Exception {
+        assertThat(ingestConcurrencyGuard.tryAcquire()).isTrue();
+        try {
+            mockMvc.perform(post("/v1/ingest")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("X-Request-Id", "req-busy")
+                            .content("{\"text\":\"ocupado\"}"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(header().string("Retry-After", "1"))
+                    .andExpect(header().string("X-Request-Id", "req-busy"))
+                    .andExpect(jsonPath("$.code").value("service_unavailable"))
+                    .andExpect(jsonPath("$.status").value(503))
+                    .andExpect(jsonPath("$.request_id").value("req-busy"))
+                    .andExpect(jsonPath("$.detail").isString());
+        } finally {
+            ingestConcurrencyGuard.release();
+        }
+        verifyNoInteractions(aiPythonClient, engineRustClient);
+
+        doThrow(new UpstreamServiceException(500, "ai-python", "raw secret http://internal:8001 stack trace"))
+                .when(aiPythonClient).parse(anyString(), any(byte[].class));
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"falha\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("upstream_unavailable"))
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("raw secret"))));
+
+        stubSuccessfulParse();
+        mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "req-after-fail")
+                        .content("{\"text\":\"depois da falha\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("X-Request-Id", "req-after-fail"))
+                .andExpect(jsonPath("$.status").value("ready"));
+    }
+
+    @Test
+    void v1UpstreamErrorsAreSanitizedAndReplaceFailurePreservesReadyDocument() throws Exception {
+        JsonNode created = postJson(
+                "/v1/ingest",
+                "{\"text\":\"Garantia de 12 meses.\",\"filename\":\"old.md\",\"doc_id\":\"faq\"}",
+                201
+        );
+        assertThat(created.path("filename").asText()).isEqualTo("old.md");
+
+        doThrow(new UpstreamServiceException(
+                402, "ai-python", "Your balance is empty; key sk-secret at http://internal:8001"
+        )).when(aiPythonClient).embed(anyList());
+
+        MvcResult failed = mockMvc.perform(post("/v1/ingest")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("X-Request-Id", "req-replace-fail")
+                        .content("{\"text\":\"novo conteudo\",\"filename\":\"new.md\",\"doc_id\":\"faq\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("X-Request-Id", "req-replace-fail"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.type").value("https://ragv2.local/problems/upstream-unavailable"))
+                .andExpect(jsonPath("$.title").value("Bad Gateway"))
+                .andExpect(jsonPath("$.status").value(502))
+                .andExpect(jsonPath("$.detail").value("Upstream service returned an error."))
+                .andExpect(jsonPath("$.code").value("upstream_unavailable"))
+                .andExpect(jsonPath("$.request_id").value("req-replace-fail"))
+                .andExpect(jsonPath("$.instance").value("/v1/ingest"))
+                .andExpect(jsonPath("$.service").doesNotExist())
+                .andReturn();
+        assertThat(failed.getResponse().getContentAsString())
+                .doesNotContain("balance")
+                .doesNotContain("sk-secret")
+                .doesNotContain("internal:8001")
+                .doesNotContain("http://")
+                .doesNotContain("ai-python");
+
+        mockMvc.perform(get("/v1/documents/faq"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.filename").value("old.md"))
+                .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.chunk_count").value(1));
+
+        doThrow(new UpstreamServiceException(
+                429, "ai-python", "provider rate limit raw details"
+        )).when(aiPythonClient).embed(anyList());
+        MvcResult rateLimited = mockMvc.perform(post("/v1/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"qual a garantia?\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.code").value("service_unavailable"))
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.service").doesNotExist())
+                .andReturn();
+        assertThat(rateLimited.getResponse().getContentAsString())
+                .doesNotContain("provider rate limit")
+                .doesNotContain("ai-python");
+    }
+}

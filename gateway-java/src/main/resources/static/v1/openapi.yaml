@@ -1,0 +1,585 @@
+openapi: 3.1.1
+info:
+  title: RAGv2 Plug-and-Play API
+  version: "0.1.0"
+  description: |
+    Synchronous /v1 HTTP facade for RAGv2. Ingestion and queries run through the
+    gateway pipeline (ai-python parse/embed/generate + engine-rust chunk/index/search + H2),
+    with optional single-key authentication at the gateway.
+
+    Limits: query/control JSON body <= 64 KiB; ingest JSON body <= 21 MiB; file/text <= 20 MiB
+    UTF-8; multipart request <= 25 MiB; question up to 4000 characters; doc_ids up to 100 items
+    (each up to 64 characters); max 1000 chunks per document (excess rejected with 413).
+    Unknown fields, including url and callback_url, are rejected with 400 validation_error.
+    No CORS headers are sent. Auth is optional only when running locally without a key; when
+    RAG_API_KEY is configured (or exposure is public), protected endpoints require it.
+
+    Errors use RFC 9457 application/problem+json envelopes with type, title, status, detail,
+    code, request_id and instance. Responses include X-Request-Id, Cache-Control: no-store,
+    X-Content-Type-Options: nosniff and Referrer-Policy: no-referrer.
+servers:
+  - url: http://localhost:8080
+    description: Default local gateway
+security:
+  - bearerAuth: []
+  - apiKeyAuth: []
+  - {}
+tags:
+  - name: Public
+    description: Public health and contract endpoints.
+  - name: Documents
+    description: Synchronous document ingestion and lifecycle.
+  - name: Query
+    description: Retrieval-augmented question answering.
+paths:
+  /v1/health:
+    get:
+      tags: [Public]
+      operationId: getHealth
+      summary: Minimal gateway health
+      description: Public endpoint. Returns 200 with status ok when both upstreams are healthy, otherwise 503 with status degraded. Exposes only status, documents and chunks.
+      security: []
+      responses:
+        "200":
+          description: Service healthy.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Service degraded because one or more upstreams are unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /v1/ingest:
+    post:
+      tags: [Documents]
+      operationId: ingestDocument
+      summary: Ingest text or a file into the knowledge base
+      description: |
+        Accepts application/json ({text, filename?="notes.md", doc_id?}) or multipart/form-data
+        (file + optional doc_id). JSON filenames must be .md or .txt. Multipart supports
+        .pdf, .md, .txt, .png, .jpg, .jpeg and .webp with magic-byte checks (PDF %PDF-, PNG,
+        JPEG FF D8 FF, WebP RIFF....WEBP); text files reject NUL bytes and must be valid UTF-8.
+        The request is staged and serialized per doc_id: a new document returns 201, replacing
+        an existing doc_id returns 200, and a failed replace preserves the previous READY row
+        and chunks. At most one ingest runs concurrently by default; busy returns 503 with
+        Retry-After: 1. Exceeding RAG_MAX_CHUNKS_PER_DOC (default 1000 chunks) returns 413.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestJsonRequest"
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/IngestMultipartRequest"
+      responses:
+        "201":
+          description: Document created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResponse"
+        "200":
+          description: Existing document replaced (upsert).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/query:
+    post:
+      tags: [Query]
+      operationId: queryDocuments
+      summary: Answer a question using indexed documents
+      description: |
+        Returns a lean synchronous answer with cited sources. top_k defaults to 5 and values
+        outside 1..20 are clamped (never a 400). mode defaults to hybrid and accepts hybrid,
+        vector or bm25. doc_ids filters retrieval (max 100 items, each <= 64 chars) and is not
+        an authorization boundary. Zero hits return 200 with the fallback answer, model null
+        and sources []. Request body is limited to 64 KiB and question to 4000 characters.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryRequest"
+      responses:
+        "200":
+          description: Query answered (possibly with zero sources and model null).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/documents:
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: List documents
+      description: Lists document metadata with lowercase status (ready, processing, failed). error_message is omitted from /v1 responses.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      responses:
+        "200":
+          description: Documents ordered by creation time (newest first).
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Document"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+  /v1/documents/{doc_id}:
+    parameters:
+      - name: doc_id
+        in: path
+        required: true
+        description: Document id matching ^[A-Za-z0-9._-]{1,64}$; "." and ".." are rejected.
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get one document
+      description: Returns document metadata with lowercase status and without error_message; 404 when missing.
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      responses:
+        "200":
+          description: Document metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Delete one document
+      description: Deletes the indexed chunks and metadata for doc_id. Returns 404 when the document does not exist (legacy /api/documents keeps 204 always).
+      security:
+        - bearerAuth: []
+        - apiKeyAuth: []
+        - {}
+      responses:
+        "204":
+          description: Document deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/openapi.yaml:
+    get:
+      tags: [Public]
+      operationId: getOpenApi
+      summary: Static OpenAPI 3.1.1 contract
+      description: Public endpoint serving this static OpenAPI 3.1.1 YAML document.
+      security: []
+      responses:
+        "200":
+          description: OpenAPI document in YAML.
+          content:
+            application/yaml:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: "Authorization: Bearer <RAG_API_KEY>. Primary method; required when a key is configured or exposure is public."
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: "Alias for Bearer; Bearer takes precedence when both are supplied. Query-string keys are never accepted."
+  responses:
+    BadRequest:
+      description: "400 validation_error - malformed JSON, unknown field (including url/callback_url), invalid doc_id/filename, blank question, question over 4000 chars, too many doc_ids, or invalid mode."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: "401 unauthorized - missing or invalid API key. Generic detail; never echoes the key."
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: "403 forbidden_host or forbidden_origin - local exposure Host allowlist/Origin check failed."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: "404 not_found - route or document does not exist."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    MethodNotAllowed:
+      description: "405 method_not_allowed - method not supported for this route; includes Allow header."
+      headers:
+        Allow:
+          description: Supported methods.
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: "409 conflict - embedding dimension mismatch (for example after switching AI mode with an existing index)."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    PayloadTooLarge:
+      description: "413 payload_too_large - file/text over 20 MiB, ingest JSON over 21 MiB, control/query JSON over 64 KiB, multipart request over 25 MiB, or more than 1000 chunks."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    UnsupportedMediaType:
+      description: "415 unsupported_media_type - unsupported HTTP Content-Type or unsupported multipart file extension."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    UnprocessableEntity:
+      description: "422 unprocessable_entity - file content does not match declared type (magic bytes) or text contains NUL/invalid UTF-8."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    RateLimited:
+      description: "429 rate_limited - in-memory token bucket exceeded (query 60/min, ingest 10/min, auth failures 30/min)."
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    InternalServerError:
+      description: "500 internal_error - unexpected error; sanitized detail only, no stack trace, SQL, URL or class name."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    BadGateway:
+      description: "502 upstream_unavailable - ai-python or engine-rust failed; provider details, billing messages and internal URLs are never exposed on /v1."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ServiceUnavailable:
+      description: "503 service_unavailable - ingest concurrency guard busy or upstream temporarily unavailable (429/503 mapped safely); includes Retry-After."
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    IngestJsonRequest:
+      type: object
+      description: JSON ingestion body. Unknown fields (including url and callback_url) are rejected with 400. Raw JSON body max 21 MiB.
+      additionalProperties: false
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          description: UTF-8 text to ingest (up to 20 MiB; empty/blank or containing NUL is rejected).
+        filename:
+          type: string
+          default: notes.md
+          maxLength: 255
+          description: ".md or .txt filename only. Defaults to notes.md. Path separators, NUL/control characters and names over 255 chars are rejected."
+        doc_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          description: "Optional client-chosen document id for idempotent upsert. '.' and '..' are rejected."
+    IngestMultipartRequest:
+      type: object
+      description: Multipart ingestion body (file plus optional doc_id). Request limit 25 MiB; file limit 20 MiB. Unknown fields (including url/callback_url) are rejected with 400.
+      additionalProperties: false
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+          description: "File up to 20 MiB. Extensions: .pdf, .md, .txt, .png, .jpg, .jpeg, .webp. PDF requires %PDF-, PNG/JPEG/WebP magic bytes are validated; .md/.txt reject NUL and must be valid UTF-8."
+        doc_id:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          description: "Optional client-chosen document id for upsert. '.' and '..' are rejected."
+    IngestResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - doc_id
+        - filename
+        - status
+        - chunks
+        - created
+      properties:
+        doc_id:
+          type: string
+        filename:
+          type: string
+        status:
+          type: string
+          enum: [ready]
+        chunks:
+          type: integer
+          minimum: 1
+        created:
+          type: boolean
+          description: true for 201 new document, false for 200 upsert replace.
+    QueryRequest:
+      type: object
+      description: Query body. Unknown fields (including url and callback_url) are rejected with 400. Request body max 64 KiB.
+      additionalProperties: false
+      required:
+        - question
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 4000
+          description: Non-blank question, 1..4000 characters.
+        top_k:
+          type: integer
+          default: 5
+          description: Number of results. Values outside 1..20 are clamped to the 1..20 range (clamp, never 400).
+        mode:
+          type: string
+          enum: [hybrid, vector, bm25]
+          default: hybrid
+          description: Retrieval mode. Invalid values return 400 validation_error.
+        doc_ids:
+          type: array
+          maxItems: 100
+          description: Optional retrieval filter (not an authorization boundary). At most 100 ids, each a non-empty string up to 64 characters.
+          items:
+            type: string
+            maxLength: 64
+    QueryResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - answer
+        - model
+        - mode
+        - sources
+      properties:
+        answer:
+          type: string
+        model:
+          type: ["string", "null"]
+          description: Model used (null on zero-hit fallback).
+        mode:
+          type: string
+          enum: [hybrid, vector, bm25]
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+    Source:
+      type: object
+      additionalProperties: false
+      required:
+        - citation_id
+        - doc_id
+        - filename
+        - chunk_index
+        - snippet
+        - score
+      properties:
+        citation_id:
+          type: integer
+          minimum: 1
+        doc_id:
+          type: string
+        filename:
+          type: string
+        chunk_index:
+          type: integer
+          minimum: 0
+        snippet:
+          type: string
+        score:
+          type: number
+    Document:
+      type: object
+      additionalProperties: false
+      description: Document metadata. Status is lowercase and error_message is intentionally omitted on /v1.
+      required:
+        - doc_id
+        - filename
+        - content_type
+        - size_bytes
+        - status
+        - chunk_count
+        - created_at
+      properties:
+        doc_id:
+          type: string
+        filename:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        status:
+          type: string
+          enum: [ready, processing, failed]
+        chunk_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - documents
+        - chunks
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        documents:
+          type: integer
+        chunks:
+          type: integer
+    Problem:
+      type: object
+      description: RFC 9457 Problem Details envelope returned as application/problem+json.
+      required:
+        - type
+        - title
+        - status
+        - detail
+        - code
+        - request_id
+        - instance
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+        request_id:
+          type: string
+        instance:
+          type: string

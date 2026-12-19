@@ -57,6 +57,12 @@ class ApiKeyAuthIntegrationTest {
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ok"));
+        mockMvc.perform(get("/v1/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ok"));
+        mockMvc.perform(get("/v1/openapi.yaml"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/yaml"));
         mockMvc.perform(get("/")).andExpect(status().isOk());
     }
 
@@ -92,7 +98,8 @@ class ApiKeyAuthIntegrationTest {
                 .andExpect(jsonPath("$.code").value("unauthorized"));
 
         mockMvc.perform(get("/v1/openapi.yaml"))
-                .andExpect(status().isNotFound()); // route arrives in Task 3; auth must not block public path with 401
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("application/yaml"));
     }
 
     @Test

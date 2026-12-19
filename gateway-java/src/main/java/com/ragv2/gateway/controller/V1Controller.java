@@ -1,0 +1,295 @@
+package com.ragv2.gateway.controller;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.ragv2.gateway.config.AppProperties;
+import com.ragv2.gateway.config.LimitsProperties;
+import com.ragv2.gateway.model.Dtos;
+import com.ragv2.gateway.model.V1Dtos;
+import com.ragv2.gateway.service.ApiProblemException;
+import com.ragv2.gateway.service.FileSignatureValidator;
+import com.ragv2.gateway.service.IngestConcurrencyGuard;
+import com.ragv2.gateway.service.PayloadTooLargeException;
+import com.ragv2.gateway.service.RagOrchestrator;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.multipart.MultipartHttpServletRequest;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+@RestController
+@RequestMapping("/v1")
+public class V1Controller {
+    private static final MediaType YAML = MediaType.parseMediaType("application/yaml");
+    private static final long MAX_MULTIPART_REQUEST_BYTES = 25L * 1024 * 1024;
+
+    private final RagOrchestrator orchestrator;
+    private final AppProperties appProperties;
+    private final LimitsProperties limits;
+    private final IngestConcurrencyGuard ingestConcurrencyGuard;
+
+    public V1Controller(
+            RagOrchestrator orchestrator,
+            AppProperties appProperties,
+            LimitsProperties limits,
+            IngestConcurrencyGuard ingestConcurrencyGuard
+    ) {
+        this.orchestrator = orchestrator;
+        this.appProperties = appProperties;
+        this.limits = limits;
+        this.ingestConcurrencyGuard = ingestConcurrencyGuard;
+    }
+
+    @GetMapping("/health")
+    public ResponseEntity<V1Dtos.HealthResponse> health() {
+        Map<String, Object> health = orchestrator.health();
+        boolean healthy = health != null && "ok".equals(health.get("status"));
+        long documents = 0L;
+        long chunks = 0L;
+        Map<String, Object> engineRust = mapValue(health, "engine_rust");
+        if (engineRust != null) {
+            documents = longValue(engineRust.get("document_count"));
+            chunks = longValue(engineRust.get("chunk_count"));
+        } else {
+            Map<String, Object> gateway = mapValue(health, "gateway");
+            documents = longValue(gateway != null ? gateway.get("documents_in_db") : null);
+        }
+        V1Dtos.HealthResponse body = new V1Dtos.HealthResponse(
+                healthy ? "ok" : "degraded",
+                documents,
+                chunks
+        );
+        return ResponseEntity.status(healthy ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).body(body);
+    }
+
+    @GetMapping("/openapi.yaml")
+    public ResponseEntity<Resource> openapi() {
+        Resource resource = new ClassPathResource("static/v1/openapi.yaml");
+        return ResponseEntity.ok().contentType(YAML).body(resource);
+    }
+
+    @PostMapping(value = "/ingest", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<V1Dtos.IngestResponse> ingestJson(@RequestBody JsonNode body) {
+        V1Dtos.IngestJsonRequest request = V1Validation.parseIngestJson(body);
+        FileSignatureValidator.validateJsonText(request.text());
+        byte[] bytes = request.text().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > appProperties.maxFileBytes()) {
+            throw new PayloadTooLargeException(
+                    "Text exceeds maximum allowed size of " + appProperties.maxFileBytes() + " bytes."
+            );
+        }
+        String contentType = V1Validation.contentTypeForExtension(request.filename());
+        return ingest(request.docId(), request.filename(), contentType, bytes);
+    }
+
+    @PostMapping(value = "/ingest", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<V1Dtos.IngestResponse> ingestMultipart(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "doc_id", required = false) String docId,
+            MultipartHttpServletRequest multipartRequest
+    ) {
+        if (declaredContentLength(multipartRequest) > MAX_MULTIPART_REQUEST_BYTES) {
+            throw new PayloadTooLargeException(
+                    "Multipart request exceeds maximum allowed size of " + MAX_MULTIPART_REQUEST_BYTES + " bytes."
+            );
+        }
+        rejectUnknownMultipartFields(multipartRequest);
+        if (docId != null) {
+            V1Validation.validateDocId(docId);
+        }
+        String filename = V1Validation.validateMultipartFilename(file.getOriginalFilename());
+        if (file.isEmpty() || file.getSize() == 0) {
+            throw new IllegalArgumentException("Uploaded file is empty.");
+        }
+        if (file.getSize() > appProperties.maxFileBytes()) {
+            throw new PayloadTooLargeException(
+                    "File exceeds maximum allowed size of " + appProperties.maxFileBytes() + " bytes."
+            );
+        }
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("Could not read uploaded file.");
+        }
+        if (bytes.length == 0) {
+            throw new IllegalArgumentException("Uploaded file is empty.");
+        }
+        if (bytes.length > appProperties.maxFileBytes()) {
+            throw new PayloadTooLargeException(
+                    "File exceeds maximum allowed size of " + appProperties.maxFileBytes() + " bytes."
+            );
+        }
+        FileSignatureValidator.validateMultipartContent(filename, bytes);
+        String contentType = file.getContentType();
+        if (contentType == null || contentType.isBlank()) {
+            contentType = V1Validation.contentTypeForExtension(filename);
+        }
+        if (contentType.length() > 128) {
+            throw new IllegalArgumentException("Content type exceeds maximum allowed length of 128 characters.");
+        }
+        return ingest(docId, filename, contentType, bytes);
+    }
+
+    @PostMapping(value = "/query", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public V1Dtos.QueryResponse query(@RequestBody JsonNode body) {
+        V1Dtos.QueryRequest request = V1Validation.parseQueryJson(body, limits);
+        Dtos.QueryResponse response = orchestrator.query(new Dtos.QueryRequest(
+                request.question(),
+                request.topK(),
+                request.mode(),
+                request.docIds()
+        ));
+        List<V1Dtos.Source> sources = new ArrayList<>();
+        if (response.sources() != null) {
+            for (Dtos.SourceCitation source : response.sources()) {
+                sources.add(new V1Dtos.Source(
+                        source.citationId(),
+                        source.docId(),
+                        source.filename(),
+                        source.chunkIndex(),
+                        source.snippet(),
+                        source.score()
+                ));
+            }
+        }
+        return new V1Dtos.QueryResponse(response.answer(), response.model(), response.mode(), sources);
+    }
+
+    @GetMapping("/documents")
+    public List<V1Dtos.Document> listDocuments() {
+        List<Dtos.DocumentRecord> records = orchestrator.listDocuments();
+        if (records == null) {
+            return List.of();
+        }
+        return records.stream().map(V1Controller::toV1Document).toList();
+    }
+
+    @GetMapping("/documents/{doc_id}")
+    public V1Dtos.Document getDocument(@PathVariable("doc_id") String docId) {
+        V1Validation.validateDocId(docId);
+        return orchestrator.findDocument(docId)
+                .map(V1Controller::toV1Document)
+                .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found."));
+    }
+
+    @DeleteMapping("/documents/{doc_id}")
+    public ResponseEntity<Void> deleteDocument(@PathVariable("doc_id") String docId) {
+        V1Validation.validateDocId(docId);
+        if (!orchestrator.deleteDocumentIfPresent(docId)) {
+            throw new ApiProblemException(HttpStatus.NOT_FOUND, "not_found", "Document not found.");
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    private ResponseEntity<V1Dtos.IngestResponse> ingest(
+            String docId,
+            String filename,
+            String contentType,
+            byte[] bytes
+    ) {
+        if (!ingestConcurrencyGuard.tryAcquire()) {
+            throw new ApiProblemException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "service_unavailable",
+                    "Another ingest is in progress. Try again later.",
+                    Map.of("Retry-After", "1")
+            );
+        }
+        try {
+            RagOrchestrator.IngestOutcome outcome =
+                    orchestrator.ingestWithDocId(docId, filename, contentType, bytes);
+            Dtos.DocumentRecord document = outcome.response().document();
+            String status = document.status() == null ? "ready" : lowerStatus(document.status());
+            V1Dtos.IngestResponse response = new V1Dtos.IngestResponse(
+                    document.docId(),
+                    document.filename(),
+                    status,
+                    document.chunkCount(),
+                    outcome.created()
+            );
+            HttpStatus httpStatus = outcome.created() ? HttpStatus.CREATED : HttpStatus.OK;
+            return ResponseEntity.status(httpStatus).body(response);
+        } finally {
+            ingestConcurrencyGuard.release();
+        }
+    }
+
+    private static V1Dtos.Document toV1Document(Dtos.DocumentRecord record) {
+        return new V1Dtos.Document(
+                record.docId(),
+                record.filename(),
+                record.contentType(),
+                record.sizeBytes(),
+                record.status() == null ? null : lowerStatus(record.status()),
+                record.chunkCount(),
+                record.createdAt()
+        );
+    }
+
+    private static String lowerStatus(String status) {
+        return status.toLowerCase(Locale.ROOT);
+    }
+
+    private static void rejectUnknownMultipartFields(MultipartHttpServletRequest request) {
+        Set<String> parameterNames = request.getParameterMap().keySet();
+        for (String name : parameterNames) {
+            if (!"doc_id".equals(name)) {
+                throw new IllegalArgumentException("Unknown field '" + safeFieldName(name) + "' is not allowed.");
+            }
+        }
+        Set<String> fileNames = request.getFileMap().keySet();
+        for (String name : fileNames) {
+            if (!"file".equals(name)) {
+                throw new IllegalArgumentException("Unknown field '" + safeFieldName(name) + "' is not allowed.");
+            }
+        }
+    }
+
+    private static String safeFieldName(String field) {
+        return field != null && field.matches("[A-Za-z0-9_.-]{1,64}") ? field : "<invalid>";
+    }
+
+    private static long declaredContentLength(MultipartHttpServletRequest request) {
+        long contentLength = request.getContentLengthLong();
+        String header = request.getHeader("Content-Length");
+        if (header != null && !header.isBlank()) {
+            try {
+                contentLength = Math.max(contentLength, Long.parseLong(header.trim()));
+            } catch (NumberFormatException ignored) {
+                // Invalid Content-Length is ignored here; the container rejects malformed framing.
+            }
+        }
+        return contentLength;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> mapValue(Map<String, Object> map, String key) {
+        if (map == null) {
+            return null;
+        }
+        Object value = map.get(key);
+        return value instanceof Map<?, ?> ? (Map<String, Object>) value : null;
+    }
+
+    private static long longValue(Object value) {
+        return value instanceof Number n ? n.longValue() : 0L;
+    }
+}

@@ -1,0 +1,413 @@
+package com.ragv2.gateway;
+
+import com.ragv2.gateway.client.AiPythonClient;
+import com.ragv2.gateway.client.EngineRustClient;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.yaml.snakeyaml.Yaml;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@TestPropertySource(properties = {
+        "spring.datasource.url=jdbc:h2:mem:v1_openapi_test;DB_CLOSE_DELAY=-1",
+        "rag.security.exposure=local",
+        "rag.limits.rate-limit-query-per-minute=10000",
+        "rag.limits.rate-limit-ingest-per-minute=10000",
+        "rag.limits.rate-limit-auth-failures-per-minute=10000"
+})
+class V1OpenApiTest {
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private AiPythonClient aiPythonClient;
+
+    @MockitoBean
+    private EngineRustClient engineRustClient;
+
+    private String fetchSpec() throws Exception {
+        MvcResult result = mockMvc.perform(get("/v1/openapi.yaml").header("X-Request-Id", "req-openapi"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Request-Id", "req-openapi"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"))
+                .andReturn();
+        MockHttpServletResponse response = result.getResponse();
+        assertThat(response.getContentType()).startsWith("application/yaml");
+        assertThat(response.getContentType()).doesNotContain("octet-stream");
+        return response.getContentAsString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        assertThat(value).isInstanceOf(Map.class);
+        return (Map<String, Object>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> asList(Object value) {
+        assertThat(value).isInstanceOf(List.class);
+        return (List<Object>) value;
+    }
+
+    private static Map<String, Object> mapAt(Map<String, Object> root, String... path) {
+        Object current = root;
+        for (String key : path) {
+            current = asMap(current).get(key);
+            assertThat(current).as("path %s", String.join(".", path)).isNotNull();
+        }
+        return asMap(current);
+    }
+
+    @Test
+    void servesStaticOpenApiYamlPubliclyAndParsesAsValidYaml() throws Exception {
+        String body = fetchSpec();
+        assertThat(body).contains("openapi: 3.1.1");
+        String resourceBody = new ClassPathResource("static/v1/openapi.yaml")
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body.trim()).isEqualTo(resourceBody.trim());
+
+        Object loaded = new Yaml().load(body);
+        Map<String, Object> root = asMap(loaded);
+        assertThat(root.get("openapi")).isEqualTo("3.1.1");
+        Map<String, Object> info = asMap(root.get("info"));
+        assertThat(info.get("title")).isEqualTo("RAGv2 Plug-and-Play API");
+        assertThat(info.get("version")).isEqualTo("0.1.0");
+        assertThat(asMap(root.get("paths"))).isNotEmpty();
+        assertThat(asMap(root.get("components"))).containsKeys("schemas", "responses", "securitySchemes");
+    }
+
+    @Test
+    void specCoversAllEndpointsSchemasSecurityErrorsAndLimits() throws Exception {
+        String raw = fetchSpec();
+        Map<String, Object> root = asMap(new Yaml().load(raw));
+        assertRefsResolve(root, root);
+
+        Map<String, Object> paths = asMap(root.get("paths"));
+        assertThat(paths).containsKeys(
+                "/v1/health",
+                "/v1/ingest",
+                "/v1/query",
+                "/v1/documents",
+                "/v1/documents/{doc_id}",
+                "/v1/openapi.yaml"
+        );
+
+        // --- public health ---
+        Map<String, Object> healthOp = asMap(mapAt(root, "paths", "/v1/health").get("get"));
+        assertThat(healthOp).isNotNull();
+        assertThat(asList(healthOp.get("security"))).isEmpty();
+        Map<String, Object> healthResponses = asMap(healthOp.get("responses"));
+        assertThat(healthResponses).containsKeys("200", "503");
+        assertJsonRefSchema(mapAt(root, "paths", "/v1/health"), "get", "200", "HealthResponse");
+        assertJsonRefSchema(mapAt(root, "paths", "/v1/health"), "get", "503", "HealthResponse");
+
+        // --- public openapi endpoint ---
+        Map<String, Object> openapiOp = asMap(mapAt(root, "paths", "/v1/openapi.yaml").get("get"));
+        assertThat(asList(openapiOp.get("security"))).isEmpty();
+        assertThat(asMap(openapiOp.get("responses"))).containsKey("200");
+        Map<String, Object> openapiContent = asMap(asMap(asMap(openapiOp.get("responses")).get("200")).get("content"));
+        assertThat(openapiContent).containsKey("application/yaml");
+
+        // --- ingest ---
+        Map<String, Object> ingestOp = asMap(mapAt(root, "paths", "/v1/ingest").get("post"));
+        assertProtectedOptionalAuth(ingestOp);
+        Map<String, Object> ingestContent = asMap(asMap(ingestOp.get("requestBody")).get("content"));
+        assertThat(ingestContent).containsKeys("application/json", "multipart/form-data");
+        assertRefSchema(asMap(asMap(ingestContent.get("application/json")).get("schema")), "IngestJsonRequest");
+        assertRefSchema(asMap(asMap(ingestContent.get("multipart/form-data")).get("schema")), "IngestMultipartRequest");
+        assertThat(asMap(ingestOp.get("responses"))).containsKeys(
+                "200", "201", "400", "401", "403", "409", "413", "415", "422", "429", "502", "503"
+        );
+        assertJsonRefSchema(mapAt(root, "paths", "/v1/ingest"), "post", "201", "IngestResponse");
+        assertJsonRefSchema(mapAt(root, "paths", "/v1/ingest"), "post", "200", "IngestResponse");
+
+        // --- query ---
+        Map<String, Object> queryOp = asMap(mapAt(root, "paths", "/v1/query").get("post"));
+        assertProtectedOptionalAuth(queryOp);
+        Map<String, Object> queryContent = asMap(asMap(queryOp.get("requestBody")).get("content"));
+        assertThat(queryContent).containsKey("application/json");
+        assertRefSchema(asMap(asMap(queryContent.get("application/json")).get("schema")), "QueryRequest");
+        assertThat(asMap(queryOp.get("responses"))).containsKeys(
+                "200", "400", "401", "403", "413", "415", "429", "502", "503"
+        );
+        assertJsonRefSchema(mapAt(root, "paths", "/v1/query"), "post", "200", "QueryResponse");
+
+        // --- documents list ---
+        Map<String, Object> listOp = asMap(mapAt(root, "paths", "/v1/documents").get("get"));
+        assertProtectedOptionalAuth(listOp);
+        assertThat(asMap(listOp.get("responses"))).containsKeys("200", "401", "403");
+        Map<String, Object> listResponse = asMap(asMap(listOp.get("responses")).get("200"));
+        Map<String, Object> listSchema = asMap(asMap(listResponse.get("content")).get("application/json"));
+        assertThat(asMap(listSchema.get("schema")).get("type")).isEqualTo("array");
+        assertRefSchema(asMap(asMap(listSchema.get("schema")).get("items")), "Document");
+
+        // --- document detail/delete ---
+        Map<String, Object> documentPath = mapAt(root, "paths", "/v1/documents/{doc_id}");
+        List<Object> parameters = asList(documentPath.get("parameters"));
+        assertThat(parameters).hasSize(1);
+        Map<String, Object> docIdParam = asMap(parameters.get(0));
+        assertThat(docIdParam.get("name")).isEqualTo("doc_id");
+        assertThat(docIdParam.get("in")).isEqualTo("path");
+        assertThat(docIdParam.get("required")).isEqualTo(true);
+        assertThat(asMap(docIdParam.get("schema")).get("pattern")).isEqualTo("^[A-Za-z0-9._-]{1,64}$");
+
+        Map<String, Object> getDocOp = asMap(documentPath.get("get"));
+        assertProtectedOptionalAuth(getDocOp);
+        assertThat(asMap(getDocOp.get("responses"))).containsKeys("200", "400", "401", "403", "404");
+        assertJsonRefSchema(documentPath, "get", "200", "Document");
+        Map<String, Object> deleteDocOp = asMap(documentPath.get("delete"));
+        assertProtectedOptionalAuth(deleteDocOp);
+        assertThat(asMap(deleteDocOp.get("responses"))).containsKeys("204", "400", "401", "403", "404");
+
+        // --- schemas ---
+        Map<String, Object> schemas = mapAt(root, "components", "schemas");
+        assertThat(schemas).containsKeys(
+                "IngestJsonRequest",
+                "IngestMultipartRequest",
+                "IngestResponse",
+                "QueryRequest",
+                "QueryResponse",
+                "Source",
+                "Document",
+                "HealthResponse",
+                "Problem"
+        );
+
+        Map<String, Object> ingestJson = mapAt(root, "components", "schemas", "IngestJsonRequest");
+        assertThat(ingestJson.get("additionalProperties")).isEqualTo(false);
+        assertThat(asList(ingestJson.get("required"))).containsExactly("text");
+        Map<String, Object> ingestJsonProps = asMap(ingestJson.get("properties"));
+        assertThat(ingestJsonProps).containsOnlyKeys("text", "filename", "doc_id");
+        assertThat(asMap(ingestJsonProps.get("filename")).get("default")).isEqualTo("notes.md");
+        assertThat(asMap(ingestJsonProps.get("doc_id")).get("pattern")).isEqualTo("^[A-Za-z0-9._-]{1,64}$");
+
+        Map<String, Object> multipartSchema = mapAt(root, "components", "schemas", "IngestMultipartRequest");
+        assertThat(multipartSchema.get("additionalProperties")).isEqualTo(false);
+        assertThat(asList(multipartSchema.get("required"))).containsExactly("file");
+        assertThat(asMap(multipartSchema.get("properties"))).containsOnlyKeys("file", "doc_id");
+
+        Map<String, Object> ingestResponse = mapAt(root, "components", "schemas", "IngestResponse");
+        assertThat(asList(ingestResponse.get("required")))
+                .containsExactlyInAnyOrder("doc_id", "filename", "status", "chunks", "created");
+        assertThat(asMap(ingestResponse.get("properties"))).containsOnlyKeys(
+                "doc_id", "filename", "status", "chunks", "created"
+        );
+        assertThat(asList(mapAt(root, "components", "schemas", "IngestResponse", "properties", "status")
+                .get("enum"))).containsExactly("ready");
+
+        Map<String, Object> queryRequest = mapAt(root, "components", "schemas", "QueryRequest");
+        assertThat(queryRequest.get("additionalProperties")).isEqualTo(false);
+        assertThat(asList(queryRequest.get("required"))).containsExactly("question");
+        Map<String, Object> queryProps = asMap(queryRequest.get("properties"));
+        assertThat(queryProps).containsOnlyKeys("question", "top_k", "mode", "doc_ids");
+        assertThat(asMap(queryProps.get("question")).get("maxLength")).isEqualTo(4000);
+        assertThat(asMap(queryProps.get("question")).get("minLength")).isEqualTo(1);
+        assertThat(asMap(queryProps.get("top_k")).get("default")).isEqualTo(5);
+        assertThat(String.valueOf(asMap(queryProps.get("top_k")).get("description")).toLowerCase())
+                .contains("clamp");
+        assertThat(asList(asMap(queryProps.get("mode")).get("enum")))
+                .containsExactly("hybrid", "vector", "bm25");
+        assertThat(asMap(queryProps.get("doc_ids")).get("maxItems")).isEqualTo(100);
+        assertThat(asMap(asMap(queryProps.get("doc_ids")).get("items")).get("maxLength")).isEqualTo(64);
+
+        Map<String, Object> queryResponse = mapAt(root, "components", "schemas", "QueryResponse");
+        assertThat(asList(queryResponse.get("required")))
+                .containsExactlyInAnyOrder("answer", "model", "mode", "sources");
+        assertThat(asMap(queryResponse.get("properties"))).containsOnlyKeys("answer", "model", "mode", "sources");
+        assertRefSchema(asMap(asMap(asMap(queryResponse.get("properties")).get("sources")).get("items")), "Source");
+
+        Map<String, Object> source = mapAt(root, "components", "schemas", "Source");
+        assertThat(asMap(source.get("properties"))).containsOnlyKeys(
+                "citation_id", "doc_id", "filename", "chunk_index", "snippet", "score"
+        );
+        assertThat(asList(source.get("required")))
+                .containsExactlyInAnyOrder("citation_id", "doc_id", "filename", "chunk_index", "snippet", "score");
+
+        Map<String, Object> document = mapAt(root, "components", "schemas", "Document");
+        Map<String, Object> documentProps = asMap(document.get("properties"));
+        assertThat(documentProps).containsOnlyKeys(
+                "doc_id", "filename", "content_type", "size_bytes", "status", "chunk_count", "created_at"
+        );
+        assertThat(documentProps).doesNotContainKey("error_message");
+        assertThat(asList(asMap(documentProps.get("status")).get("enum")))
+                .containsExactly("ready", "processing", "failed");
+
+        Map<String, Object> health = mapAt(root, "components", "schemas", "HealthResponse");
+        assertThat(asMap(health.get("properties"))).containsOnlyKeys("status", "documents", "chunks");
+        assertThat(asList(health.get("required"))).containsExactlyInAnyOrder("status", "documents", "chunks");
+
+        Map<String, Object> problem = mapAt(root, "components", "schemas", "Problem");
+        assertThat(asMap(problem.get("properties"))).containsKeys(
+                "type", "title", "status", "detail", "code", "request_id", "instance"
+        );
+        assertThat(asList(problem.get("required"))).containsExactlyInAnyOrder(
+                "type", "title", "status", "detail", "code", "request_id", "instance"
+        );
+
+        // --- security schemes ---
+        Map<String, Object> schemes = mapAt(root, "components", "securitySchemes");
+        assertThat(schemes).containsKeys("bearerAuth", "apiKeyAuth");
+        Map<String, Object> bearer = asMap(schemes.get("bearerAuth"));
+        assertThat(bearer.get("type")).isEqualTo("http");
+        assertThat(bearer.get("scheme")).isEqualTo("bearer");
+        Map<String, Object> apiKey = asMap(schemes.get("apiKeyAuth"));
+        assertThat(apiKey.get("type")).isEqualTo("apiKey");
+        assertThat(apiKey.get("in")).isEqualTo("header");
+        assertThat(apiKey.get("name")).isEqualTo("X-API-Key");
+
+        // --- shared error responses and general lint ---
+        Map<String, Object> sharedResponses = mapAt(root, "components", "responses");
+        assertThat(sharedResponses).isNotEmpty();
+        for (Map.Entry<String, Object> entry : sharedResponses.entrySet()) {
+            Map<String, Object> response = asMap(entry.getValue());
+            assertThat(response.get("description")).as("response %s description", entry.getKey()).isNotNull();
+            assertProblemContent(response, entry.getKey());
+        }
+        for (Map.Entry<String, Object> pathEntry : paths.entrySet()) {
+            Map<String, Object> pathItem = asMap(pathEntry.getValue());
+            for (String method : List.of("get", "post", "put", "patch", "delete")) {
+                Object operationValue = pathItem.get(method);
+                if (operationValue == null) {
+                    continue;
+                }
+                Map<String, Object> operation = asMap(operationValue);
+                assertThat(operation.get("operationId")).as("%s %s operationId", method, pathEntry.getKey())
+                        .isInstanceOf(String.class);
+                Map<String, Object> responses = asMap(operation.get("responses"));
+                assertThat(responses).isNotEmpty();
+                for (Map.Entry<String, Object> responseEntry : responses.entrySet()) {
+                    assertThat(responseEntry.getKey()).matches("\\d{3}");
+                    Object responseValue = responseEntry.getValue();
+                    boolean healthDegraded = "/v1/health".equals(pathEntry.getKey())
+                            && "get".equals(method)
+                            && "503".equals(responseEntry.getKey());
+                    if (!healthDegraded && (responseEntry.getKey().startsWith("4")
+                            || responseEntry.getKey().startsWith("5"))) {
+                        if (responseValue instanceof Map<?, ?> map && map.containsKey("$ref")) {
+                            String ref = String.valueOf(map.get("$ref"));
+                            assertThat(ref).startsWith("#/components/responses/");
+                            assertProblemContent(asMap(resolveRef(root, ref)), responseEntry.getKey());
+                        } else {
+                            assertProblemContent(asMap(responseValue), responseEntry.getKey());
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- limits / contract text ---
+        String lower = raw.toLowerCase();
+        assertThat(lower)
+                .contains("64 kib")
+                .contains("20 mib")
+                .contains("21 mib")
+                .contains("25 mib")
+                .contains("4000")
+                .contains("1000 chunks")
+                .contains("rfc 9457")
+                .contains("no cors");
+    }
+
+    private static void assertProtectedOptionalAuth(Map<String, Object> operation) {
+        List<Object> security = asList(operation.get("security"));
+        boolean bearer = false;
+        boolean apiKey = false;
+        boolean optional = false;
+        for (Object entry : security) {
+            Map<String, Object> requirement = asMap(entry);
+            if (requirement.containsKey("bearerAuth")) {
+                bearer = true;
+            }
+            if (requirement.containsKey("apiKeyAuth")) {
+                apiKey = true;
+            }
+            if (requirement.isEmpty()) {
+                optional = true;
+            }
+        }
+        assertThat(bearer).as("bearerAuth security").isTrue();
+        assertThat(apiKey).as("apiKeyAuth security").isTrue();
+        assertThat(optional).as("optional auth requirement documented").isTrue();
+    }
+
+    private static void assertRefSchema(Map<String, Object> schema, String expectedName) {
+        assertThat(schema.get("$ref")).isEqualTo("#/components/schemas/" + expectedName);
+    }
+
+    private static void assertJsonRefSchema(
+            Map<String, Object> pathItem,
+            String method,
+            String status,
+            String schemaName
+    ) {
+        Map<String, Object> operation = asMap(pathItem.get(method));
+        Object responseValue = asMap(operation.get("responses")).get(status);
+        Map<String, Object> response = asMap(responseValue);
+        assertThat(response).doesNotContainKey("$ref");
+        Map<String, Object> content = asMap(response.get("content"));
+        Map<String, Object> json = asMap(content.get("application/json"));
+        assertRefSchema(asMap(json.get("schema")), schemaName);
+    }
+
+    private static void assertProblemContent(Map<String, Object> response, String status) {
+        Map<String, Object> content = asMap(response.get("content"));
+        Map<String, Object> problem = asMap(content.get("application/problem+json"));
+        assertRefSchema(asMap(problem.get("schema")), "Problem");
+        assertThat(response.get("description")).isNotNull();
+        assertThat(status).isNotBlank();
+    }
+
+    private static Object resolveRef(Object root, String ref) {
+        assertThat(ref).startsWith("#/");
+        Object current = root;
+        for (String rawPart : ref.substring(2).split("/")) {
+            String part = rawPart.replace("~1", "/").replace("~0", "~");
+            assertThat(current).as("resolving %s at %s", ref, part).isInstanceOf(Map.class);
+            Map<String, Object> map = asMap(current);
+            assertThat(map).as("resolving %s key %s", ref, part).containsKey(part);
+            current = map.get(part);
+        }
+        return current;
+    }
+
+    private static void assertRefsResolve(Object node, Object root) {
+        if (node instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if ("$ref".equals(entry.getKey())) {
+                    assertThat(entry.getValue()).isInstanceOf(String.class);
+                    String ref = (String) entry.getValue();
+                    assertThat(ref).startsWith("#/");
+                    assertThat(resolveRef(root, ref)).as("ref %s", ref).isNotNull();
+                } else if (entry.getValue() != null) {
+                    assertRefsResolve(entry.getValue(), root);
+                }
+            }
+        } else if (node instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    assertRefsResolve(item, root);
+                }
+            }
+        }
+    }
+}

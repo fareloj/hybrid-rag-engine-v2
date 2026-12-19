@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -100,6 +101,13 @@ public class RagOrchestrator {
 
     public List<Dtos.DocumentRecord> listDocuments() {
         return repository.findAll();
+    }
+
+    public Optional<Dtos.DocumentRecord> findDocument(String docId) {
+        if (docId == null) {
+            return Optional.empty();
+        }
+        return repository.findById(docId);
     }
 
     public record IngestOutcome(Dtos.IngestResponse response, boolean created) {}
@@ -234,6 +242,20 @@ public class RagOrchestrator {
         synchronized (lockFor(docId)) {
             engineRustClient.deleteDocument(docId);
             repository.deleteById(docId);
+        }
+    }
+
+    public boolean deleteDocumentIfPresent(String docId) {
+        if (docId == null) {
+            return false;
+        }
+        synchronized (lockFor(docId)) {
+            if (repository.findById(docId).isEmpty()) {
+                return false;
+            }
+            engineRustClient.deleteDocument(docId);
+            repository.deleteById(docId);
+            return true;
         }
     }
 

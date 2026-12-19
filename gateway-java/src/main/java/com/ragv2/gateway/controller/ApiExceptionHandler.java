@@ -1,6 +1,7 @@
 package com.ragv2.gateway.controller;
 
 import com.ragv2.gateway.model.UpstreamServiceException;
+import com.ragv2.gateway.service.ApiProblemException;
 import com.ragv2.gateway.service.PayloadTooLargeException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -32,6 +33,21 @@ import java.util.stream.Collectors;
 @RestControllerAdvice
 public class ApiExceptionHandler {
     private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    @ExceptionHandler(ApiProblemException.class)
+    public ResponseEntity<Map<String, Object>> handleApiProblem(
+            ApiProblemException ex,
+            HttpServletRequest request
+    ) {
+        return problem(
+                request,
+                ex.getStatus(),
+                ex.getCode(),
+                ex.getDetail(),
+                null,
+                ex.getHeaders()
+        );
+    }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalArgument(
