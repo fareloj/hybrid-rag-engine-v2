@@ -130,7 +130,7 @@ function Invoke-ScriptClean {
       'STUB_GATEWAY_ID', 'STUB_RUST_ID', 'STUB_OLLAMA_ID', 'STUB_PROJECT_LABEL',
       'STUB_GATEWAY_VOLUME', 'STUB_RUST_VOLUME', 'STUB_OLLAMA_VOLUME',
       'STUB_GATEWAY_RUNNING', 'STUB_RUST_RUNNING', 'STUB_OLLAMA_RUNNING',
-      'STUB_FAIL_TAR_FOR', 'STUB_FAIL_EXTRACT')) {
+      'STUB_FAIL_TAR_FOR', 'STUB_FAIL_EXTRACT', 'STUB_FAIL_STOP_FOR', 'STUB_FAIL_START_FOR')) {
     if ($psi.EnvironmentVariables.ContainsKey($name)) { $psi.EnvironmentVariables.Remove($name) }
   }
   $basePath = $psi.EnvironmentVariables['PATH']
@@ -363,6 +363,7 @@ function Invoke-AllCases {
   Check-True 'restore restarts only previously running' (Log-Contains 'start gw-container-1')
   Check-True 'restore does not start rust' (-not (Log-Contains 'start rust-container-1'))
   Check-True 'restore chowns 10001' (Log-Contains 'chown -R 10001:10001 /data')
+  Check-True 'restore extract helper propagates errors (set -e)' (Log-Contains 'set -e;')
   Check-True 'restore extracts from /backup in container' (Log-Contains '-xzf /backup/gateway-data.tar.gz')
   Check-True 'restore never runs down -v' (-not (Log-Contains 'down'))
 
@@ -409,6 +410,80 @@ function Invoke-AllCases {
   New-Case
   $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @()
   Check-True 'restore without -From fails' ($rc -ne 0)
+
+  # 21. backup stop failure (rust) aborts before archive; gateway restarted.
+  New-Case
+  $rc = Invoke-ScriptClean -ScriptPath $script:BackupPath -ScriptArgs @('-Output', (Join-Path $script:CaseDir 'out'), '-Yes') -ExtraEnv @{ STUB_FAIL_STOP_FOR = 'rust-container-1' }
+  Check-True 'backup stop failure exits non-zero' ($rc -ne 0)
+  Check-True 'backup stop failure never archives' (-not (Log-Contains '-czf /backup/'))
+  Check-True 'backup stop failure restarts already-stopped gateway' (Log-Contains 'start gw-container-1')
+  Check-NotContains 'backup stop failure prints no success' $script:OutFile 'Backup created:'
+
+  # 22. restore stop failure (rust) aborts before extract; gateway restarted.
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_FAIL_STOP_FOR = 'rust-container-1' }
+  Check-True 'restore stop failure exits non-zero' ($rc -ne 0)
+  Check-True 'restore stop failure never extracts' (-not (Log-Contains '-xzf /backup/'))
+  Check-True 'restore stop failure restarts already-stopped gateway' (Log-Contains 'start gw-container-1')
+  Check-NotContains 'restore stop failure prints no success' $script:OutFile 'Restore complete'
+
+  # 23. restore extraction failure propagates (set -e) and restarts running.
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_FAIL_EXTRACT = '1' }
+  Check-True 'restore extract failure exits non-zero' ($rc -ne 0)
+  Check-True 'restore extract failure restarts previously running' (Log-Contains 'start gw-container-1')
+  Check-True 'restore extract helper propagates errors (set -e)' (Log-Contains 'set -e;')
+  Check-NotContains 'restore extract failure prints no success' $script:OutFile 'Restore complete'
+
+  # 24. restore COMPOSE_PROJECT_NAME forwarding.
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ COMPOSE_PROJECT_NAME = 'envproj' }
+  Check-Eq 'restore COMPOSE_PROJECT_NAME exits 0' ([string]$rc) '0'
+  Check-True 'restore forwards COMPOSE_PROJECT_NAME as -p' (Log-Contains '-p envproj')
+
+  # 25. restore with missing Ollama container aborts before stop.
+  New-Case
+  $rc = Invoke-ScriptClean -ScriptPath $script:BackupPath -ScriptArgs @('-Output', (Join-Path $script:CaseDir 'out2'), '-Yes', '-IncludeOllama')
+  $bdir = Latest-BackupDir (Join-Path $script:CaseDir 'out2')
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_OLLAMA_ID = '__EMPTY__' }
+  Check-True 'restore missing ollama container exits non-zero' ($rc -ne 0)
+  Check-True 'restore missing ollama never stops' (-not (Log-Contains 'stop '))
+  Check-Contains 'restore missing ollama error mentions ollama' $script:OutFile 'Ollama container not found'
+
+  # 26. restore Ollama extract omits chown (gateway/rust keep chown 10001).
+  New-Case
+  $rc = Invoke-ScriptClean -ScriptPath $script:BackupPath -ScriptArgs @('-Output', (Join-Path $script:CaseDir 'out2'), '-Yes', '-IncludeOllama')
+  $bdir = Latest-BackupDir (Join-Path $script:CaseDir 'out2')
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes')
+  Check-Eq 'restore ollama (review) exits 0' ([string]$rc) '0'
+  $ollamaExtractLines = @()
+  foreach ($line in ((Docker-LogText) -split "`n")) {
+    if ($line.IndexOf('-xzf', [System.StringComparison]::Ordinal) -ge 0 -and $line.IndexOf('ollama-data.tar.gz', [System.StringComparison]::Ordinal) -ge 0) {
+      $ollamaExtractLines += $line
+    }
+  }
+  $ollamaChowned = $false
+  foreach ($line in $ollamaExtractLines) {
+    if ($line.IndexOf('chown', [System.StringComparison]::Ordinal) -ge 0) { $ollamaChowned = $true }
+  }
+  Check-True 'restore ollama extract omits chown' (($ollamaExtractLines.Count -ge 1) -and (-not $ollamaChowned))
+  Check-True 'restore ollama extract propagates errors (set -e)' (Log-Contains 'set -e;')
+
+  # 27. restore start failure is fatal (no success message).
+  New-Case
+  $bdir = Make-ValidBackup $script:CaseDir
+  Clear-DockerLog
+  $rc = Invoke-ScriptClean -ScriptPath $script:RestorePath -ScriptArgs @('-From', $bdir, '-Yes') -ExtraEnv @{ STUB_FAIL_START_FOR = 'gw-container-1' }
+  Check-True 'restore start failure exits non-zero' ($rc -ne 0)
+  Check-NotContains 'restore start failure prints no success' $script:OutFile 'Restore complete'
 }
 
 $unixStub = @'
@@ -461,7 +536,14 @@ case "${1:-}" in
       *"State.Health"*) printf '%s\n' "healthy" ;;
       *) echo "stub docker: unsupported inspect format $fmt" >&2; exit 1 ;;
     esac ;;
-  stop|start) ;;
+  stop)
+    if [ -n "${STUB_FAIL_STOP_FOR:-}" ]; then
+      case "$*" in *"$STUB_FAIL_STOP_FOR"*) exit 1 ;; esac
+    fi ;;
+  start)
+    if [ -n "${STUB_FAIL_START_FOR:-}" ]; then
+      case "$*" in *"$STUB_FAIL_START_FOR"*) exit 1 ;; esac
+    fi ;;
   run)
     joined="$*"
     entry=""; prev=""
@@ -583,7 +665,16 @@ if ($cmd -eq 'inspect') {
   Write-Output (@($obj) | ConvertTo-Json -Depth 10 -Compress)
   exit 0
 }
-if ($cmd -eq 'stop' -or $cmd -eq 'start') { exit 0 }
+if ($cmd -eq 'stop') {
+  $failStop = [Environment]::GetEnvironmentVariable('STUB_FAIL_STOP_FOR')
+  if ($failStop -and $joined.IndexOf($failStop) -ge 0) { exit 1 }
+  exit 0
+}
+if ($cmd -eq 'start') {
+  $failStart = [Environment]::GetEnvironmentVariable('STUB_FAIL_START_FOR')
+  if ($failStart -and $joined.IndexOf($failStart) -ge 0) { exit 1 }
+  exit 0
+}
 if ($cmd -eq 'run') {
   $entry = ''
   $bind = ''

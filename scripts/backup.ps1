@@ -114,7 +114,12 @@ function Get-InspectObject {
     Die "docker inspect failed for container $ContainerId."
   }
   if (-not $output) { Die "docker inspect returned no data for container $ContainerId." }
-  $parsed = $output | ConvertFrom-Json
+  $parsed = $null
+  try {
+    $parsed = $output | ConvertFrom-Json
+  } catch {
+    Die "docker inspect returned invalid JSON for container $ContainerId."
+  }
   $arr = @($parsed)
   if ($arr.Count -eq 0) { Die "docker inspect returned no data for container $ContainerId." }
   return $arr[0]
@@ -176,16 +181,23 @@ function Wait-Healthy {
 }
 
 function Restart-PreviouslyRunning {
+  $startFailedFor = ''
   if ($script:GatewayRunning) {
     $null = Invoke-Docker @('start', $script:GatewayId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'gateway-java' }
   }
   if ($script:RustRunning) {
     $null = Invoke-Docker @('start', $script:RustId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'engine-rust' }
   }
   if ($script:IncludeOllama -and $script:OllamaRunning) {
     $null = Invoke-Docker @('start', $script:OllamaId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'ollama' }
   }
   $script:Restarted = $true
+  if ($startFailedFor -ne '') {
+    Die "Failed to start container for service '$startFailedFor'."
+  }
   if ($script:GatewayRunning) { Wait-Healthy $script:GatewayId 'gateway-java' }
   if ($script:RustRunning) { Wait-Healthy $script:RustId 'engine-rust' }
   if ($script:IncludeOllama -and $script:OllamaRunning) { Wait-Healthy $script:OllamaId 'ollama' }
@@ -315,15 +327,18 @@ try {
   Write-Output 'Stopping running stateful services...'
   if ($script:GatewayRunning) {
     $null = Invoke-Docker @('stop', $script:GatewayId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'gateway-java'." }
+    $script:Stopped = $true
   }
   if ($script:RustRunning) {
     $null = Invoke-Docker @('stop', $script:RustId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'engine-rust'." }
+    $script:Stopped = $true
   }
   if ($script:IncludeOllama -and $script:OllamaRunning) {
     $null = Invoke-Docker @('stop', $script:OllamaId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'ollama'." }
+    $script:Stopped = $true
   }
 
   Write-Output 'Archiving volumes...'

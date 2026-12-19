@@ -116,7 +116,12 @@ function Get-InspectObject {
     Die "docker inspect failed for container $ContainerId."
   }
   if (-not $output) { Die "docker inspect returned no data for container $ContainerId." }
-  $parsed = $output | ConvertFrom-Json
+  $parsed = $null
+  try {
+    $parsed = $output | ConvertFrom-Json
+  } catch {
+    Die "docker inspect returned invalid JSON for container $ContainerId."
+  }
   $arr = @($parsed)
   if ($arr.Count -eq 0) { Die "docker inspect returned no data for container $ContainerId." }
   return $arr[0]
@@ -178,16 +183,23 @@ function Wait-Healthy {
 }
 
 function Restart-PreviouslyRunning {
+  $startFailedFor = ''
   if ($script:GatewayRunning) {
     $null = Invoke-Docker @('start', $script:GatewayId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'gateway-java' }
   }
   if ($script:RustRunning) {
     $null = Invoke-Docker @('start', $script:RustId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'engine-rust' }
   }
   if ($script:HasOllama -and $script:OllamaRunning) {
     $null = Invoke-Docker @('start', $script:OllamaId)
+    if ($script:LastDockerCode -ne 0 -and $startFailedFor -eq '') { $startFailedFor = 'ollama' }
   }
   $script:Restarted = $true
+  if ($startFailedFor -ne '') {
+    Die "Failed to start container for service '$startFailedFor'."
+  }
   if ($script:GatewayRunning) { Wait-Healthy $script:GatewayId 'gateway-java' }
   if ($script:RustRunning) { Wait-Healthy $script:RustId 'engine-rust' }
   if ($script:HasOllama -and $script:OllamaRunning) { Wait-Healthy $script:OllamaId 'ollama' }
@@ -373,26 +385,29 @@ try {
   Write-Output 'Stopping running stateful services...'
   if ($script:GatewayRunning) {
     $null = Invoke-Docker @('stop', $script:GatewayId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'gateway-java'." }
+    $script:Stopped = $true
   }
   if ($script:RustRunning) {
     $null = Invoke-Docker @('stop', $script:RustId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'engine-rust'." }
+    $script:Stopped = $true
   }
   if ($script:HasOllama -and $script:OllamaRunning) {
     $null = Invoke-Docker @('stop', $script:OllamaId)
-    if ($script:LastDockerCode -eq 0) { $script:Stopped = $true }
+    if ($script:LastDockerCode -ne 0) { Die "Failed to stop container for service 'ollama'." }
+    $script:Stopped = $true
   }
 
   Write-Output 'Extracting archives...'
-  $gwExtract = 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf /backup/gateway-data.tar.gz; chown -R 10001:10001 /data'
+  $gwExtract = 'set -e; rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf /backup/gateway-data.tar.gz; chown -R 10001:10001 /data'
   $null = Invoke-Docker @('run', '--rm', '--user', '0', '--entrypoint', 'sh', '-v', "${currentGatewayVolume}:/data", '-v', "${bind}:/backup", $image, '-c', $gwExtract)
   if ($script:LastDockerCode -ne 0) { Die 'Failed to extract the gateway-java archive.' }
-  $rustExtract = 'rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf /backup/rust-index-data.tar.gz; chown -R 10001:10001 /data'
+  $rustExtract = 'set -e; rm -rf /data/* /data/.[!.]* /data/..?* 2>/dev/null || true; tar -C /data -xzf /backup/rust-index-data.tar.gz; chown -R 10001:10001 /data'
   $null = Invoke-Docker @('run', '--rm', '--user', '0', '--entrypoint', 'sh', '-v', "${currentRustVolume}:/data", '-v', "${bind}:/backup", $image, '-c', $rustExtract)
   if ($script:LastDockerCode -ne 0) { Die 'Failed to extract the engine-rust archive.' }
   if ($script:HasOllama) {
-    $ollamaExtract = 'rm -rf /root/.ollama/* /root/.ollama/.[!.]* /root/.ollama/..?* 2>/dev/null || true; tar -C /root/.ollama -xzf /backup/ollama-data.tar.gz'
+    $ollamaExtract = 'set -e; rm -rf /root/.ollama/* /root/.ollama/.[!.]* /root/.ollama/..?* 2>/dev/null || true; tar -C /root/.ollama -xzf /backup/ollama-data.tar.gz'
     $null = Invoke-Docker @('run', '--rm', '--user', '0', '--entrypoint', 'sh', '-v', "${currentOllamaVolume}:/root/.ollama", '-v', "${bind}:/backup", $image, '-c', $ollamaExtract)
     if ($script:LastDockerCode -ne 0) { Die 'Failed to extract the ollama archive.' }
   }
