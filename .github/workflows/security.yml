@@ -56,6 +56,7 @@ jobs:
           category: trivy-fs
 
       - name: Misconfiguration scan (Dockerfiles and configs)
+        if: always()
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
@@ -77,6 +78,7 @@ jobs:
           category: trivy-config
 
       - name: Generate CycloneDX SBOM
+        if: always()
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
@@ -90,6 +92,7 @@ jobs:
           trivyignores: .trivyignore
 
       - name: Upload CycloneDX SBOM
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ragv2-sbom
