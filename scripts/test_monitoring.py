@@ -108,32 +108,70 @@ class MonitoringAssetsTest(unittest.TestCase):
                 f"inline bearer token in prometheus.yml: {line}",
             )
 
+    EXPECTED_SEVERITY = {
+        "RagServiceDown": "critical",
+        "RagGatewayHigh5xxRate": "warning",
+        "RagGatewayHighLatencyP95": "warning",
+        "RagIngestQueueBacklog": "warning",
+        "RagIngestJobFailures": "warning",
+        "RagUpstreamFailures": "warning",
+    }
+
+    def alert_blocks(self) -> dict:
+        # Split alerts.yml into one block per `- alert:` rule so every
+        # assertion below is per-rule, never vacuous global text counts.
+        matches = list(re.finditer(r"(?m)^\s*- alert:\s*(\w+)\s*$", self.alerts))
+        blocks = {}
+        for i, match in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(self.alerts)
+            blocks[match.group(1)] = self.alerts[match.start() : end]
+        return blocks
+
     def test_alert_names_group_and_labels(self) -> None:
-        text = self.alerts
-        self.assertIn("groups:", text)
-        self.assertIn("name: ragv2", text)
-        for name in REQUIRED_ALERTS:
-            self.assertIn(f"alert: {name}", text, name)
-        for label in ("severity:", "summary:", "description:"):
-            self.assertGreaterEqual(text.count(label), len(REQUIRED_ALERTS), label)
-        self.assertIn("severity: critical", text)
+        self.assertIn("groups:", self.alerts)
+        self.assertIn("name: ragv2", self.alerts)
+        blocks = self.alert_blocks()
+        self.assertEqual(set(blocks), set(REQUIRED_ALERTS))
+        for name, block in blocks.items():
+            self.assertIn(f"alert: {name}", block, name)
+            self.assertIn(f"severity: {self.EXPECTED_SEVERITY[name]}", block, name)
+            self.assertIn("summary:", block, name)
+            self.assertIn("description:", block, name)
+            self.assertIn(f"expr: {EXPECTED_EXPRESSIONS[name]}", block, name)
 
     def test_alert_expressions_exact(self) -> None:
         for name, expr in EXPECTED_EXPRESSIONS.items():
             self.assertIn(f"expr: {expr}", self.alerts, name)
 
     def test_alert_metric_whitelist_and_labels(self) -> None:
-        referenced = set(
-            re.findall(r"\b(?:rag|http)_[a-z0-9_]*", self.alerts)
-        )
-        referenced.add("up")  # Prometheus-added synthetic metric.
-        unexpected = referenced - METRIC_WHITELIST
-        self.assertEqual(unexpected, set(), "alerts reference non-exported metrics")
-        for metric in METRIC_WHITELIST - {"up"}:
-            self.assertIn(metric, self.alerts, metric)
-        # Label names used must match the gateway export contract.
-        for label in ("status", "uri", "le", "outcome"):
-            self.assertIn(label, self.alerts, label)
+        expr_lines = [
+            line.strip()
+            for line in self.alerts.splitlines()
+            if line.strip().startswith("expr:")
+        ]
+        self.assertEqual(len(expr_lines), len(REQUIRED_ALERTS))
+        exprs_text = "\n".join(expr_lines)
+        # Structural label checks (exact PromQL fragments, not substrings
+        # that could match unrelated prose).
+        for fragment in (
+            'status=~"5.."',
+            "sum by (le)",
+            'uri!~"/metrics.*"',
+            'outcome="failed"',
+        ):
+            self.assertIn(fragment, exprs_text, fragment)
+        self.assertIn("up == 0", exprs_text)
+        # Every rag_*/http_* metric referenced in expressions must be in
+        # the exported whitelist, and every whitelisted service metric
+        # must actually be referenced (exact set equality in both
+        # directions, so stray or missing names both fail).
+        referenced = set(re.findall(r"\b(?:rag|http)_[a-z0-9_]*", exprs_text))
+        self.assertEqual(referenced, METRIC_WHITELIST - {"up"})
+        # Any other underscored identifier in an expression must be a
+        # known PromQL function, never an unexported metric.
+        underscored = set(re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", exprs_text))
+        allowed_functions = {"histogram_quantile", "clamp_min"}
+        self.assertEqual(underscored - METRIC_WHITELIST - allowed_functions, set())
 
     def test_alert_metrics_match_gateway_exposition_test(self) -> None:
         # The live gateway exposition test asserts the same metric+label

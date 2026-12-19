@@ -5,12 +5,11 @@
 #
 # Gateway metrics token: when RAG_METRICS_TOKEN is set on gateway-java,
 # /metrics requires a bearer token. Supply it through a credentials file
-# (never inline in this file), for example by uncommenting:
-#   authorization:
-#     credentials_file: /etc/prometheus/ragv2-metrics-token
-# The credentials file holds the RAG_METRICS_TOKEN value only and must be
-# readable solely by Prometheus. With local exposure and no token set, the
-# gateway job below needs no authorization block.
+# (never inline in this file); see the commented authorization example
+# under the gateway-java job below. The credentials file holds the
+# RAG_METRICS_TOKEN value only and must be readable solely by Prometheus.
+# With local exposure and no token set, the gateway job needs no
+# authorization block.
 
 global:
   scrape_interval: 15s
@@ -19,6 +18,8 @@ global:
 scrape_configs:
   - job_name: gateway-java
     metrics_path: /metrics
+    # authorization:
+    #   credentials_file: /etc/prometheus/ragv2-metrics-token
     static_configs:
       - targets: ["gateway-java:8080"]
 
