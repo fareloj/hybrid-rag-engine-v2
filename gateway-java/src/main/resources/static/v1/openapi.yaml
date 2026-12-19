@@ -487,7 +487,10 @@ paths:
         and finish_reason "stop" plus usage when available; then data: [DONE]. All chunks share
         the same id, created and model; the streaming model is the requested model when
         non-blank else "ragv2" (upstream model arrives only in the internal done event and is
-        not used for chunk models). On upstream error after streaming started the server emits
+        not used for chunk models; the upstream stream must terminate with [DONE], and EOF
+        without [DONE] is treated as a truncated/error stream rather than a successful done;
+        empty or missing upstream model metadata falls back to the configured model). On
+        upstream error after streaming started the server emits
         data: {"error":{"message":"Upstream generation failed.","type":"server_error","code":
         "upstream_unavailable"}} followed by data: [DONE] (no finish chunk; details are logged
         without secrets) and a client disconnect stops silently without error data, finish
