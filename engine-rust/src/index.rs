@@ -30,6 +30,8 @@ struct StoredChunk {
     index: usize,
     text: String,
     vector: Vec<f32>,
+    #[serde(default)]
+    metadata: HashMap<String, String>,
     #[serde(skip)]
     norm: f64,
     #[serde(skip)]
@@ -85,6 +87,57 @@ fn validate_tenant_id(tenant_id: &str) -> Result<(), IndexError> {
     }
 }
 
+const MAX_METADATA_ENTRIES: usize = 32;
+const MAX_METADATA_KEY_LEN: usize = 64;
+const MAX_METADATA_VALUE_CHARS: usize = 256;
+const MAX_METADATA_JSON_BYTES: usize = 4096;
+
+fn is_valid_metadata_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_METADATA_KEY_LEN
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn validate_metadata_map(
+    metadata: &HashMap<String, String>,
+    label: &str,
+) -> Result<(), IndexError> {
+    if metadata.len() > MAX_METADATA_ENTRIES {
+        return Err(IndexError::BadRequest(format!(
+            "{label} must not contain more than {MAX_METADATA_ENTRIES} entries."
+        )));
+    }
+    for (key, value) in metadata {
+        if !is_valid_metadata_key(key) {
+            return Err(IndexError::BadRequest(format!(
+                "Invalid {label} key. Keys must match ^[A-Za-z0-9._-]{{1,64}}$."
+            )));
+        }
+        if value.chars().count() > MAX_METADATA_VALUE_CHARS {
+            return Err(IndexError::BadRequest(format!(
+                "{label} values must be at most {MAX_METADATA_VALUE_CHARS} characters."
+            )));
+        }
+        if value.chars().any(|c| c.is_control()) {
+            return Err(IndexError::BadRequest(format!(
+                "{label} values must not contain control characters."
+            )));
+        }
+    }
+    let serialized_len = serde_json::to_string(metadata)
+        .map_err(|_| IndexError::BadRequest(format!("Invalid {label}.")))?
+        .len();
+    if serialized_len > MAX_METADATA_JSON_BYTES {
+        return Err(IndexError::BadRequest(format!(
+            "{label} exceeds maximum serialized size of {MAX_METADATA_JSON_BYTES} bytes."
+        )));
+    }
+    Ok(())
+}
+
 impl HybridIndex {
     pub fn new(storage_path: Option<PathBuf>) -> Result<Self, IndexError> {
         let mut idx = Self {
@@ -115,10 +168,12 @@ impl HybridIndex {
 
     pub fn upsert_document(&mut self, request: IndexRequest) -> Result<usize, IndexError> {
         validate_tenant_id(&request.tenant_id)?;
+        validate_metadata_map(&request.metadata, "metadata")?;
         let tenant_id = request.tenant_id.clone();
         let doc_id = request.doc_id.clone();
         let filename = request.filename.clone();
         let dim = request.dim;
+        let metadata = request.metadata;
         let inputs = request.chunks;
         if doc_id.trim().is_empty() {
             return Err(IndexError::BadRequest("doc_id must not be empty".into()));
@@ -167,6 +222,7 @@ impl HybridIndex {
                 tenant_id.clone(),
                 doc_id.clone(),
                 filename.clone(),
+                metadata.clone(),
                 input,
             ));
         }
@@ -225,12 +281,19 @@ impl HybridIndex {
 
     pub fn search(&self, request: &SearchRequest) -> Result<Vec<SearchHit>, IndexError> {
         validate_tenant_id(&request.tenant_id)?;
+        if let Some(filters) = request.metadata_filters.as_ref() {
+            validate_metadata_map(filters, "metadata_filters")?;
+        }
         let tenant_id = request.tenant_id.as_str();
         let query_text = request.query_text.as_str();
         let query_vector = request.query_vector.as_deref();
         let top_k = request.top_k.unwrap_or(5);
         let mode = request.mode;
         let doc_ids = request.doc_ids.as_deref();
+        let metadata_filters = request
+            .metadata_filters
+            .as_ref()
+            .filter(|filters| !filters.is_empty());
         let k = top_k.clamp(1, 50);
         if self.chunks.is_empty() {
             return Ok(Vec::new());
@@ -273,6 +336,11 @@ impl HybridIndex {
                     && filter
                         .as_ref()
                         .is_none_or(|set| set.contains(c.doc_id.as_str()))
+                    && metadata_filters.is_none_or(|filters| {
+                        filters
+                            .iter()
+                            .all(|(key, value)| c.metadata.get(key) == Some(value))
+                    })
             })
             .map(|(i, _)| i)
             .collect();
@@ -542,6 +610,7 @@ fn build_stored_chunk(
     tenant_id: String,
     doc_id: String,
     filename: String,
+    metadata: HashMap<String, String>,
     input: IndexChunkInput,
 ) -> StoredChunk {
     let norm = l2_norm(&input.vector);
@@ -554,6 +623,7 @@ fn build_stored_chunk(
         index: input.index,
         text: input.text,
         vector: input.vector,
+        metadata,
         norm,
         term_freqs,
         token_len,
@@ -1118,5 +1188,336 @@ mod tests {
                 got: 3
             })
         );
+    }
+
+    fn search_vector_with_filters(
+        idx: &HybridIndex,
+        tenant_id: &str,
+        filters: Option<HashMap<String, String>>,
+    ) -> Vec<SearchHit> {
+        idx.search(&SearchRequest {
+            tenant_id: tenant_id.into(),
+            query_text: "alpha".into(),
+            query_vector: Some(vec![1.0, 0.0]),
+            top_k: Some(10),
+            mode: SearchMode::Vector,
+            metadata_filters: filters,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn metadata_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn metadata_persists_across_snapshot_reload_for_every_chunk() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        {
+            let mut idx = HybridIndex::new(Some(path.clone())).unwrap();
+            idx.upsert_document(IndexRequest {
+                doc_id: "meta-doc".into(),
+                filename: "meta.md".into(),
+                dim: 2,
+                chunks: vec![
+                    sample_chunk("c1", 0, "alpha one", vec![1.0, 0.0]),
+                    sample_chunk("c2", 1, "alpha two", vec![0.0, 1.0]),
+                ],
+                metadata: metadata_map(&[("source", "faq"), ("tag", "warranty")]),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+
+        let reloaded = HybridIndex::new(Some(path)).unwrap();
+        let hits = search_vector_with_filters(
+            &reloaded,
+            "default",
+            Some(metadata_map(&[("source", "faq")])),
+        );
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|hit| hit.chunk_id == "c1"));
+        assert!(hits.iter().any(|hit| hit.chunk_id == "c2"));
+
+        let and_hits = search_vector_with_filters(
+            &reloaded,
+            "default",
+            Some(metadata_map(&[("source", "faq"), ("tag", "warranty")])),
+        );
+        assert_eq!(and_hits.len(), 2);
+    }
+
+    #[test]
+    fn legacy_snapshot_without_metadata_loads_as_empty_metadata() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        fs::write(
+            &path,
+            r#"{"embedding_dim":2,"chunks":[{"chunk_id":"c1","doc_id":"old","filename":"old.md","index":0,"text":"legacy metadata","vector":[1.0,0.0]}]}"#,
+        )
+        .unwrap();
+
+        let idx = HybridIndex::new(Some(path)).unwrap();
+        assert_eq!(search_vector_with_filters(&idx, "default", None).len(), 1);
+        assert_eq!(
+            search_vector_with_filters(&idx, "default", Some(HashMap::new())).len(),
+            1
+        );
+        assert!(search_vector_with_filters(
+            &idx,
+            "default",
+            Some(metadata_map(&[("source", "faq")]))
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn metadata_filters_require_all_keys_and_exclude_missing_or_mismatched_metadata() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "doc-legal-gold".into(),
+            filename: "a.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c1", 0, "alpha one", vec![1.0, 0.0])],
+            metadata: metadata_map(&[("dept", "legal"), ("tier", "gold")]),
+            ..Default::default()
+        })
+        .unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "doc-legal".into(),
+            filename: "b.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c2", 0, "alpha two", vec![1.0, 0.0])],
+            metadata: metadata_map(&[("dept", "legal")]),
+            ..Default::default()
+        })
+        .unwrap();
+        idx.upsert_document(IndexRequest {
+            doc_id: "doc-plain".into(),
+            filename: "c.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c3", 0, "alpha three", vec![1.0, 0.0])],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let all_none: Vec<String> = search_vector_with_filters(&idx, "default", None)
+            .into_iter()
+            .map(|hit| hit.chunk_id)
+            .collect();
+        let all_empty: Vec<String> =
+            search_vector_with_filters(&idx, "default", Some(HashMap::new()))
+                .into_iter()
+                .map(|hit| hit.chunk_id)
+                .collect();
+        assert_eq!(all_none.len(), 3);
+        assert_eq!(all_none, all_empty);
+
+        let legal: Vec<String> =
+            search_vector_with_filters(&idx, "default", Some(metadata_map(&[("dept", "legal")])))
+                .into_iter()
+                .map(|hit| hit.chunk_id)
+                .collect();
+        assert_eq!(legal.len(), 2);
+        assert!(legal.contains(&"c1".to_string()));
+        assert!(legal.contains(&"c2".to_string()));
+        assert!(!legal.contains(&"c3".to_string()));
+
+        let legal_gold = search_vector_with_filters(
+            &idx,
+            "default",
+            Some(metadata_map(&[("dept", "legal"), ("tier", "gold")])),
+        );
+        assert_eq!(legal_gold.len(), 1);
+        assert_eq!(legal_gold[0].chunk_id, "c1");
+
+        assert!(search_vector_with_filters(
+            &idx,
+            "default",
+            Some(metadata_map(&[("dept", "legal"), ("tier", "silver")])),
+        )
+        .is_empty());
+        assert!(search_vector_with_filters(
+            &idx,
+            "default",
+            Some(metadata_map(&[("missing", "x")])),
+        )
+        .is_empty());
+        assert!(search_vector_with_filters(
+            &idx,
+            "default",
+            Some(metadata_map(&[("dept", "LEGAL")])),
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn metadata_filters_isolate_same_doc_id_across_tenants_and_follow_replace() {
+        let mut idx = HybridIndex::new(None).unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-a".into(),
+            doc_id: "same".into(),
+            filename: "a.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("ca", 0, "alpha a", vec![1.0, 0.0])],
+            metadata: metadata_map(&[("source", "a")]),
+            ..Default::default()
+        })
+        .unwrap();
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-b".into(),
+            doc_id: "same".into(),
+            filename: "b.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("cb", 0, "alpha b", vec![1.0, 0.0])],
+            metadata: metadata_map(&[("source", "b")]),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let a_source_a =
+            search_vector_with_filters(&idx, "tenant-a", Some(metadata_map(&[("source", "a")])));
+        assert_eq!(a_source_a.len(), 1);
+        assert_eq!(a_source_a[0].chunk_id, "ca");
+        assert!(search_vector_with_filters(
+            &idx,
+            "tenant-a",
+            Some(metadata_map(&[("source", "b")])),
+        )
+        .is_empty());
+
+        let b_source_b =
+            search_vector_with_filters(&idx, "tenant-b", Some(metadata_map(&[("source", "b")])));
+        assert_eq!(b_source_b.len(), 1);
+        assert_eq!(b_source_b[0].chunk_id, "cb");
+        assert!(search_vector_with_filters(
+            &idx,
+            "tenant-b",
+            Some(metadata_map(&[("source", "a")])),
+        )
+        .is_empty());
+
+        idx.upsert_document(IndexRequest {
+            tenant_id: "tenant-a".into(),
+            doc_id: "same".into(),
+            filename: "a.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("ca2", 0, "alpha replaced", vec![1.0, 0.0])],
+            metadata: metadata_map(&[("source", "new")]),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(search_vector_with_filters(
+            &idx,
+            "tenant-a",
+            Some(metadata_map(&[("source", "a")])),
+        )
+        .is_empty());
+        let replaced =
+            search_vector_with_filters(&idx, "tenant-a", Some(metadata_map(&[("source", "new")])));
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].chunk_id, "ca2");
+        let b_still =
+            search_vector_with_filters(&idx, "tenant-b", Some(metadata_map(&[("source", "b")])));
+        assert_eq!(b_still.len(), 1);
+        assert_eq!(b_still[0].chunk_id, "cb");
+    }
+
+    fn metadata_at_serialized_size(target_bytes: usize) -> HashMap<String, String> {
+        let mut metadata = HashMap::new();
+        let key_len = 3;
+        let entry_count = 16;
+        let base = 2 + (entry_count - 1) + entry_count * (key_len + 5);
+        let other_value_len = 247;
+        let last_value_len = target_bytes - base - (entry_count - 1) * other_value_len;
+        for i in 0..(entry_count - 1) {
+            metadata.insert(format!("k{i:02}"), "a".repeat(other_value_len));
+        }
+        metadata.insert(
+            format!("k{:02}", entry_count - 1),
+            "a".repeat(last_value_len),
+        );
+        metadata
+    }
+
+    #[test]
+    fn metadata_fields_have_serde_defaults_and_validate_limits() {
+        let req: IndexRequest =
+            serde_json::from_str(r#"{"doc_id":"d","filename":"f","dim":2,"chunks":[]}"#).unwrap();
+        assert!(req.metadata.is_empty());
+        let req: SearchRequest = serde_json::from_str(r#"{"query_text":"q"}"#).unwrap();
+        assert_eq!(req.metadata_filters, None);
+        let req: SearchRequest =
+            serde_json::from_str(r#"{"query_text":"q","metadata_filters":null}"#).unwrap();
+        assert_eq!(req.metadata_filters, None);
+        let req: SearchRequest =
+            serde_json::from_str(r#"{"query_text":"q","metadata_filters":{"a":"b"}}"#).unwrap();
+        assert_eq!(
+            req.metadata_filters
+                .as_ref()
+                .and_then(|filters| filters.get("a"))
+                .map(String::as_str),
+            Some("b")
+        );
+        assert!(IndexRequest::default().metadata.is_empty());
+        assert!(SearchRequest::default().metadata_filters.is_none());
+
+        let mut idx = HybridIndex::new(None).unwrap();
+        let mut too_many = HashMap::new();
+        for i in 0..33 {
+            too_many.insert(format!("k{i}"), "v".to_string());
+        }
+        let long_value = "a".repeat(257);
+        let mut invalid_metadata = vec![
+            too_many,
+            metadata_map(&[("bad key", "v")]),
+            metadata_map(&[("k", long_value.as_str())]),
+            metadata_map(&[("k", "a\u{0001}b")]),
+            metadata_at_serialized_size(4097),
+        ];
+        for metadata in invalid_metadata.drain(..) {
+            let result = idx.upsert_document(IndexRequest {
+                doc_id: "d".into(),
+                filename: "f.md".into(),
+                dim: 2,
+                chunks: vec![sample_chunk("c1", 0, "alpha", vec![1.0, 0.0])],
+                metadata,
+                ..Default::default()
+            });
+            assert!(
+                matches!(result, Err(IndexError::BadRequest(_))),
+                "expected BadRequest, got {result:?}"
+            );
+        }
+        assert_eq!(idx.chunk_count(), 0);
+
+        let at_limit = metadata_at_serialized_size(4096);
+        assert_eq!(serde_json::to_string(&at_limit).unwrap().len(), 4096);
+        idx.upsert_document(IndexRequest {
+            doc_id: "d".into(),
+            filename: "f.md".into(),
+            dim: 2,
+            chunks: vec![sample_chunk("c1", 0, "alpha", vec![1.0, 0.0])],
+            metadata: at_limit.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            search_vector_with_filters(&idx, "default", Some(at_limit)).len(),
+            1
+        );
+
+        let invalid_filter = idx.search(&SearchRequest {
+            query_text: "alpha".into(),
+            mode: SearchMode::Bm25,
+            metadata_filters: Some(metadata_map(&[("bad key", "v")])),
+            ..Default::default()
+        });
+        assert!(matches!(invalid_filter, Err(IndexError::BadRequest(_))));
     }
 }

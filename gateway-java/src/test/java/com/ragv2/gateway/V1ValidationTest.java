@@ -459,6 +459,9 @@ class V1ValidationTest {
                 json(Map.of("question", "hi", "doc_ids", List.of(123))),
                 json(Map.of("question", "hi", "doc_ids", Collections.singletonList(null))),
                 json(Map.of("question", "hi", "doc_ids", List.of(""))),
+                "{\"question\":\"hi\",\"metadata_filters\":[]}",
+                "{\"question\":\"hi\",\"metadata_filters\":{\"k\":1}}",
+                "{\"question\":\"hi\",\"metadata_filters\":{\"bad key\":\"v\"}}",
                 "{broken",
                 "[]"
         );

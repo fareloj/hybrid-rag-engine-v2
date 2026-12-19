@@ -25,8 +25,12 @@ public final class V1Dtos {
             String question,
             @JsonProperty("top_k") Integer topK,
             String mode,
-            @JsonProperty("doc_ids") List<String> docIds
+            @JsonProperty("doc_ids") List<String> docIds,
+            @JsonProperty("metadata_filters") Map<String, String> metadataFilters
     ) {
+        public QueryRequest(String question, Integer topK, String mode, List<String> docIds) {
+            this(question, topK, mode, docIds, null);
+        }
     }
 
     public record IngestResponse(

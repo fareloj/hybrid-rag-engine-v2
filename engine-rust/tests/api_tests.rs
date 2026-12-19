@@ -256,3 +256,114 @@ async fn tenant_routes_isolate_tenants_and_reject_invalid_tenant() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health_val["document_count"], 1);
 }
+
+#[tokio::test]
+async fn metadata_routes_filter_and_reject_invalid_metadata() {
+    let app = build_app(None).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/index",
+        Some(json!({
+            "doc_id": "meta-1",
+            "filename": "meta.md",
+            "dim": 2,
+            "metadata": {"dept": "legal", "tier": "gold"},
+            "chunks": [
+                {"chunk_id": "c1", "index": 0, "text": "alpha legal", "vector": [1.0, 0.0]}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/index",
+        Some(json!({
+            "doc_id": "plain-1",
+            "filename": "plain.md",
+            "dim": 2,
+            "chunks": [
+                {"chunk_id": "c2", "index": 0, "text": "alpha plain", "vector": [0.0, 1.0]}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let search = |filters: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let mut body = json!({
+                "query_text": "alpha",
+                "query_vector": [1.0, 0.0],
+                "top_k": 5,
+                "mode": "vector"
+            });
+            if !filters.is_null() {
+                body["metadata_filters"] = filters;
+            }
+            send_json(&app, Method::POST, "/search", Some(body)).await
+        }
+    };
+
+    let (status, val) = search(json!({"dept": "legal"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let hits: SearchResponse = serde_json::from_value(val).unwrap();
+    assert_eq!(hits.results.len(), 1);
+    assert_eq!(hits.results[0].doc_id, "meta-1");
+
+    let (status, val) = search(json!({"dept": "legal", "tier": "silver"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let hits: SearchResponse = serde_json::from_value(val).unwrap();
+    assert!(hits.results.is_empty());
+
+    let (status, val) = search(json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let hits: SearchResponse = serde_json::from_value(val).unwrap();
+    assert_eq!(hits.results.len(), 2);
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/search",
+        Some(json!({
+            "query_text": "alpha",
+            "query_vector": [1.0, 0.0],
+            "top_k": 5,
+            "mode": "vector",
+            "metadata_filters": {"bad key": "v"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err["detail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("metadata_filters"));
+
+    let (status, err) = send_json(
+        &app,
+        Method::POST,
+        "/index",
+        Some(json!({
+            "doc_id": "bad-meta",
+            "filename": "bad.md",
+            "dim": 2,
+            "metadata": {"bad key": "v"},
+            "chunks": [
+                {"chunk_id": "c3", "index": 0, "text": "alpha", "vector": [1.0, 0.0]}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err["detail"].as_str().unwrap_or("").contains("metadata"));
+
+    let (status, health_val) = send_json(&app, Method::GET, "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health_val["chunk_count"], 2);
+}

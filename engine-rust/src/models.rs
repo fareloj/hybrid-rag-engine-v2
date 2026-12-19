@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 pub fn default_tenant() -> String {
@@ -50,6 +52,8 @@ pub struct IndexRequest {
     pub filename: String,
     pub dim: usize,
     pub chunks: Vec<IndexChunkInput>,
+    #[serde(default)]
+    pub metadata: HashMap<String, String>,
 }
 
 impl Default for IndexRequest {
@@ -60,6 +64,7 @@ impl Default for IndexRequest {
             filename: String::new(),
             dim: 0,
             chunks: Vec::new(),
+            metadata: HashMap::new(),
         }
     }
 }
@@ -96,6 +101,8 @@ pub struct SearchRequest {
     #[serde(default)]
     pub mode: SearchMode,
     pub doc_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub metadata_filters: Option<HashMap<String, String>>,
 }
 
 impl Default for SearchRequest {
@@ -107,6 +114,7 @@ impl Default for SearchRequest {
             top_k: None,
             mode: SearchMode::Hybrid,
             doc_ids: None,
+            metadata_filters: None,
         }
     }
 }

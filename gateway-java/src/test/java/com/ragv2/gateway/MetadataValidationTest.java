@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -230,5 +231,97 @@ class MetadataValidationTest {
         Map<String, String> map = new LinkedHashMap<>();
         node.fields().forEachRemaining(e -> map.put(e.getKey(), e.getValue().asText()));
         return map;
+    }
+
+    @Test
+    void validateMetadataFilterTreatsMissingNullAndEmptyObjectAsAbsent() {
+        assertThat(V1Validation.validateMetadataFilter(null)).isNull();
+        assertThat(V1Validation.validateMetadataFilter(MAPPER.nullNode())).isNull();
+        assertThat(V1Validation.validateMetadataFilter(tree("{}"))).isNull();
+    }
+
+    @Test
+    void validateMetadataFilterAcceptsFlatStringMapAndRejectsInvalidShapes() {
+        Map<String, String> expected = new LinkedHashMap<>();
+        expected.put("z-key.1_A", "first");
+        expected.put("other", "caf\u00e9 value");
+        expected.put("empty", "");
+        Map<String, String> parsed = V1Validation.validateMetadataFilter(tree(
+                "{\"z-key.1_A\":\"first\",\"other\":\"caf\\u00e9 value\",\"empty\":\"\"}"
+        ));
+        assertThat(parsed).containsExactlyEntriesOf(expected);
+        assertThatThrownBy(() -> parsed.put("x", "y")).isInstanceOf(UnsupportedOperationException.class);
+
+        String[] invalidShapes = {
+                "[]",
+                "\"text\"",
+                "123",
+                "true",
+                "{\"k\":123}",
+                "{\"k\":true}",
+                "{\"k\":null}",
+                "{\"k\":[]}",
+                "{\"k\":{}}"
+        };
+        for (String raw : invalidShapes) {
+            assertThatThrownBy(() -> V1Validation.validateMetadataFilter(tree(raw)))
+                    .as("filters %s", raw)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
+    @Test
+    void validateMetadataFilterEnforcesEntryKeyValueAndSerializedSizeLimits() {
+        ObjectNode thirtyTwo = MAPPER.createObjectNode();
+        for (int i = 0; i < 32; i++) {
+            thirtyTwo.put("k" + i, "v");
+        }
+        assertThat(V1Validation.validateMetadataFilter(thirtyTwo)).hasSize(32);
+        ObjectNode thirtyThree = thirtyTwo.deepCopy();
+        thirtyThree.put("k32", "v");
+        assertThatThrownBy(() -> V1Validation.validateMetadataFilter(thirtyThree))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("32");
+
+        String key64 = "A".repeat(64);
+        assertThat(V1Validation.validateMetadataFilter(tree("{\"" + key64 + "\":\"v\"}")))
+                .containsEntry(key64, "v");
+        for (String key : List.of("a".repeat(65), "bad key", "bad/key", "caf\u00e9", "")) {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put(key, "v");
+            assertThatThrownBy(() -> V1Validation.validateMetadataFilter(node))
+                    .as("key %s", key)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        ObjectNode maxValue = MAPPER.createObjectNode();
+        maxValue.put("k", "a".repeat(256));
+        assertThat(V1Validation.validateMetadataFilter(maxValue)).containsEntry("k", "a".repeat(256));
+        ObjectNode longValue = MAPPER.createObjectNode();
+        longValue.put("k", "a".repeat(257));
+        assertThatThrownBy(() -> V1Validation.validateMetadataFilter(longValue))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("256");
+        for (String control : List.of("a\u0000b", "a\u0001b", "a\nb", "a\u007fb", "a\u0085b")) {
+            ObjectNode node = MAPPER.createObjectNode();
+            node.put("k", control);
+            assertThatThrownBy(() -> V1Validation.validateMetadataFilter(node))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+
+        ObjectNode atLimit = boundaryNode(4096, 'a');
+        assertThat(V1Validation.validateMetadataFilter(atLimit)).hasSize(16);
+        ObjectNode overLimit = boundaryNode(4097, 'a');
+        assertThatThrownBy(() -> V1Validation.validateMetadataFilter(overLimit))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("4096");
+
+        ObjectNode multibyte = MAPPER.createObjectNode();
+        for (int i = 0; i < 10; i++) {
+            multibyte.put("k" + i, "\u00e9".repeat(250));
+        }
+        assertThatThrownBy(() -> V1Validation.validateMetadataFilter(multibyte))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("4096");
     }
 }

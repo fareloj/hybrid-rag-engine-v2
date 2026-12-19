@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -589,6 +590,114 @@ class V1ApiTest {
         assertThat(requests.get(3).topK()).isEqualTo(5);
         assertThat(requests.get(3).mode()).isEqualTo("bm25");
         verify(aiPythonClient, times(3)).embed(anyList());
+    }
+
+    private static Map<String, String> metadataFilterAtSize(int targetBytes) {
+        Map<String, String> filters = new LinkedHashMap<>();
+        int base = 2 + 15 + 16 * (3 + 5);
+        int last = targetBytes - base - 15 * 247;
+        for (int i = 0; i < 15; i++) {
+            filters.put(String.format("k%02d", i), "a".repeat(247));
+        }
+        filters.put("k15", "a".repeat(last));
+        return filters;
+    }
+
+    @Test
+    void queryWithMetadataFiltersForwardsToEngineAndRejectsInvalidFilters() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        postJson("/v1/query",
+                "{\"question\":\"filtered?\",\"metadata_filters\":{\"source\":\"faq\",\"tier\":\"gold\"}}", 200);
+        postJson("/v1/query", "{\"question\":\"filtered?\",\"metadata_filters\":null}", 200);
+        postJson("/v1/query", "{\"question\":\"filtered?\",\"metadata_filters\":{}}", 200);
+
+        Map<String, String> boundary = metadataFilterAtSize(4096);
+        String boundaryBody = MAPPER.writeValueAsString(Map.of("question", "boundary?", "metadata_filters", boundary));
+        assertThat(MAPPER.writeValueAsString(boundary)).hasSize(4096);
+        postJson("/v1/query", boundaryBody, 200);
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient, times(4)).search(captor.capture());
+        List<Dtos.SearchRequest> requests = captor.getAllValues();
+
+        assertThat(requests.get(0).metadataFilters())
+                .containsEntry("source", "faq")
+                .containsEntry("tier", "gold");
+        assertThat(requests.get(1).metadataFilters()).isNull();
+        assertThat(requests.get(2).metadataFilters()).isNull();
+        assertThat(requests.get(3).metadataFilters()).hasSize(16).containsEntry("k15", "a".repeat(246));
+
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(requests.get(0)));
+        assertThat(engineJson.has("metadata_filters")).isTrue();
+        assertThat(engineJson.path("metadata_filters").path("source").asText()).isEqualTo("faq");
+        assertThat(engineJson.path("metadata_filters").path("tier").asText()).isEqualTo("gold");
+        JsonNode nullFilterJson = MAPPER.readTree(MAPPER.writeValueAsString(requests.get(1)));
+        assertThat(nullFilterJson.has("metadata_filters")).isTrue();
+        assertThat(nullFilterJson.path("metadata_filters").isNull()).isTrue();
+
+        List<String> invalidBodies = new ArrayList<>(List.of(
+                "{\"question\":\"q\",\"metadata_filters\":[]}",
+                "{\"question\":\"q\",\"metadata_filters\":\"x\"}",
+                "{\"question\":\"q\",\"metadata_filters\":1}",
+                "{\"question\":\"q\",\"metadata_filters\":true}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":1}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":null}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":true}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":[]}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":{}}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"bad key\":\"v\"}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":\"" + "a".repeat(257) + "\"}}",
+                "{\"question\":\"q\",\"metadata_filters\":{\"k\":\"a\\u0001b\"}}"
+        ));
+        StringBuilder tooMany = new StringBuilder("{\"question\":\"q\",\"metadata_filters\":{");
+        for (int i = 0; i < 33; i++) {
+            if (i > 0) {
+                tooMany.append(',');
+            }
+            tooMany.append("\"k").append(i).append("\":\"v\"");
+        }
+        tooMany.append("}}");
+        invalidBodies.add(tooMany.toString());
+        Map<String, String> overBoundary = metadataFilterAtSize(4097);
+        assertThat(MAPPER.writeValueAsString(overBoundary)).hasSize(4097);
+        invalidBodies.add(MAPPER.writeValueAsString(Map.of("question", "q", "metadata_filters", overBoundary)));
+
+        for (String body : invalidBodies) {
+            mockMvc.perform(post("/v1/query")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("validation_error"));
+        }
+        verify(engineRustClient, times(4)).search(any());
+        verify(aiPythonClient, times(4)).embed(anyList());
+    }
+
+    @Test
+    void legacyApiQueryShapeRemainsUnchangedAndIgnoresAdvancedFieldsByDefault() throws Exception {
+        doReturn(new Dtos.SearchResponse(List.of())).when(engineRustClient).search(any());
+
+        MvcResult result = mockMvc.perform(post("/api/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"legacy warranty?\",\"top_k\":3,\"mode\":\"hybrid\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode body = MAPPER.readTree(result.getResponse().getContentAsString());
+        assertThat(fieldNames(body)).contains("answer", "model", "mode", "sources");
+
+        ArgumentCaptor<Dtos.SearchRequest> captor = ArgumentCaptor.forClass(Dtos.SearchRequest.class);
+        verify(engineRustClient).search(captor.capture());
+        Dtos.SearchRequest search = captor.getValue();
+        assertThat(search.queryText()).isEqualTo("legacy warranty?");
+        assertThat(search.topK()).isEqualTo(3);
+        assertThat(search.mode()).isEqualTo("hybrid");
+        assertThat(search.metadataFilters()).isNull();
+
+        JsonNode engineJson = MAPPER.readTree(MAPPER.writeValueAsString(search));
+        assertThat(engineJson.has("metadata_filters")).isTrue();
+        assertThat(engineJson.path("metadata_filters").isNull()).isTrue();
     }
 
     @Test

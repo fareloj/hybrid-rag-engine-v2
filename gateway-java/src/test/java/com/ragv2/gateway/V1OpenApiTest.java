@@ -222,7 +222,7 @@ class V1OpenApiTest {
         assertThat(queryRequest.get("additionalProperties")).isEqualTo(false);
         assertThat(asList(queryRequest.get("required"))).containsExactly("question");
         Map<String, Object> queryProps = asMap(queryRequest.get("properties"));
-        assertThat(queryProps).containsOnlyKeys("question", "top_k", "mode", "doc_ids");
+        assertThat(queryProps).containsOnlyKeys("question", "top_k", "mode", "doc_ids", "metadata_filters");
         assertThat(asMap(queryProps.get("question")).get("maxLength")).isEqualTo(4000);
         assertThat(asMap(queryProps.get("question")).get("minLength")).isEqualTo(1);
         assertThat(asMap(queryProps.get("top_k")).get("default")).isEqualTo(5);
@@ -232,6 +232,10 @@ class V1OpenApiTest {
                 .containsExactly("hybrid", "vector", "bm25");
         assertThat(asMap(queryProps.get("doc_ids")).get("maxItems")).isEqualTo(100);
         assertThat(asMap(asMap(queryProps.get("doc_ids")).get("items")).get("maxLength")).isEqualTo(64);
+        Map<String, Object> filterProps = asMap(queryProps.get("metadata_filters"));
+        assertThat(filterProps.get("type")).isEqualTo("object");
+        assertThat(filterProps.get("maxProperties")).isEqualTo(32);
+        assertThat(asMap(filterProps.get("additionalProperties")).get("maxLength")).isEqualTo(256);
 
         Map<String, Object> queryResponse = mapAt(root, "components", "schemas", "QueryResponse");
         assertThat(asList(queryResponse.get("required")))

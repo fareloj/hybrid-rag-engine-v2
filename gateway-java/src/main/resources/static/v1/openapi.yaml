@@ -141,8 +141,12 @@ paths:
         Returns a lean synchronous answer with cited sources. top_k defaults to 5 and values
         outside 1..20 are clamped (never a 400). mode defaults to hybrid and accepts hybrid,
         vector or bm25. doc_ids filters retrieval (max 100 items, each <= 64 chars) and is not
-        an authorization boundary. Zero hits return 200 with the fallback answer, model null
-        and sources []. Request body is limited to 64 KiB and question to 4000 characters.
+        an authorization boundary. metadata_filters optionally filters by flat document
+        metadata (AND across key/value pairs; at most 32 entries, keys ^[A-Za-z0-9._-]{1,64}$,
+        string values up to 256 characters without ISO control characters, compact JSON up to
+        4096 UTF-8 bytes; JSON null or {} means no filter; tenant-scoped). Zero hits return 200
+        with the fallback answer, model null and sources []. Request body is limited to 64 KiB
+        and question to 4000 characters.
       security:
         - bearerAuth: []
         - apiKeyAuth: []
@@ -492,6 +496,13 @@ components:
           items:
             type: string
             maxLength: 64
+        metadata_filters:
+          type: object
+          maxProperties: 32
+          additionalProperties:
+            type: string
+            maxLength: 256
+          description: "Optional flat metadata filter (AND across all key/value pairs) within the caller's tenant. Same limits as ingest metadata: at most 32 entries, keys ^[A-Za-z0-9._-]{1,64}$, string values up to 256 characters without ISO control characters, compact JSON up to 4096 UTF-8 bytes. JSON null or {} means no filter."
     QueryResponse:
       type: object
       additionalProperties: false

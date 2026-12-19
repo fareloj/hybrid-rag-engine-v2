@@ -456,4 +456,47 @@ class RagOrchestratorTest {
         assertThat(plainIndexBody.path("metadata").isObject()).isTrue();
         assertThat(plainIndexBody.path("metadata").isEmpty()).isTrue();
     }
+
+    @Test
+    void queryForwardsMetadataFiltersInEngineRequestAndDefaultsNullForLegacy() throws Exception {
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[1.0,0.0]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[]}
+                        """));
+
+        Map<String, String> filters = new LinkedHashMap<>();
+        filters.put("source", "faq");
+        orchestrator.query(
+                "tenant-meta",
+                new Dtos.QueryRequest("filtered?", 5, "hybrid", null, filters, null, null, null, null)
+        );
+        RecordedRequest filteredReq = engineRustServer.takeRequest();
+        assertThat(filteredReq.getPath()).isEqualTo("/search");
+        JsonNode filteredBody = MAPPER.readTree(filteredReq.getBody().readUtf8());
+        assertThat(filteredBody.path("tenant_id").asText()).isEqualTo("tenant-meta");
+        assertThat(filteredBody.path("metadata_filters").path("source").asText()).isEqualTo("faq");
+
+        aiPythonServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"vectors":[[1.0,0.0]],"model":"gemini-embedding-2","dim":2}
+                        """));
+        engineRustServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"results":[]}
+                        """));
+
+        orchestrator.query("tenant-meta", new Dtos.QueryRequest("legacy?", 3, "hybrid", null));
+        RecordedRequest legacyReq = engineRustServer.takeRequest();
+        JsonNode legacyBody = MAPPER.readTree(legacyReq.getBody().readUtf8());
+        assertThat(legacyBody.has("metadata_filters")).isTrue();
+        assertThat(legacyBody.path("metadata_filters").isNull()).isTrue();
+    }
 }

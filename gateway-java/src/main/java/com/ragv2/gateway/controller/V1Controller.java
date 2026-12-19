@@ -173,7 +173,12 @@ public class V1Controller {
                 request.question(),
                 request.topK(),
                 request.mode(),
-                request.docIds()
+                request.docIds(),
+                request.metadataFilters(),
+                null,
+                null,
+                null,
+                null
         ));
         List<V1Dtos.Source> sources = new ArrayList<>();
         if (response.sources() != null) {

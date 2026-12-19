@@ -130,10 +130,22 @@ public final class Dtos {
             @JsonProperty("query_vector") List<Double> queryVector,
             @JsonProperty("top_k") int topK,
             String mode,
-            @JsonProperty("doc_ids") List<String> docIds
+            @JsonProperty("doc_ids") List<String> docIds,
+            @JsonProperty("metadata_filters") Map<String, String> metadataFilters
     ) {
+        public SearchRequest(
+                String tenantId,
+                String queryText,
+                List<Double> queryVector,
+                int topK,
+                String mode,
+                List<String> docIds
+        ) {
+            this(tenantId, queryText, queryVector, topK, mode, docIds, null);
+        }
+
         public SearchRequest(String queryText, List<Double> queryVector, int topK, String mode, List<String> docIds) {
-            this("default", queryText, queryVector, topK, mode, docIds);
+            this("default", queryText, queryVector, topK, mode, docIds, null);
         }
     }
 
@@ -173,8 +185,17 @@ public final class Dtos {
             String question,
             @JsonProperty("top_k") Integer topK,
             String mode,
-            @JsonProperty("doc_ids") List<String> docIds
-    ) {}
+            @JsonProperty("doc_ids") List<String> docIds,
+            @JsonProperty("metadata_filters") Map<String, String> metadataFilters,
+            @JsonProperty("vector_weight") Double vectorWeight,
+            @JsonProperty("bm25_weight") Double bm25Weight,
+            @JsonProperty("rerank") String rerank,
+            @JsonProperty("rerank_lambda") Double rerankLambda
+    ) {
+        public QueryRequest(String question, Integer topK, String mode, List<String> docIds) {
+            this(question, topK, mode, docIds, null, null, null, null, null);
+        }
+    }
 
     public record SourceCitation(
             @JsonProperty("citation_id") int citationId,

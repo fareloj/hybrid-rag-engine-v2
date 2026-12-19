@@ -33,7 +33,8 @@ public final class V1Validation {
     private static final int MAX_METADATA_JSON_BYTES = 4096;
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Set<String> INGEST_JSON_FIELDS = Set.of("text", "filename", "doc_id", "metadata");
-    private static final Set<String> QUERY_FIELDS = Set.of("question", "top_k", "mode", "doc_ids");
+    private static final Set<String> QUERY_FIELDS =
+            Set.of("question", "top_k", "mode", "doc_ids", "metadata_filters");
 
     private V1Validation() {
     }
@@ -249,7 +250,8 @@ public final class V1Validation {
             docIds = ids.isEmpty() ? null : ids;
         }
 
-        return new V1Dtos.QueryRequest(question, topK, mode, docIds);
+        Map<String, String> metadataFilters = validateMetadataFilter(body.get("metadata_filters"));
+        return new V1Dtos.QueryRequest(question, topK, mode, docIds, metadataFilters);
     }
 
     public static String validateDocId(String docId) {

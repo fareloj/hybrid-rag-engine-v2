@@ -533,7 +533,8 @@ Request:
   "question": "What is the warranty period?",
   "top_k": 5,
   "mode": "hybrid",
-  "doc_ids": ["faq"]
+  "doc_ids": ["faq"],
+  "metadata_filters": { "source": "faq" }
 }
 ```
 
@@ -541,6 +542,7 @@ Request:
 - `top_k` defaults to `5`; values outside `1..20` are clamped (never a `400`).
 - `mode` is `hybrid` (default), `vector`, or `bm25`. `bm25` skips embedding generation.
 - `doc_ids` is an optional retrieval filter (up to 100 ids, each ≤64 characters). It is **not** an authorization boundary.
+- `metadata_filters` is an optional flat metadata filter, tenant-scoped: matches only documents whose metadata contains every supplied key/value pair (AND). It uses the same limits as ingest metadata (at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, string values up to 256 characters without ISO control characters, compact JSON up to 4096 UTF-8 bytes). JSON `null` or `{}` means no filter.
 - Unknown fields are rejected with `400 validation_error`.
 
 Response:
@@ -690,6 +692,7 @@ Validation highlights:
 - Query `top_k` is clamped to `1..20` (not an error); invalid `mode` is `400`.
 - Unknown JSON fields (including `url`, `callback_url`, and similar) are rejected with `400 validation_error`. URL ingestion, webhooks/callbacks, and CORS are out of scope for this version.
 - Document metadata is optional flat string key/value data: at most 32 entries, keys `^[A-Za-z0-9._-]{1,64}$`, values strings up to 256 characters without ISO control characters, and compact serialized JSON at most 4096 UTF-8 bytes. Omitted or JSON `null` metadata means `{}`. Metadata is tenant-scoped and never visible to other tenants; replacing a document replaces its metadata.
+- Query `metadata_filters` uses the same count/key/value/serialized-size limits; every key/value pair must match (AND). JSON `null` or `{}` means no filter, and a missing key in a document's metadata excludes it. Filters only narrow results within the authenticated tenant.
 - Tenant isolation comes from the authenticated key's tenant (section 9): `doc_ids` is only a retrieval filter within that tenant, not an authorization boundary. With only the legacy key or open-local mode, everything belongs to the `default` tenant, as before.
 
 ## 11. Configuration reference
