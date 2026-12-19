@@ -13,8 +13,12 @@ concurrency:
 
 jobs:
   python:
-    name: Python (ai-python)
-    runs-on: ubuntu-latest
+    name: Python (ai-python, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -48,9 +52,13 @@ jobs:
         run: python scripts/test_monitoring.py
 
   java:
-    name: Java (gateway-java)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Java (gateway-java, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -63,12 +71,17 @@ jobs:
 
       - name: Run tests
         working-directory: gateway-java
+        shell: bash
         run: sh ./mvn-retry.sh test
 
   rust:
-    name: Rust (engine-rust)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Rust (engine-rust, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -177,28 +190,71 @@ jobs:
           fi
           echo "compose services verified"
 
-      - name: Test Maven retry wrapper
-        run: bash scripts/test_mvn_retry.sh
-
-      - name: Test Bash setup script
-        run: bash scripts/test_setup.sh
-
-      - name: Test PowerShell setup script
-        run: pwsh -NoProfile -File scripts/test_setup.ps1
-
       - name: Test UI status labels
         run: node scripts/test_ui_status.mjs
 
-  setup-windows:
-    name: Windows setup script (PowerShell)
-    runs-on: windows-latest
+  scripts:
+    name: Scripts (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Ubuntu Bash
+            kind: bash
+          - os: ubuntu-latest
+            label: Ubuntu pwsh
+            kind: pwsh
+          - os: windows-latest
+            label: Windows pwsh
+            kind: pwsh
+          - os: windows-latest
+            label: Windows PowerShell 5.1
+            kind: powershell
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test PowerShell setup script
+      - name: Test Maven retry wrapper
+        if: matrix.kind == 'bash'
+        shell: bash
+        run: bash scripts/test_mvn_retry.sh
+
+      - name: Test Bash setup script
+        if: matrix.kind == 'bash'
+        shell: bash
+        run: bash scripts/test_setup.sh
+
+      - name: Test Bash backup and restore scripts
+        if: matrix.kind == 'bash'
+        shell: bash
+        run: bash scripts/test_backup_restore.sh
+
+      - name: Run monitoring tests
+        if: matrix.kind == 'bash'
+        shell: bash
+        run: python3 scripts/test_monitoring.py
+
+      - name: Test PowerShell setup script (pwsh)
+        if: matrix.kind == 'pwsh'
         shell: pwsh
         run: pwsh -NoProfile -File scripts/test_setup.ps1
+
+      - name: Test PowerShell backup and restore scripts (pwsh)
+        if: matrix.kind == 'pwsh'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test_backup_restore.ps1
+
+      - name: Test PowerShell setup script (Windows PowerShell 5.1)
+        if: matrix.kind == 'powershell'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_setup.ps1
+
+      - name: Test PowerShell backup and restore scripts (Windows PowerShell 5.1)
+        if: matrix.kind == 'powershell'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test_backup_restore.ps1
 
   smoke:
     name: Docker smoke (dev compose, demo mode)

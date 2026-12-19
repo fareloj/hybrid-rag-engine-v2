@@ -153,11 +153,12 @@ PowerShell 5.1-compatible (no PS7-only operators). Bash on Ubuntu + Docker
 is the reference path for real Docker E2E (the CI smoke job, section 5).
 PowerShell real-mount behavior is **not** validated outside the stub
 suites: no real-mount E2E is claimed for the PowerShell scripts (they are
-stub-tested only). Stub suites (run locally; wiring into the CI matrix
-lands with the remaining Front 4 tasks):
-`scripts/test_backup_restore.sh` and `scripts/test_backup_restore.ps1`.
-Keep manual volume commands in [USAGE.md §12](USAGE.md#12-persistence-backup-and-restore)
-as a fallback reference.
+stub-tested only). CI runs the stub suites `scripts/test_backup_restore.sh`
+(on Ubuntu Bash) and `scripts/test_backup_restore.ps1` (under Ubuntu `pwsh`,
+Windows `pwsh`, and Windows PowerShell 5.1), alongside the setup-script
+tests. Keep manual volume commands in
+[USAGE.md §12](USAGE.md#12-persistence-backup-and-restore) as a fallback
+reference.
 
 ## 4. Soak tests
 
@@ -220,22 +221,45 @@ for the async per-service load generator.
 
 Harness tests: `python -m unittest discover -s scripts -p "test_soak.py" -v`
 (standard library `unittest` against a fake `ThreadingHTTPServer` gateway).
-CI runs the explicit benchmark, soak, and monitoring harness test commands;
-the daily [`nightly.yml`](../.github/workflows/nightly.yml) workflow (03:00
-UTC schedule plus `workflow_dispatch`, `contents: read`) starts the dev demo
-stack with loopback `127.0.0.1:8080` and the raised `RAG_RATE_LIMIT_*`
-overrides above, runs the soak harness for 15 seconds at concurrency 4 with a
-JSON report, uploads `soak-report.json` as an artifact whenever it exists
-(even on failure), prints stack logs on failure, and always removes the
-disposable CI stack with `down -v --remove-orphans`.
+CI runs the explicit benchmark, soak, and monitoring harness test commands on
+both Ubuntu and Windows; the daily [`nightly.yml`](../.github/workflows/nightly.yml)
+workflow (03:00 UTC schedule plus `workflow_dispatch`, `contents: read`)
+starts the dev demo stack with loopback `127.0.0.1:8080` and the raised
+`RAG_RATE_LIMIT_*` overrides above, runs the soak harness for 15 seconds at
+concurrency 4 with a JSON report, uploads `soak-report.json` as an artifact
+whenever it exists (even on failure), prints stack logs on failure, and
+always removes the disposable CI stack with `down -v --remove-orphans`.
 
 ## 5. CI matrix and Docker smoke
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the Python, Java, and
-Rust unit suites, benchmark/soak/monitoring harness tests, setup-script
-tests, Compose config validation (with no `.env`), and — on Ubuntu — Docker
-smoke jobs. Backup/restore stub suites and the full Linux/Windows test matrix
-are wired in with the Task 12 matrix change. The smoke job additionally exercises real
+GitHub Actions (`.github/workflows/ci.yml`) runs a Linux/Windows unit test
+matrix (`ubuntu-latest` and `windows-latest`), with per-job `timeout-minutes`,
+`contents: read` permissions, and the PR concurrency group canceling obsolete
+runs:
+
+- **`python`:** `uv sync --frozen`, `uv run --frozen pytest -v` for
+  `ai-python`, plus explicit benchmark, soak, and monitoring harness test
+  commands (never a wildcard over all `scripts/test_*.py`).
+- **`java`:** Temurin 21 with Maven cache; runs `sh ./mvn-retry.sh test` in
+  `gateway-java` under `shell: bash` (Git Bash on Windows). `*.sh` files are
+  pinned to LF in `.gitattributes` so the wrapper works on Windows checkouts.
+- **`rust`:** Rust 1.85 with cargo cache; `cargo test --locked` in
+  `engine-rust`.
+- **`scripts`:** a four-entry matrix. On Ubuntu Bash it runs
+  `test_mvn_retry.sh`, `test_setup.sh`, `test_backup_restore.sh`, and
+  `test_monitoring.py`. PowerShell setup and backup/restore stub tests
+  (`test_setup.ps1`, `test_backup_restore.ps1`) run on Ubuntu `pwsh`, Windows
+  `pwsh`, and Windows PowerShell 5.1 (`shell: powershell`, mandatory).
+- **Ubuntu-only Docker jobs:** `compose-config` validates all Compose
+  variants without `.env`, checks container migration docs and UI status
+  labels; `smoke` runs the dev demo stack (non-root/read-only checks, smoke
+  script, and the real backup/restore E2E below); `ollama-smoke` runs the
+  hardened Ollama overlay with the embedding model pull. Windows jobs run
+  unit and script tests only — no Docker E2E.
+- **Nightly:** `.github/workflows/nightly.yml` runs the soak harness against
+  the dev demo stack daily (section 4).
+
+The smoke job additionally exercises real
 backup/restore on the dev stack: ingest `backup-doc` (containing a unique
 token; asserted readable before backup), run
 `bash scripts/backup.sh --output "$RUNNER_TEMP/rag-backups" --yes`, ingest
