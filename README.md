@@ -174,6 +174,7 @@ Allow additional disk space for unpacked images and data volumes, and several mi
 - **[docs/INTEGRATION.md](docs/INTEGRATION.md)** - runnable backend integration guide (auth, sync/async ingest, polling, query/SSE, OpenAI subset, retries, limits, deployment checklist).
 - **[docs/USAGE.md](docs/USAGE.md)** - full guide: deployment, demo vs external AI, `/v1` and legacy `/api` references, auth/security, limits, backup/restore, tests, and troubleshooting.
 - **[docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md)** - complete annotated environment reference; `.env.example` is the minimal provider starter.
+- **[docs/INTERFACE_AGENT_CONTEXT.md](docs/INTERFACE_AGENT_CONTEXT.md)** - descriptive snapshot of the project and interface-facing structure.
 - **[docs/OPERATIONS.md](docs/OPERATIONS.md)** - operations guide: Prometheus `/metrics` scraping and alerts (`ops/monitoring/`), structured logs/`X-Request-Id`, validated backup/restore scripts, soak tests, and the CI matrix.
 - **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)** - reproducible `/v1` benchmark harness and v0.1.0 demo-mode results.
 - **Tests:** Python (`cd ai-python; uv run --frozen pytest -v`), Java (`cd gateway-java; .\mvnw.cmd test` or `mvn -B test`), Rust (`cd engine-rust; cargo test --locked`), benchmark harness (`python -m unittest discover -s scripts -p "test_benchmark.py" -v`), soak harness (`python -m unittest discover -s scripts -p "test_soak.py" -v`), and monitoring (`python scripts/test_monitoring.py`).
