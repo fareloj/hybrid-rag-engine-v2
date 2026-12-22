@@ -18,34 +18,49 @@ Prioritized improvement fronts (local chat/LLM generation and reindex work are o
 
 Update this section when the active workstream changes.
 
-## Cross-model workflow (mandatory)
+## Agent and review workflow (mandatory)
 
-### Models and effort
+This section supersedes the previous bidirectional cross-model review workflow
+(2026-12-22 user direction).
 
-- Model families: **Muse Ember 1.1** and **DeepSeek V4.1 Flash 1214**.
-- Every subagent/agent invocation (design/plan reviewer, implementer, reviewer, fixer) must run on one of these models at **maximum reasoning effort**.
-- Before dispatching, verify the exact provider/model IDs and the max-effort variant available in the OpenCode model catalog. Never silently fall back to another model or lower effort; stop and report if the requested configuration is unavailable.
+### Models, effort, and invocation routes
 
-### Agent count and assignment
+- **Implementers / fixers:** **DeepSeek V4.1 Flash** subagents
+  (`opencode-go/deepseek-v4.1-flash`, reasoning effort `max`) dispatched via the
+  session's native subagent tool. The coordinator (DeepSeek) owns dispatch,
+  integration, and validation.
+- **Reviewers:** **Muse Ember 1.1** (`opencode-go/muse-ember-1.1#max`) invoked via
+  the OpenCode CLI (`opencode run -m "opencode-go/muse-ember-1.1#max" --format json`),
+  because native session subagent routing currently only allows DeepSeek.
+  Reviewers run read-only (no `--auto`); reuse `--session <id>` / `--continue` for
+  scoped re-reviews.
+- Never silently fall back to another model or lower reasoning effort. Stop and
+  report if `opencode-go/deepseek-v4.1-flash` (`max`) or
+  `opencode-go/muse-ember-1.1#max` is unavailable.
+- Agents must not dispatch their own subagents/reviewers; tell subagents this
+  explicitly in their briefs. The coordinator owns dispatch and evidence.
 
-- The coordinator chooses the number of agents and roles that make sense for each task.
-- A 4-agent split (2 DeepSeek + 2 Ember) is only an illustrative example, not a fixed quota. Split work between the two families when parallelism or independence helps; use one family when simpler, while still applying the cross-family review rules below.
-- Agents must not dispatch their own subagents/reviewers. The coordinator owns dispatch, evidence collection, and integration.
+### Review and adjudication flow
 
-### Design and plan review (simpler single-reviewer flow)
-
-- Design documents and implementation plans are authored by the coordinator (DeepSeek V4.1 Flash 1214) and reviewed by **one Ember reviewer** (Muse Ember 1.1). A second DeepSeek reviewer is not required for coordinator-authored design/plan text.
-- If an Ember agent drafts a design/plan or other artifact, a DeepSeek reviewer reviews it instead.
-- User approval of the design/plan is still required before implementation begins.
-
-### Implementation review (mandatory cross-family review)
-
-- **DeepSeek-authored work** (code, scripts, config, docs, tests, or coordinator-authored fixes) must be reviewed by an **Ember reviewer**.
-- **Ember-authored work** must be reviewed by a **DeepSeek reviewer**.
-- A reviewer must never review or approve work authored by the same model family as itself; authors must never self-approve. Reviewers are independent of implementers.
-- Use one or more reviewers per task as the task warrants.
-- **Fix loop:** findings go back to the original author, or another implementer of the same model family, and the fix is re-reviewed by the opposite family. Scoped re-reviews verify the findings and check the fix diff for new breakage.
-- Final branch validation must cover both families' contributions with cross-family review; the coordinator runs the full validation commands, adjudicates/park rulings explicitly, and records them.
+1. **Design and plan review:** coordinator-authored designs/plans are reviewed by
+   Muse Ember 1.1 before being presented for implementation. User approval of
+   the design/plan is still required before implementation begins.
+2. **Implementation review:** DeepSeek-authored work (code, scripts, config,
+   docs, tests, fixes) is reviewed by Muse Ember 1.1. Authors never self-approve.
+3. **Coordinator adjudicates Ember's review (meta-review):** the coordinator
+   reads and verifies every Ember finding against the code, API contracts, and
+   tests — filtering false positives and overruling/parking non-material items
+   with explicit recorded rulings. Real material findings go back to a DeepSeek
+   subagent (original implementer or same-family fixer) for fixes, followed by a
+   scoped Ember re-review of the fix diff. Loop until coordinator confirms it
+   passes, or escalate unresolved blockers to the user.
+4. **Local commit on `main` without push once passed:** when coordinator
+   adjudication passes, the relevant full test/validation suites pass, and
+   `git diff --check` is clean, the coordinator makes a **local commit directly
+   on `main` without asking for per-commit confirmation and without pushing**.
+   **Never `git push`**, merge, tag, or publish releases/images without explicit
+   user approval. Keep review reports, packages, and rulings in the git-ignored
+   `.superpowers/` scratch area.
 
 ## Repository guardrails
 
