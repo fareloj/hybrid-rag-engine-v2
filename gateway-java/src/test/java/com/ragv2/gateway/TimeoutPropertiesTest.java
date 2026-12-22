@@ -2,11 +2,20 @@ package com.ragv2.gateway;
 
 import com.ragv2.gateway.config.TimeoutProperties;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TimeoutPropertiesTest {
+
+    @Test
+    void registeredInGatewayApplicationConfigurationProperties() {
+        EnableConfigurationProperties registration =
+                GatewayApplication.class.getAnnotation(EnableConfigurationProperties.class);
+        assertThat(registration).isNotNull();
+        assertThat(registration.value()).contains(TimeoutProperties.class);
+    }
 
     @Test
     void defaultsAndValidValuesAreExposed() {

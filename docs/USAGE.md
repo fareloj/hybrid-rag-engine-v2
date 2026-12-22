@@ -75,7 +75,7 @@ Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extra
 - Optional for local development: Java 21, Python 3.12 with `uv`, Rust 1.85 (`cargo`).
 - No API keys and no `.env` are required to run in demo mode.
 
-Approximate first-pull download sizes for the `0.2.0` images, measured from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger):
+Approximate first-pull download sizes for the `0.2.0` images, estimated from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger; inspect current sizes with `docker buildx imagetools inspect <image>:0.2.0`):
 
 | Image | `linux/amd64` | `linux/arm64` |
 | --- | --- | --- |

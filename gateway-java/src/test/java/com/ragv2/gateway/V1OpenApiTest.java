@@ -721,6 +721,16 @@ class V1OpenApiTest {
                 .contains("OpenAI-compatible endpoints");
         Map<String, Object> openAiBadRequest = mapAt(root, "components", "responses", "OpenAiBadRequest");
         assertOpenAiErrorContent(openAiBadRequest, "OpenAiBadRequest");
+
+        // --- ingest upstream mapping descriptions ---
+        Map<String, Object> unsupportedMediaType =
+                mapAt(root, "components", "responses", "UnsupportedMediaType");
+        assertThat(String.valueOf(unsupportedMediaType.get("description")))
+                .contains("/v1/ingest", "Unsupported file type.");
+        Map<String, Object> unprocessableEntity =
+                mapAt(root, "components", "responses", "UnprocessableEntity");
+        assertThat(String.valueOf(unprocessableEntity.get("description")))
+                .contains("/v1/ingest", "The document could not be parsed.", "demo mode");
     }
 
     private static void assertProtectedOptionalAuth(Map<String, Object> operation) {

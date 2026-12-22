@@ -6,6 +6,8 @@ import com.ragv2.gateway.controller.AuthFilter;
 import com.ragv2.gateway.controller.RateLimitService;
 import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiRole;
+import com.ragv2.gateway.service.GatewayMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -85,8 +87,17 @@ class RateLimitServiceTest {
     }
 
     @Test
-    void zeroQueryAndIngestLimitsDisableRateLimiting() throws Exception {
-        RateLimitService service = new RateLimitService(limits(0, 0, 30), MAPPER);
+    void zeroQueryAndIngestLimitsDisableRateLimitingWithoutBucketsOrRejectionMetrics() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        GatewayMetrics metrics = new GatewayMetrics(registry, null);
+        RateLimitService service = new RateLimitService(
+                limits(0, 0, 30),
+                MAPPER,
+                () -> {
+                    throw new AssertionError("zero-limit path must not create or touch a bucket");
+                },
+                metrics
+        );
         for (int i = 0; i < 100; i++) {
             assertThat(runFilter(service, queryRequest("key-unlimited"))).isTrue();
             MockHttpServletRequest ingest = new MockHttpServletRequest("POST", "/v1/ingest");
@@ -94,6 +105,7 @@ class RateLimitServiceTest {
                     new ApiKeyIdentity("key-unlimited", "tenant-a", Set.of(ApiRole.INGEST), true));
             assertThat(runFilter(service, ingest)).isTrue();
         }
+        assertThat(registry.find("rag.rate.limit.rejections").counters()).isEmpty();
     }
 
     @Test

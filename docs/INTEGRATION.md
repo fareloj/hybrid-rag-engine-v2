@@ -143,6 +143,8 @@ curl -sS "$BASE_URL/v1/ingest/jobs/550e8400-e29b-41d4-a716-446655440000" \
 
 ### Node 18+ fetch example (enqueue + poll)
 
+Save this snippet as `enqueue.mjs` (top-level `await` requires ESM, not a CommonJS `.js` file) and run it with `node enqueue.mjs`.
+
 ```javascript
 const baseUrl = process.env.BASE_URL ?? "http://localhost:8080";
 const apiKey = process.env.RAG_API_KEY;
@@ -194,11 +196,15 @@ curl -sS -X POST "$BASE_URL/v1/query" \
     "doc_ids": ["faq"],
     "metadata_filters": {"source": "faq"},
     "vector_weight": 1.0,
-    "bm25_weight": 1.0
+    "bm25_weight": 1.0,
+    "rerank": "mmr",
+    "rerank_lambda": 0.7
   }'
 ```
 
 The response contains `answer`, `model`, `mode`, and `sources` (each with `citation_id`, `doc_id`, `filename`, `chunk_index`, `snippet`, and `score`). Zero hits return `200` with the fallback answer, `model: null`, and `sources: []`.
+
+`rerank` is optional (`"none"` default or `"mmr"`); `rerank_lambda` (`0.0`-`1.0`, default `0.7`) is valid only with `"rerank": "mmr"`. MMR requires `mode` `vector` or `hybrid` (`mode: "bm25"` with MMR returns `400 validation_error`) and is deterministic/offline with no extra model weights. `/v1` sources expose only `score`.
 
 Set `"stream": true` to receive SSE events:
 
@@ -288,10 +294,10 @@ Non-OpenAI `/v1` paths return RFC 9457 `application/problem+json` bodies with `t
 | `415` | No | Unsupported media type/file extension. |
 | `422` | No | File content could not be parsed/processed (including images in demo mode). |
 | `429` | Yes | Rate limit; honor `Retry-After`. |
-| `502` | Usually | Upstream transport/5xx/timeout; retry with backoff for idempotent operations. |
+| `502` | No | Upstream transport/5xx/timeout (reserved for upstream failures). |
 | `503` | Yes | Ingest concurrency busy, queue full, or upstream temporarily unavailable; honor `Retry-After`. |
 
-Send your own `X-Request-Id` matching `[A-Za-z0-9._-]{1,64}` and log it with responses; the gateway echoes it and includes it in structured logs. Retry only `429` and `503` (and transient `502`/network errors with backoff) and never retry `409` or request validation errors.
+Send your own `X-Request-Id` matching `[A-Za-z0-9._-]{1,64}` and log it with responses; the gateway echoes it and includes it in structured logs. Retry only `429` and `503` (honoring `Retry-After`); never retry `409`, request validation errors, or `502` (reserved for upstream transport/5xx/timeout failures).
 
 ## 7. Effective ingest limits
 

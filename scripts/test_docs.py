@@ -56,7 +56,8 @@ class OnboardingDocsTests(unittest.TestCase):
             self.assertIn("linux/amd64", section, path)
             self.assertIn("linux/arm64", section, path)
             self.assertRegex(section, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
-            self.assertRegex(section.lower(), r"measured|source", str(path))
+            self.assertRegex(section.lower(), r"estimated|manifest|inspect", str(path))
+            self.assertIn("docker buildx imagetools inspect", section, path)
 
     def test_stop_reset_commands_consistent(self) -> None:
         readme = read_required(README_MD)
@@ -199,10 +200,16 @@ class OnboardingDocsTests(unittest.TestCase):
             "409 idempotency_conflict",
             "Retry-After",
             "/v1/query",
+            "rerank",
+            "rerank_lambda",
+            "mode: \"bm25\"",
             "event: sources",
             "event: delta",
             "event: done",
             "event: error",
+            "enqueue.mjs",
+            "ESM",
+            "Retry only `429` and `503`",
             "/v1/embeddings",
             "/v1/chat/completions",
             "/v1/models",

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.client.AiPythonClient;
 import com.ragv2.gateway.client.EngineRustClient;
+import com.ragv2.gateway.config.TimeoutProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.repository.DocumentRepository;
@@ -74,6 +75,9 @@ class V1ApiTest {
 
     @Autowired
     private IngestConcurrencyGuard ingestConcurrencyGuard;
+
+    @Autowired
+    private TimeoutProperties timeoutProperties;
 
     @MockitoBean
     private AiPythonClient aiPythonClient;
@@ -1151,5 +1155,14 @@ class V1ApiTest {
         assertThat(rateLimited.getResponse().getContentAsString())
                 .doesNotContain("provider rate limit")
                 .doesNotContain("ai-python");
+    }
+
+    @Test
+    void timeoutPropertiesAreRegisteredAndBoundFromConfiguration() {
+        assertThat(timeoutProperties).isNotNull();
+        assertThat(timeoutProperties.aiPythonMs()).isEqualTo(120000);
+        assertThat(timeoutProperties.engineRustMs()).isEqualTo(60000);
+        assertThat(timeoutProperties.healthProbeMs()).isEqualTo(2000);
+        assertThat(timeoutProperties.streamTimeoutMs()).isEqualTo(180000);
     }
 }

@@ -49,7 +49,7 @@ Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extra
 
 Requirements: Docker Desktop (Windows/macOS) or Docker Engine with Docker Compose v2 (Linux), with the Docker daemon running. The release images support `linux/amd64` and `linux/arm64` and use `docker compose up --wait`.
 
-Approximate first-pull download sizes for the `0.2.0` images, measured from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger):
+Approximate first-pull download sizes for the `0.2.0` images, estimated from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger; inspect current sizes with `docker buildx imagetools inspect <image>:0.2.0`):
 
 | Image | `linux/amd64` | `linux/arm64` |
 | --- | --- | --- |

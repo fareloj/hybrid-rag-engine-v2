@@ -866,13 +866,13 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     UnsupportedMediaType:
-      description: "415 unsupported_media_type - unsupported HTTP Content-Type or unsupported multipart file extension."
+      description: "415 unsupported_media_type - unsupported HTTP Content-Type or unsupported multipart file extension; for /v1/ingest, also maps an upstream 415 parse/type rejection (detail: Unsupported file type.)."
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     UnprocessableEntity:
-      description: "422 unprocessable_entity - file content does not match declared type (magic bytes) or text contains NUL/invalid UTF-8."
+      description: "422 unprocessable_entity - file content does not match declared type (magic bytes) or text contains NUL/invalid UTF-8; for /v1/ingest, also maps upstream 422 parse failures (detail: The document could not be parsed.) and demo-mode image 501 rejections (detail: Image ingestion is not supported in demo mode; configure a vision-capable provider.)."
       content:
         application/problem+json:
           schema:
