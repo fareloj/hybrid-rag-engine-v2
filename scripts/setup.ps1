@@ -61,23 +61,24 @@ function Write-Usage {
   Write-Output @'
 Usage: scripts/setup.ps1 [options]
 
-Guided setup for Hybrid RAG Engine v2 cloud or local Ollama embeddings.
+Guided setup for Hybrid RAG Engine v2 demo, cloud, or local Ollama embeddings.
 With no -Mode and an interactive terminal, a menu is shown.
 
 Options:
-  -Mode cloud|local
+  -Mode demo|cloud|local
   -EmbeddingTier 0.6b|4b|8b     Local Ollama embedding model tier (default 0.6b)
   -Generation demo|cloud        Local answer generation (default demo)
   -Provider opencode|generic    Cloud provider preset (default opencode)
   -Dev                          Include compose.dev.yaml (local build)
-  -DryRun                       Update .env and print commands without running Docker
+  -DryRun                       Update .env (cloud/local) and print commands without running Docker;
+                                demo mode never reads or modifies .env
   -Yes                          Do not prompt; requires -Mode (non-interactive)
-  -EnvFile PATH                 Env file to create or update (default: .env)
+  -EnvFile PATH                 Env file to create or update (default: .env; not used with -Mode demo)
   -Help                         Show this help
 
 Cloud API keys are read from the environment or the existing env file:
   OpenCode preset: OPENCODE_GO_KEY or LLM_API_KEY
-  Generic preset:  LLM_API_KEY (EMBEDDING_API_KEY optional; defaults to LLM_API_KEY)
+  Generic preset:  LLM_API_KEY (EMBEDDING_API_KEY optional only for same-origin embedding URLs)
 '@
 }
 
@@ -261,14 +262,17 @@ function Read-SecretPrompt {
 function Select-InteractiveMode {
   $existingEmbedding = Get-EnvValue $script:EnvFile 'EMBEDDING_PROVIDER'
   $defaultChoice = '1'
-  if ($existingEmbedding -ceq 'ollama') { $defaultChoice = '2' }
+  if ($existingEmbedding -ceq 'ollama') { $defaultChoice = '3' }
   [Console]::Error.WriteLine('Select setup mode:')
-  [Console]::Error.WriteLine('  1) Cloud (cloud embeddings + cloud generation)')
-  [Console]::Error.WriteLine('  2) Local embeddings (Ollama; demo or cloud generation)')
+  [Console]::Error.WriteLine('  1) Quick start demo (no keys, no .env changes)')
+  [Console]::Error.WriteLine('  2) Cloud (cloud embeddings + cloud generation)')
+  [Console]::Error.WriteLine('  3) Local embeddings (Ollama; demo or cloud generation)')
   $choice = Prompt-Line 'Choice' $defaultChoice
-  if (($choice -eq '1') -or ($choice -eq 'cloud')) {
+  if (($choice -eq '1') -or ($choice -ceq 'demo') -or ($choice -ceq 'Demo')) {
+    $script:Mode = 'demo'
+  } elseif (($choice -eq '2') -or ($choice -ceq 'cloud') -or ($choice -ceq 'Cloud')) {
     $script:Mode = 'cloud'
-  } elseif (($choice -eq '2') -or ($choice -eq 'local')) {
+  } elseif (($choice -eq '3') -or ($choice -ceq 'local') -or ($choice -ceq 'Local')) {
     $script:Mode = 'local'
   } else {
     Die "Invalid mode choice: $choice"
@@ -671,13 +675,67 @@ function Run-Compose {
     return
   }
   Write-Output "Running: docker compose $joined"
-  & docker @ComposeArgs
+  & docker compose @ComposeArgs
   if ($LASTEXITCODE -ne 0) {
     Die 'docker compose command failed.'
   }
 }
 
+function Invoke-DemoSetup {
+  Test-Prerequisites
+  $previewArgs = @('--env-file', '<temporary-empty-env-file>', '-f', 'compose.yaml')
+  if ($script:Dev) {
+    $previewArgs += @('-f', 'compose.dev.yaml')
+  }
+  if ($script:DryRun) {
+    Write-Output ("[dry-run] env AI_MODE=demo EMBEDDING_PROVIDER=demo LLM_PROVIDER=demo docker compose {0} up -d --wait" -f ($previewArgs -join ' '))
+    return
+  }
+  $demoEnvFile = [System.IO.Path]::GetTempFileName()
+  try {
+    [System.IO.File]::WriteAllBytes($demoEnvFile, [byte[]]@())
+    Set-RestrictedPermissions $demoEnvFile
+    $composeArgs = @('--env-file', $demoEnvFile, '-f', 'compose.yaml')
+    if ($script:Dev) {
+      $composeArgs += @('-f', 'compose.dev.yaml')
+    }
+    $previous = @{}
+    foreach ($name in @('AI_MODE', 'EMBEDDING_PROVIDER', 'LLM_PROVIDER')) {
+      $previous[$name] = [System.Environment]::GetEnvironmentVariable($name)
+      [System.Environment]::SetEnvironmentVariable($name, 'demo', 'Process')
+    }
+    try {
+      Run-Compose ($composeArgs + @('up', '-d', '--wait'))
+    } finally {
+      foreach ($name in $previous.Keys) {
+        [System.Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+      }
+    }
+  } finally {
+    if (Test-Path -LiteralPath $demoEnvFile) {
+      Remove-Item -LiteralPath $demoEnvFile -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 function Write-SetupSummary {
+  if ($script:Mode -ceq 'demo') {
+    $port = [System.Environment]::GetEnvironmentVariable('GATEWAY_PORT')
+    if ([string]::IsNullOrWhiteSpace($port)) { $port = '8080' }
+    Write-Output ''
+    Write-Output 'Setup complete.'
+    Write-Output '  Embedding: demo'
+    Write-Output '  Generation: demo'
+    Write-Output '  Modes: EMBEDDING_PROVIDER=demo, LLM_PROVIDER=demo'
+    Write-Output ("  Web UI: http://localhost:{0}" -f $port)
+    Write-Output ("  OpenAPI: http://localhost:{0}/v1/openapi.yaml" -f $port)
+    Write-Output ("  Health: http://localhost:{0}/healthz and http://localhost:{0}/api/health" -f $port)
+    if ($script:DryRun) {
+      Write-Output '  Dry run: no .env was modified and no Docker commands were executed.'
+    }
+    Write-Output '  Note: existing data volumes are reused; a 409 conflict after switching embedding modes requires the documented reset (docker compose down -v, destructive) or re-ingest.'
+    return
+  }
   $port = Get-EnvValue $script:EnvFile 'GATEWAY_PORT'
   if ($port -eq '') { $port = '8080' }
 
@@ -714,7 +772,7 @@ function Invoke-Main {
     return
   }
   if ($script:WasBound.Mode -and [string]::IsNullOrWhiteSpace($script:Mode)) {
-    Die 'Option -Mode requires a value (cloud or local).'
+    Die 'Option -Mode requires a value (demo, cloud, or local).'
   }
   if ($script:WasBound.EmbeddingTier -and [string]::IsNullOrWhiteSpace($script:EmbeddingTier)) {
     Die 'Option -EmbeddingTier requires a value (0.6b, 4b, or 8b).'
@@ -744,16 +802,16 @@ function Invoke-Main {
   Set-Location -LiteralPath $script:RepoRoot -ErrorAction Stop
 
   if ($script:Mode -ne '') {
-    if (($script:Mode -cne 'cloud') -and ($script:Mode -cne 'local')) {
-      Die "Invalid -Mode '$($script:Mode)'; expected cloud or local."
+    if (($script:Mode -cne 'demo') -and ($script:Mode -cne 'cloud') -and ($script:Mode -cne 'local')) {
+      Die "Invalid -Mode '$($script:Mode)'; expected demo, cloud, or local."
     }
     $script:Interactive = $false
   } else {
     if ($script:Yes) {
-      Die 'No -Mode provided; pass -Mode cloud or -Mode local when using -Yes.'
+      Die 'No -Mode provided; pass -Mode demo, -Mode cloud, or -Mode local when using -Yes.'
     }
     if (-not (Test-InteractiveConsole)) {
-      Die 'No -Mode provided and no interactive terminal; pass -Mode cloud or -Mode local.'
+      Die 'No -Mode provided and no interactive terminal; pass -Mode demo, -Mode cloud, or -Mode local.'
     }
     $script:Interactive = $true
     Select-InteractiveMode
@@ -764,6 +822,15 @@ function Invoke-Main {
     } elseif ($script:Mode -ceq 'cloud') {
       if ($script:Provider -eq '') { Select-InteractiveProvider }
     }
+  }
+
+  if ($script:Mode -ceq 'demo') {
+    if ($script:WasBound.EmbeddingTier -or $script:WasBound.Generation -or $script:WasBound.Provider -or $script:WasBound.EnvFile) {
+      Die 'Options -EmbeddingTier, -Generation, -Provider, and -EnvFile are not allowed with -Mode demo.'
+    }
+    Invoke-DemoSetup
+    Write-SetupSummary
+    return
   }
 
   Resolve-Choices

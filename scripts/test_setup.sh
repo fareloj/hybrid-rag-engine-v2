@@ -19,8 +19,30 @@ fi
 if [ "${1:-}" = "compose" ] && [ "${2:-}" = "version" ]; then
   exit 0
 fi
+if [ "${1:-}" = "info" ]; then
+  if [ "${DOCKER_STUB_FAIL_DAEMON:-0}" = "1" ]; then exit 1; fi
+  exit 0
+fi
 if [ -n "${DOCKER_STUB_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$DOCKER_STUB_LOG"
+fi
+if [ -n "${DOCKER_STUB_ENV_LOG:-}" ]; then
+  printf 'AI_MODE=%s\nEMBEDDING_PROVIDER=%s\nLLM_PROVIDER=%s\n' \
+    "${AI_MODE-}" "${EMBEDDING_PROVIDER-}" "${LLM_PROVIDER-}" >> "$DOCKER_STUB_ENV_LOG"
+fi
+if [ -n "${DOCKER_STUB_ENVFILE_LOG:-}" ]; then
+  envfile=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--env-file" ]; then envfile="$arg"; fi
+    prev="$arg"
+  done
+  if [ -n "$envfile" ] && [ -f "$envfile" ]; then
+    size="$(wc -c < "$envfile" | tr -d ' ')"
+    printf 'ENVFILE_EXISTS=1 SIZE=%s PATH=%s\n' "$size" "$envfile" >> "$DOCKER_STUB_ENVFILE_LOG"
+  else
+    printf 'ENVFILE_EXISTS=0\n' >> "$DOCKER_STUB_ENVFILE_LOG"
+  fi
 fi
 exit 0
 STUB
@@ -83,7 +105,26 @@ new_case() {
   mkdir -p "$CASE_DIR"
   ENV_FILE="$CASE_DIR/.env"
   DOCKER_LOG="$CASE_DIR/docker.log"
+  DOCKER_ENV_LOG="$CASE_DIR/docker-env.log"
+  DOCKER_ENVFILE_LOG="$CASE_DIR/docker-envfile.log"
   OUT_FILE="$CASE_DIR/output.txt"
+}
+
+new_demo_repo_case() {
+  CASE_NUM=$((CASE_NUM + 1))
+  CASE_DIR="$TMP_ROOT/case$CASE_NUM"
+  local repo="$CASE_DIR/repo"
+  mkdir -p "$repo/scripts"
+  cp "$SETUP" "$repo/scripts/setup.sh"
+  cp "$REPO_ROOT/.env.example" "$repo/.env.example"
+  cp "$REPO_ROOT/compose.yaml" "$repo/compose.yaml"
+  cp "$REPO_ROOT/compose.dev.yaml" "$repo/compose.dev.yaml"
+  ENV_FILE="$repo/.env"
+  DOCKER_LOG="$CASE_DIR/docker.log"
+  DOCKER_ENV_LOG="$CASE_DIR/docker-env.log"
+  DOCKER_ENVFILE_LOG="$CASE_DIR/docker-envfile.log"
+  OUT_FILE="$CASE_DIR/output.txt"
+  DEMO_SETUP="$repo/scripts/setup.sh"
 }
 
 # Run setup in a clean environment (no inherited AI provider variables).
@@ -99,6 +140,8 @@ run_clean_setup() {
     done
     export PATH="$BIN_DIR:$PATH"
     export DOCKER_STUB_LOG="$DOCKER_LOG"
+    export DOCKER_STUB_ENV_LOG="$DOCKER_ENV_LOG"
+    export DOCKER_STUB_ENVFILE_LOG="$DOCKER_ENVFILE_LOG"
     "$@"
   ) >"$OUT_FILE" 2>&1 </dev/null || rc=$?
   return "$rc"
@@ -650,7 +693,7 @@ assert_empty_flag_rejected() {
   check_no_backups "$label empty creates no backup" "$ENV_FILE"
 }
 
-assert_empty_flag_rejected "--mode" "Option --mode requires a value (cloud or local)." "empty --mode"
+assert_empty_flag_rejected "--mode" "Option --mode requires a value (demo, cloud, or local)." "empty --mode"
 assert_empty_flag_rejected "--embedding-tier" "Option --embedding-tier requires a value (0.6b, 4b, or 8b)." "empty --embedding-tier"
 assert_empty_flag_rejected "--generation" "Option --generation requires a value (demo or cloud)." "empty --generation"
 assert_empty_flag_rejected "--provider" "Option --provider requires a value (opencode or generic)." "empty --provider"
@@ -667,7 +710,7 @@ new_case
 rc=0
 run_clean_setup "$SETUP" --env-file "$ENV_FILE" --yes || rc=$?
 if [ "$rc" -ne 0 ]; then ok "12: --yes without mode fails"; else not_ok "12: --yes without mode fails"; fi
-check_contains "12: --yes without mode message" "$OUT_FILE" "No --mode provided; pass --mode cloud or --mode local when using --yes."
+check_contains "12: --yes without mode message" "$OUT_FILE" "No --mode provided; pass --mode demo, --mode cloud, or --mode local when using --yes."
 check_true "12: --yes without mode creates no env file" test ! -e "$ENV_FILE"
 check_no_backups "12: --yes without mode creates no backup" "$ENV_FILE"
 
@@ -677,6 +720,84 @@ run_clean_setup "$SETUP" --help || rc=$?
 check_eq "12: --help exits 0" "$rc" "0"
 check_contains "12: help states --yes requires --mode" "$OUT_FILE" "Do not prompt; requires --mode"
 check_not_contains "12: help drops accept-defaults wording" "$OUT_FILE" "Accept defaults"
+
+# ---------------------------------------------------------------------------
+# 13. demo mode isolation, dry-run, overrides, cleanup, and option rejection
+# ---------------------------------------------------------------------------
+new_demo_repo_case
+cat > "$ENV_FILE" <<'EOF'
+AI_MODE=external
+EMBEDDING_PROVIDER=cloud
+LLM_PROVIDER=cloud
+GATEWAY_PORT=9090
+RAG_API_KEY=rag-demo-secret-key-0123456789abcdef
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env GATEWAY_PORT=9191 "$DEMO_SETUP" --mode demo --dry-run || rc=$?
+check_eq "13: demo dry-run exits 0" "$rc" "0"
+check_true "13: demo dry-run env unchanged" cmp -s "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_backups "13: demo dry-run no backup" "$ENV_FILE"
+check_eq "13: demo dry-run no docker calls" "$(docker_call_count)" "0"
+check_contains "13: demo dry-run overrides" "$OUT_FILE" "AI_MODE=demo EMBEDDING_PROVIDER=demo LLM_PROVIDER=demo"
+check_contains "13: demo dry-run placeholder" "$OUT_FILE" "--env-file <temporary-empty-env-file>"
+check_contains "13: demo dry-run process port" "$OUT_FILE" "http://localhost:9191"
+check_not_contains "13: demo dry-run ignores env-file port" "$OUT_FILE" "http://localhost:9090"
+check_contains "13: demo dry-run message" "$OUT_FILE" "Dry run: no .env was modified and no Docker commands were executed."
+
+rc=0
+run_clean_setup "$DEMO_SETUP" --mode demo --dry-run || rc=$?
+check_eq "13: demo dry-run default port exits 0" "$rc" "0"
+check_contains "13: demo dry-run default port 8080" "$OUT_FILE" "http://localhost:8080"
+check_not_contains "13: demo dry-run default port ignores env-file" "$OUT_FILE" "http://localhost:9090"
+
+new_demo_repo_case
+cat > "$ENV_FILE" <<'EOF'
+AI_MODE=external
+EMBEDDING_PROVIDER=cloud
+LLM_PROVIDER=cloud
+GATEWAY_PORT=9090
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup "$DEMO_SETUP" --mode demo || rc=$?
+check_eq "13: demo real run exits 0" "$rc" "0"
+check_true "13: demo real run env unchanged" cmp -s "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_backups "13: demo real run no backup" "$ENV_FILE"
+check_eq "13: demo real run calls docker once" "$(docker_call_count)" "1"
+check_contains "13: demo compose uses --env-file" "$DOCKER_LOG" "compose --env-file"
+check_contains "13: demo compose uses release stack" "$DOCKER_LOG" "-f compose.yaml up -d --wait"
+check_contains "13: child AI_MODE demo" "$DOCKER_ENV_LOG" "AI_MODE=demo"
+check_contains "13: child EMBEDDING_PROVIDER demo" "$DOCKER_ENV_LOG" "EMBEDDING_PROVIDER=demo"
+check_contains "13: child LLM_PROVIDER demo" "$DOCKER_ENV_LOG" "LLM_PROVIDER=demo"
+check_contains "13: temp env file existed" "$DOCKER_ENVFILE_LOG" "ENVFILE_EXISTS=1"
+check_contains "13: temp env file was empty" "$DOCKER_ENVFILE_LOG" "SIZE=0"
+temp_path="$(sed -n 's/.*PATH=//p' "$DOCKER_ENVFILE_LOG" | head -n 1)"
+check_true "13: temp env file removed after run" test -z "$temp_path" -o ! -e "$temp_path"
+check_contains "13: summary modes demo" "$OUT_FILE" "Modes: EMBEDDING_PROVIDER=demo, LLM_PROVIDER=demo"
+
+new_demo_repo_case
+rc=0
+run_clean_setup "$DEMO_SETUP" --mode demo --dev --dry-run || rc=$?
+check_eq "13: demo --dev dry-run exits 0" "$rc" "0"
+check_contains "13: demo --dev includes compose.dev.yaml" "$OUT_FILE" "-f compose.dev.yaml"
+check_eq "13: demo --dev dry-run no docker calls" "$(docker_call_count)" "0"
+
+reject_demo_case() {
+  local label="$1"; shift
+  new_demo_repo_case
+  rc=0
+  run_clean_setup "$DEMO_SETUP" "$@" || rc=$?
+  if [ "$rc" -ne 0 ]; then ok "13: demo rejects $label"; else not_ok "13: demo rejects $label"; fi
+  check_contains "13: $label rejection message" "$OUT_FILE" "not allowed with --mode demo"
+  check_eq "13: $label no docker call" "$(docker_call_count)" "0"
+  check_true "13: $label no env file created" test ! -e "$ENV_FILE"
+  check_no_backups "13: $label no backup" "$ENV_FILE"
+}
+reject_demo_case "provider" --mode demo --provider opencode
+reject_demo_case "embedding-tier" --mode demo --embedding-tier 0.6b
+reject_demo_case "generation" --mode demo --generation cloud
+reject_demo_case "env-file" --mode demo --env-file ignored.env
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

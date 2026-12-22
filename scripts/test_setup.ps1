@@ -29,7 +29,8 @@ $script:CleanEnvVars = @(
   'OPENCODE_GO_KEY', 'LLM_API_KEY', 'EMBEDDING_API_KEY', 'LLM_CHAT_URL', 'LLM_MODEL',
   'EMBEDDING_URL', 'EMBEDDING_MODEL', 'GATEWAY_PORT', 'GATEWAY_BIND', 'GATEWAY_HOST',
   'RAG_API_KEY', 'RAG_AUTH_MODE', 'ENDPOINT_OPENCODE', 'ENDPOINT_TEXT_OPENCODE',
-  'EMBEDDING', 'TEXT_MODEL', 'DOCKER_STUB_LOG', 'DOCKER_STUB_FAIL_COMPOSE_VERSION'
+  'EMBEDDING', 'TEXT_MODEL', 'DOCKER_STUB_LOG', 'DOCKER_STUB_FAIL_COMPOSE_VERSION',
+  'DOCKER_STUB_ENV_LOG', 'DOCKER_STUB_ENVFILE_LOG', 'DOCKER_STUB_FAIL_DAEMON'
 )
 
 function Write-TextFile {
@@ -297,7 +298,28 @@ function New-Case {
   $script:EnvFile = Join-Path $script:CaseDir '.env'
   $script:OriginalEnv = Join-Path $script:CaseDir 'original.env'
   $script:DockerLog = Join-Path $script:CaseDir 'docker.log'
+  $script:DockerEnvLog = Join-Path $script:CaseDir 'docker-env.log'
+  $script:DockerEnvFileLog = Join-Path $script:CaseDir 'docker-envfile.log'
   $script:OutFile = Join-Path $script:CaseDir 'output.txt'
+}
+
+function New-DemoRepoCase {
+  $script:CaseNum++
+  $script:CaseDir = Join-Path $script:TmpRoot ("case" + $script:CaseNum)
+  $repo = Join-Path $script:CaseDir 'repo'
+  $scriptsDir = Join-Path $repo 'scripts'
+  [void](New-Item -ItemType Directory -Path $scriptsDir -Force)
+  Copy-Item -LiteralPath $script:SetupPath -Destination (Join-Path $scriptsDir 'setup.ps1')
+  Copy-Item -LiteralPath (Join-Path $script:RepoRoot '.env.example') -Destination (Join-Path $repo '.env.example')
+  Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'compose.yaml') -Destination (Join-Path $repo 'compose.yaml')
+  Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'compose.dev.yaml') -Destination (Join-Path $repo 'compose.dev.yaml')
+  $script:EnvFile = Join-Path $repo '.env'
+  $script:OriginalEnv = Join-Path $script:CaseDir 'original.env'
+  $script:DockerLog = Join-Path $script:CaseDir 'docker.log'
+  $script:DockerEnvLog = Join-Path $script:CaseDir 'docker-env.log'
+  $script:DockerEnvFileLog = Join-Path $script:CaseDir 'docker-envfile.log'
+  $script:OutFile = Join-Path $script:CaseDir 'output.txt'
+  return (Join-Path $scriptsDir 'setup.ps1')
 }
 
 function Save-OriginalEnv {
@@ -305,14 +327,14 @@ function Save-OriginalEnv {
 }
 
 function Invoke-SetupClean {
-  param([string[]]$SetupArgs, [hashtable]$ExtraEnv = @{})
+  param([string[]]$SetupArgs, [hashtable]$ExtraEnv = @{}, [string]$SetupScript = $script:SetupPath)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:HostExecutable
   $argList = @('-NoProfile')
   if (-not $script:IsUnix) {
     $argList += @('-ExecutionPolicy', 'Bypass')
   }
-  $argList += @('-File', $script:SetupPath)
+  $argList += @('-File', $SetupScript)
   if ($SetupArgs) { $argList += $SetupArgs }
   $quoted = @()
   foreach ($a in $argList) { $quoted += (ConvertTo-ProcessArgument ([string]$a)) }
@@ -333,6 +355,8 @@ function Invoke-SetupClean {
   if ($null -eq $basePath) { $basePath = '' }
   $psi.EnvironmentVariables['PATH'] = $script:BinDir + [System.IO.Path]::PathSeparator + $basePath
   $psi.EnvironmentVariables['DOCKER_STUB_LOG'] = $script:DockerLog
+  $psi.EnvironmentVariables['DOCKER_STUB_ENV_LOG'] = $script:DockerEnvLog
+  $psi.EnvironmentVariables['DOCKER_STUB_ENVFILE_LOG'] = $script:DockerEnvFileLog
   foreach ($k in $ExtraEnv.Keys) {
     $psi.EnvironmentVariables[[string]$k] = [string]$ExtraEnv[$k]
   }
@@ -762,8 +786,8 @@ function Invoke-AllCases {
   # 11. empty/whitespace option values fail as missing values without touching env
   # -------------------------------------------------------------------------
   $invalidCases = @(
-    @{ Label = 'empty -Mode'; Base = @(); Args = @('-Mode', ''); Needle = 'Option -Mode requires a value (cloud or local).' },
-    @{ Label = 'whitespace -Mode'; Base = @(); Args = @('-Mode', '   '); Needle = 'Option -Mode requires a value (cloud or local).' },
+    @{ Label = 'empty -Mode'; Base = @(); Args = @('-Mode', ''); Needle = 'Option -Mode requires a value (demo, cloud, or local).' },
+    @{ Label = 'whitespace -Mode'; Base = @(); Args = @('-Mode', '   '); Needle = 'Option -Mode requires a value (demo, cloud, or local).' },
     @{ Label = 'empty -EmbeddingTier'; Base = @('-Mode', 'local'); Args = @('-EmbeddingTier', ''); Needle = 'Option -EmbeddingTier requires a value (0.6b, 4b, or 8b).' },
     @{ Label = 'whitespace -EmbeddingTier'; Base = @('-Mode', 'local'); Args = @('-EmbeddingTier', '   '); Needle = 'Option -EmbeddingTier requires a value (0.6b, 4b, or 8b).' },
     @{ Label = 'empty -Generation'; Base = @('-Mode', 'local'); Args = @('-Generation', ''); Needle = 'Option -Generation requires a value (demo or cloud).' },
@@ -933,7 +957,7 @@ function Invoke-AllCases {
   New-Case
   $rc = Invoke-SetupClean @('-EnvFile', $script:EnvFile, '-Yes')
   Check-True '15: -Yes without -Mode exits nonzero' ($rc -ne 0)
-  Check-Contains '15: -Yes without -Mode message' $script:OutFile 'No -Mode provided; pass -Mode cloud or -Mode local when using -Yes.'
+  Check-Contains '15: -Yes without -Mode message' $script:OutFile 'No -Mode provided; pass -Mode demo, -Mode cloud, or -Mode local when using -Yes.'
   Check-True '15: -Yes without -Mode creates no env file' (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
   Check-NoBackups '15: -Yes without -Mode creates no backup' $script:EnvFile
 
@@ -942,6 +966,88 @@ function Invoke-AllCases {
   Check-Eq '15: -Help exits 0' ([string]$rc) '0'
   Check-Contains '15: help states -Yes requires -Mode' $script:OutFile 'Do not prompt; requires -Mode'
   Check-NotContains '15: help drops accept-defaults wording' $script:OutFile 'Accept defaults'
+
+  # -------------------------------------------------------------------------
+  # 16. demo mode dry-run ignores existing .env and process-env port wins
+  # -------------------------------------------------------------------------
+  $demoSetup = New-DemoRepoCase
+  $existingEnv = @(
+    'AI_MODE=external',
+    'EMBEDDING_PROVIDER=cloud',
+    'LLM_PROVIDER=cloud',
+    'GATEWAY_PORT=9090',
+    'RAG_API_KEY=rag-demo-secret-key-0123456789abcdef'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($existingEnv + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo', '-DryRun') -ExtraEnv @{ GATEWAY_PORT = '9191' }
+  Check-Eq '16: demo dry-run exits 0' ([string]$rc) '0'
+  Check-True '16: demo dry-run env unchanged' (Files-Equal $script:OriginalEnv $script:EnvFile)
+  Check-NoBackups '16: demo dry-run creates no backup' $script:EnvFile
+  Check-Eq '16: demo dry-run makes no docker calls' ([string](Get-DockerCallCount)) '0'
+  Check-Contains '16: demo dry-run shows overrides' $script:OutFile 'AI_MODE=demo EMBEDDING_PROVIDER=demo LLM_PROVIDER=demo'
+  Check-Contains '16: demo dry-run shows placeholder' $script:OutFile '--env-file <temporary-empty-env-file>'
+  Check-Contains '16: demo dry-run uses process port' $script:OutFile 'http://localhost:9191'
+  Check-NotContains '16: demo dry-run ignores env-file port' $script:OutFile 'http://localhost:9090'
+  Check-Contains '16: demo dry-run message' $script:OutFile 'Dry run: no .env was modified and no Docker commands were executed.'
+
+  $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo', '-DryRun')
+  Check-Eq '16: demo dry-run default port exits 0' ([string]$rc) '0'
+  Check-Contains '16: demo dry-run default port 8080' $script:OutFile 'http://localhost:8080'
+  Check-NotContains '16: demo dry-run default port ignores env-file' $script:OutFile 'http://localhost:9090'
+
+  # -------------------------------------------------------------------------
+  # 17. demo real run uses empty temp env-file, child overrides, cleanup
+  # -------------------------------------------------------------------------
+  $demoSetup = New-DemoRepoCase
+  Write-TextFile $script:EnvFile ($existingEnv + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo')
+  Check-Eq '17: demo real run exits 0' ([string]$rc) '0'
+  Check-True '17: demo real run env unchanged' (Files-Equal $script:OriginalEnv $script:EnvFile)
+  Check-NoBackups '17: demo real run creates no backup' $script:EnvFile
+  Check-Eq '17: demo real run calls docker once' ([string](Get-DockerCallCount)) '1'
+  $line = Get-DockerCallLine 1
+  Check-True '17: demo compose uses --env-file' (Line-Has $line 'compose --env-file')
+  Check-True '17: demo compose uses release stack' (Line-Has $line '-f compose.yaml up -d --wait')
+  $envText = Read-TextFile $script:DockerEnvLog
+  Check-Contains '17: child AI_MODE demo' $script:DockerEnvLog 'AI_MODE=demo'
+  Check-Contains '17: child EMBEDDING_PROVIDER demo' $script:DockerEnvLog 'EMBEDDING_PROVIDER=demo'
+  Check-Contains '17: child LLM_PROVIDER demo' $script:DockerEnvLog 'LLM_PROVIDER=demo'
+  $envFileText = Read-TextFile $script:DockerEnvFileLog
+  Check-Contains '17: temp env file existed' $script:DockerEnvFileLog 'ENVFILE_EXISTS=1'
+  Check-Contains '17: temp env file was empty' $script:DockerEnvFileLog 'SIZE=0'
+  $tempPath = ''
+  if ($envFileText -match 'PATH=([^\r\n]+)') { $tempPath = $Matches[1].Trim() }
+  Check-True '17: temp env file removed after run' (-not ($tempPath -ne '' -and (Test-Path -LiteralPath $tempPath)))
+  Check-Contains '17: summary modes demo' $script:OutFile 'Modes: EMBEDDING_PROVIDER=demo, LLM_PROVIDER=demo'
+
+  # -------------------------------------------------------------------------
+  # 18. demo -Dev includes dev overlay; demo rejects explicit options
+  # -------------------------------------------------------------------------
+  $demoSetup = New-DemoRepoCase
+  $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo', '-Dev', '-DryRun')
+  Check-Eq '18: demo -Dev dry-run exits 0' ([string]$rc) '0'
+  Check-Contains '18: demo -Dev includes compose.dev.yaml' $script:OutFile '-f compose.dev.yaml'
+  Check-Eq '18: demo -Dev dry-run makes no docker calls' ([string](Get-DockerCallCount)) '0'
+
+  $invalidDemoArgs = @(
+    @('-Mode', 'demo', '-Provider', 'opencode'),
+    @('-Mode', 'demo', '-EmbeddingTier', '0.6b'),
+    @('-Mode', 'demo', '-Generation', 'cloud'),
+    @('-Mode', 'demo', '-EnvFile', 'ignored.env')
+  )
+  $idx = 0
+  foreach ($args in $invalidDemoArgs) {
+    $idx++
+    $demoSetup = New-DemoRepoCase
+    $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs $args
+    Check-True "18.${idx}: demo rejects explicit option" ($rc -ne 0)
+    Check-Contains "18.${idx}: rejection message" $script:OutFile 'not allowed with -Mode demo'
+    Check-Eq "18.${idx}: no docker call" ([string](Get-DockerCallCount)) '0'
+    Check-True "18.${idx}: no env file created" (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
+    Check-NoBackups "18.${idx}: no backup created" $script:EnvFile
+  }
 }
 
 $exitCode = 0
@@ -957,12 +1063,78 @@ try {
 
     if ($script:IsUnix) {
       $dockerStub = Join-Path $script:BinDir 'docker'
-      $stub = "#!/bin/sh`nif [ `"`$1`" = `"compose`" ] && [ `"`$2`" = `"version`" ]; then`n  if [ `"`${DOCKER_STUB_FAIL_COMPOSE_VERSION:-0}`" = `"1`" ]; then exit 1; fi`n  exit 0`nfi`nif [ -n `"`$DOCKER_STUB_LOG`" ]; then printf '%s\n' `"`$*`" >> `"`$DOCKER_STUB_LOG`"; fi`nexit 0`n"
+      $stub = @'
+#!/bin/sh
+if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
+  if [ "${DOCKER_STUB_FAIL_COMPOSE_VERSION:-0}" = "1" ]; then exit 1; fi
+  exit 0
+fi
+if [ "$1" = "info" ]; then
+  if [ "${DOCKER_STUB_FAIL_DAEMON:-0}" = "1" ]; then exit 1; fi
+  exit 0
+fi
+if [ -n "${DOCKER_STUB_LOG:-}" ]; then printf '%s\n' "$*" >> "$DOCKER_STUB_LOG"; fi
+if [ -n "${DOCKER_STUB_ENV_LOG:-}" ]; then
+  printf 'AI_MODE=%s\nEMBEDDING_PROVIDER=%s\nLLM_PROVIDER=%s\n' "${AI_MODE-}" "${EMBEDDING_PROVIDER-}" "${LLM_PROVIDER-}" >> "$DOCKER_STUB_ENV_LOG"
+fi
+if [ -n "${DOCKER_STUB_ENVFILE_LOG:-}" ]; then
+  envfile=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--env-file" ]; then envfile="$arg"; fi
+    prev="$arg"
+  done
+  if [ -n "$envfile" ] && [ -f "$envfile" ]; then
+    size="$(wc -c < "$envfile" | tr -d ' ')"
+    printf 'ENVFILE_EXISTS=1 SIZE=%s PATH=%s\n' "$size" "$envfile" >> "$DOCKER_STUB_ENVFILE_LOG"
+  else
+    printf 'ENVFILE_EXISTS=0\n' >> "$DOCKER_STUB_ENVFILE_LOG"
+  fi
+fi
+exit 0
+'@
       Write-TextFile $dockerStub $stub
       & chmod +x $dockerStub
     } else {
       $dockerStub = Join-Path $script:BinDir 'docker.cmd'
-      $stub = "@echo off`r`nif not `"%1`"==`"compose`" goto log`r`nif not `"%2`"==`"version`" goto log`r`nif `"%DOCKER_STUB_FAIL_COMPOSE_VERSION%`"==`"1`" exit /b 1`r`nexit /b 0`r`n:log`r`nif not defined DOCKER_STUB_LOG exit /b 0`r`necho(%* >>`"%DOCKER_STUB_LOG%`"`r`nexit /b 0`r`n"
+      $stub = @'
+@echo off
+setlocal EnableDelayedExpansion
+if "%1"=="info" (
+  if "%DOCKER_STUB_FAIL_DAEMON%"=="1" exit /b 1
+  exit /b 0
+)
+if not "%1"=="compose" goto log
+if not "%2"=="version" goto log
+if "%DOCKER_STUB_FAIL_COMPOSE_VERSION%"=="1" exit /b 1
+exit /b 0
+:log
+if defined DOCKER_STUB_LOG echo(%*>>"%DOCKER_STUB_LOG%"
+if defined DOCKER_STUB_ENV_LOG (
+  >>"%DOCKER_STUB_ENV_LOG%" echo AI_MODE=%AI_MODE%
+  >>"%DOCKER_STUB_ENV_LOG%" echo EMBEDDING_PROVIDER=%EMBEDDING_PROVIDER%
+  >>"%DOCKER_STUB_ENV_LOG%" echo LLM_PROVIDER=%LLM_PROVIDER%
+)
+set "ENVFILE="
+set "PREV="
+for %%A in (%*) do (
+  if "!PREV!"=="--env-file" set "ENVFILE=%%~A"
+  set "PREV=%%~A"
+)
+if defined DOCKER_STUB_ENVFILE_LOG (
+  if defined ENVFILE (
+    if exist "!ENVFILE!" (
+      for %%F in ("!ENVFILE!") do >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=1 SIZE=%%~zF PATH=!ENVFILE!
+    ) else (
+      >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=0
+    )
+  ) else (
+    >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=0
+  )
+)
+exit /b 0
+'@
+      $stub = $stub -replace "`r?`n", "`r`n"
       Write-TextFile $dockerStub $stub
     }
 

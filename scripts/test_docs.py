@@ -66,6 +66,19 @@ class OnboardingDocsTests(unittest.TestCase):
             self.assertIn("-v", text, path)
             self.assertRegex(text.lower(), r"deletes? (?:the )?(?:data )?volumes|destructive", str(path))
 
+    def test_setup_demo_docs(self) -> None:
+        usage = read_required(USAGE_MD)
+        readme = read_required(README_MD)
+        for needle in (
+            "-Mode demo",
+            "--mode demo",
+            "Quick start demo",
+            "never reads, creates, backs up, or modifies `.env`",
+            "Dry run: update the env file (cloud/local)",
+        ):
+            self.assertIn(needle, usage, needle)
+        self.assertIn("Quick start demo (no keys, no .env changes)", readme)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(OnboardingDocsTests)

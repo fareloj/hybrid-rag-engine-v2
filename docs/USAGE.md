@@ -294,7 +294,7 @@ Manual host Ollama fallback (for GPU or if you already run Ollama): keep `EMBEDD
 
 ### Guided setup scripts
 
-The setup scripts configure `.env`, preserve existing settings, pull the model explicitly, start Compose, and print the active modes and URLs.
+The setup scripts configure `.env`, preserve existing settings, pull the model explicitly, start Compose, and print the active modes and URLs. Demo mode is the first menu option and the default for a fresh setup; it never reads, creates, backs up, or modifies `.env` (it launches Compose with a temporary empty env file and process-scoped demo overrides) and reuses existing data volumes without deleting them.
 
 - **Windows one-click:** double-click `setup.cmd` at the repository root. It launches `scripts/setup.ps1` with execution-policy bypass and keeps the window open when launched without arguments (arguments are passed through).
 - **Interactive PowerShell:**
@@ -307,12 +307,16 @@ The setup scripts configure `.env`, preserve existing settings, pull the model e
   bash scripts/setup.sh
   ```
 - The interactive menu offers:
-  1. **Cloud** — cloud embeddings + cloud generation. Choose `OpenCode Go` or `Generic OpenAI-compatible`; API keys are prompted hidden (or reused from the environment/existing `.env`), and URL/model prompts default to `.env.example` values.
-  2. **Local embeddings** — choose a tier (`0.6b` default, `4b`, `8b`) and answer generation (`demo extractive` default, or `cloud` which then prompts for the cloud provider). Local + demo needs no cloud key.
+  1. **Quick start demo (no keys, no .env changes)** - default for a fresh setup; starts the demo stack with published release images and no API keys.
+  2. **Cloud** - cloud embeddings + cloud generation. Choose `OpenCode Go` or `Generic OpenAI-compatible`; API keys are prompted hidden (or reused from the environment/existing `.env`), and URL/model prompts default to `.env.example` values.
+  3. **Local embeddings** - choose a tier (`0.6b` default, `4b`, `8b`) and answer generation (`demo extractive` default, or `cloud` which then prompts for the cloud provider). Local + demo needs no cloud key. If an existing `.env` already selects Ollama/local embeddings, local embeddings remain the menu default.
 
 **Non-interactive examples** (explicit `--mode` disables prompts; cloud keys come from environment variables or the existing `.env`, never CLI arguments):
 
 ```powershell
+# Quick start demo (no keys, no .env changes)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode demo
+
 # Windows PowerShell: local embeddings (0.6b) + demo answers, local build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation demo -Dev
 
@@ -324,11 +328,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode loca
 $env:OPENCODE_GO_KEY = "your-key-here"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode cloud -Provider opencode -Dev
 
-# Preview: update the env file and print Compose commands without running Docker
+# Dry run: update the env file (cloud/local) and print Compose commands without running Docker
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 4b -Generation demo -DryRun -EnvFile .env.test
 ```
 
 ```bash
+# Quick start demo (no keys, no .env changes)
+bash scripts/setup.sh --mode demo
+
 # Bash: local embeddings (0.6b) + demo answers, local build
 bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dev
 
@@ -339,11 +346,11 @@ LLM_API_KEY="your-key-here" bash scripts/setup.sh --mode local --embedding-tier 
 # Cloud embeddings + cloud generation (OpenCode preset)
 OPENCODE_GO_KEY="your-key-here" bash scripts/setup.sh --mode cloud --provider opencode --dev
 
-# Update a custom env file and print commands only
+# Dry run: update a custom env file (cloud/local) and print commands only
 bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dry-run --env-file .env.test
 ```
 
-PowerShell parameters: `-Mode cloud|local`, `-EmbeddingTier 0.6b|4b|8b`, `-Generation demo|cloud`, `-Provider opencode|generic`, `-Dev`, `-DryRun`, `-Yes`, `-EnvFile PATH`. Bash options: `--mode`, `--embedding-tier`, `--generation`, `--provider`, `--dev`, `--dry-run`, `--yes`, `--env-file`. `--dev`/`-Dev` adds `compose.dev.yaml` to build local images; omit it to use published release images.
+PowerShell parameters: `-Mode demo|cloud|local`, `-EmbeddingTier 0.6b|4b|8b`, `-Generation demo|cloud`, `-Provider opencode|generic`, `-Dev`, `-DryRun`, `-Yes`, `-EnvFile PATH`. Bash options: `--mode demo|cloud|local`, `--embedding-tier`, `--generation`, `--provider`, `--dev`, `--dry-run`, `--yes`, `--env-file`. `--dev`/`-Dev` adds `compose.dev.yaml` to build local images; omit it to use published release images. `-Mode demo`/`--mode demo` rejects provider/tier/generation/env-file options and does not touch `.env`; in cloud/local modes, dry-run updates the env file and prints commands without running Docker. Demo mode reuses existing data volumes and prints a note that a mode-change `409` requires the documented reset or re-ingest.
 
 **Env-file safety:** if `--env-file`/`-EnvFile` does not exist, the script copies `.env.example` and applies managed keys. If it already exists, the script first writes a timestamped backup (`.env.bak.<timestamp>`, ignored by `.env.*`) and updates only the keys setup owns (`AI_MODE`, `EMBEDDING_PROVIDER`, `LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_EMBEDDING_MODEL`, and cloud provider keys/URLs/models when selected), preserving unrelated keys, comments, ordering, and line endings. If the embedding provider/model changed from the existing file, the script prints a warning that existing vectors are incompatible and that you must reset (`docker compose down -v`) or re-ingest; it never deletes volumes automatically. Secret values are never printed.
 

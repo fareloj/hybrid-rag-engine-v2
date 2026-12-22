@@ -13,11 +13,16 @@ MODE=""
 EMBEDDING_TIER=""
 GENERATION=""
 PROVIDER=""
+EMBEDDING_TIER_SET=0
+GENERATION_SET=0
+PROVIDER_SET=0
+ENV_FILE_SET=0
 DEV=0
 DRY_RUN=0
 ASSUME_YES=0
 ENV_FILE="$REPO_ROOT/.env"
 INTERACTIVE=0
+DEMO_ENV_FILE=""
 
 MANAGED_KEYS=()
 MANAGED_VALUES=()
@@ -30,23 +35,24 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/setup.sh [options]
 
-Guided setup for Hybrid RAG Engine v2 cloud or local Ollama embeddings.
+Guided setup for Hybrid RAG Engine v2 demo, cloud, or local Ollama embeddings.
 With no --mode and a terminal, an interactive menu is shown.
 
 Options:
-  --mode cloud|local
+  --mode demo|cloud|local
   --embedding-tier 0.6b|4b|8b     Local Ollama embedding model tier (default 0.6b)
   --generation demo|cloud         Local answer generation (default demo)
   --provider opencode|generic     Cloud provider preset (default opencode)
   --dev                           Include compose.dev.yaml (local build)
-  --dry-run                       Update .env and print commands without running Docker
+  --dry-run                       Update .env (cloud/local) and print commands without running Docker;
+                                  demo mode never reads or modifies .env
   --yes                           Do not prompt; requires --mode (non-interactive)
-  --env-file PATH                 Env file to create or update (default: .env)
+  --env-file PATH                 Env file to create or update (default: .env; not used with --mode demo)
   -h, --help                      Show this help
 
 Cloud API keys are read from the environment or the existing env file:
   OpenCode preset: OPENCODE_GO_KEY or LLM_API_KEY
-  Generic preset:  LLM_API_KEY (EMBEDDING_API_KEY optional; defaults to LLM_API_KEY)
+  Generic preset:  LLM_API_KEY (EMBEDDING_API_KEY optional only for same-origin embedding URLs)
 USAGE
 }
 
@@ -59,6 +65,9 @@ cleanup() {
   if [ -n "${TMP_UPDATE_FILE:-}" ] && [ -f "$TMP_UPDATE_FILE" ]; then
     rm -f -- "$TMP_UPDATE_FILE" 2>/dev/null || true
   fi
+  if [ -n "${DEMO_ENV_FILE:-}" ] && [ -f "$DEMO_ENV_FILE" ]; then
+    rm -f -- "$DEMO_ENV_FILE" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
@@ -66,58 +75,66 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --mode)
-        [ "$#" -ge 2 ] || die "Option --mode requires a value (cloud or local)."
-        [ -n "$2" ] || die "Option --mode requires a value (cloud or local)."
+        [ "$#" -ge 2 ] || die "Option --mode requires a value (demo, cloud, or local)."
+        [ -n "$2" ] || die "Option --mode requires a value (demo, cloud, or local)."
         MODE="$2"
         shift 2
         ;;
       --mode=*)
         MODE="${1#*=}"
-        [ -n "$MODE" ] || die "Option --mode requires a value (cloud or local)."
+        [ -n "$MODE" ] || die "Option --mode requires a value (demo, cloud, or local)."
         shift
         ;;
       --embedding-tier)
         [ "$#" -ge 2 ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
         [ -n "$2" ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
         EMBEDDING_TIER="$2"
+        EMBEDDING_TIER_SET=1
         shift 2
         ;;
       --embedding-tier=*)
         EMBEDDING_TIER="${1#*=}"
         [ -n "$EMBEDDING_TIER" ] || die "Option --embedding-tier requires a value (0.6b, 4b, or 8b)."
+        EMBEDDING_TIER_SET=1
         shift
         ;;
       --generation)
         [ "$#" -ge 2 ] || die "Option --generation requires a value (demo or cloud)."
         [ -n "$2" ] || die "Option --generation requires a value (demo or cloud)."
         GENERATION="$2"
+        GENERATION_SET=1
         shift 2
         ;;
       --generation=*)
         GENERATION="${1#*=}"
         [ -n "$GENERATION" ] || die "Option --generation requires a value (demo or cloud)."
+        GENERATION_SET=1
         shift
         ;;
       --provider)
         [ "$#" -ge 2 ] || die "Option --provider requires a value (opencode or generic)."
         [ -n "$2" ] || die "Option --provider requires a value (opencode or generic)."
         PROVIDER="$2"
+        PROVIDER_SET=1
         shift 2
         ;;
       --provider=*)
         PROVIDER="${1#*=}"
         [ -n "$PROVIDER" ] || die "Option --provider requires a value (opencode or generic)."
+        PROVIDER_SET=1
         shift
         ;;
       --env-file)
         [ "$#" -ge 2 ] || die "Option --env-file requires a path."
         [ -n "$2" ] || die "Option --env-file requires a path."
         ENV_FILE="$2"
+        ENV_FILE_SET=1
         shift 2
         ;;
       --env-file=*)
         ENV_FILE="${1#*=}"
         [ -n "$ENV_FILE" ] || die "Option --env-file requires a path."
+        ENV_FILE_SET=1
         shift
         ;;
       --dev)
@@ -236,16 +253,18 @@ interactive_choose_mode() {
   local existing_embedding default_choice="1"
   existing_embedding="$(env_get "$ENV_FILE" EMBEDDING_PROVIDER)"
   if [ "$existing_embedding" = "ollama" ]; then
-    default_choice="2"
+    default_choice="3"
   fi
   printf 'Select setup mode:\n' >&2
-  printf '  1) Cloud (cloud embeddings + cloud generation)\n' >&2
-  printf '  2) Local embeddings (Ollama; demo or cloud generation)\n' >&2
+  printf '  1) Quick start demo (no keys, no .env changes)\n' >&2
+  printf '  2) Cloud (cloud embeddings + cloud generation)\n' >&2
+  printf '  3) Local embeddings (Ollama; demo or cloud generation)\n' >&2
   local choice
   choice="$(prompt_line "Choice" "$default_choice")"
   case "$choice" in
-    1|cloud|Cloud) MODE="cloud" ;;
-    2|local|Local) MODE="local" ;;
+    1|demo|Demo) MODE="demo" ;;
+    2|cloud|Cloud) MODE="cloud" ;;
+    3|local|Local) MODE="local" ;;
     *) die "Invalid mode choice: $choice" ;;
   esac
 }
@@ -641,6 +660,21 @@ run_compose() {
 
 print_summary() {
   local port embedding_provider llm_provider generation_label
+  if [ "$MODE" = "demo" ]; then
+    port="${GATEWAY_PORT:-8080}"
+    printf '\nSetup complete.\n'
+    printf '  Embedding: demo\n'
+    printf '  Generation: demo\n'
+    printf '  Modes: EMBEDDING_PROVIDER=demo, LLM_PROVIDER=demo\n'
+    printf '  Web UI: http://localhost:%s\n' "$port"
+    printf '  OpenAPI: http://localhost:%s/v1/openapi.yaml\n' "$port"
+    printf '  Health: http://localhost:%s/healthz and http://localhost:%s/api/health\n' "$port" "$port"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      printf '  Dry run: no .env was modified and no Docker commands were executed.\n'
+    fi
+    printf '  Note: existing data volumes are reused; a 409 conflict after switching embedding modes requires the documented reset (docker compose down -v, destructive) or re-ingest.\n'
+    return
+  fi
   port="$(env_get "$ENV_FILE" GATEWAY_PORT)"
   [ -n "$port" ] || port="8080"
 
@@ -670,6 +704,33 @@ print_summary() {
   fi
 }
 
+run_demo_setup() {
+  check_prerequisites
+  local preview=(--env-file "<temporary-empty-env-file>" -f compose.yaml)
+  if [ "$DEV" -eq 1 ]; then
+    preview+=(-f compose.dev.yaml)
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[dry-run] env AI_MODE=demo EMBEDDING_PROVIDER=demo LLM_PROVIDER=demo docker compose'
+    local arg
+    for arg in "${preview[@]}"; do
+      printf ' %s' "$arg"
+    done
+    printf ' up -d --wait\n'
+    return 0
+  fi
+  DEMO_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/ragv2-demo-env.XXXXXX")"
+  chmod 600 "$DEMO_ENV_FILE" 2>/dev/null || true
+  local compose_args=(--env-file "$DEMO_ENV_FILE" -f compose.yaml)
+  if [ "$DEV" -eq 1 ]; then
+    compose_args+=(-f compose.dev.yaml)
+  fi
+  (
+    export AI_MODE=demo EMBEDDING_PROVIDER=demo LLM_PROVIDER=demo
+    run_compose "${compose_args[@]}" up -d --wait
+  )
+}
+
 main() {
   parse_args "$@"
   resolve_env_file_path
@@ -677,16 +738,16 @@ main() {
 
   if [ -n "$MODE" ]; then
     case "$MODE" in
-      cloud|local) ;;
-      *) die "Invalid --mode '$MODE'; expected cloud or local." ;;
+      demo|cloud|local) ;;
+      *) die "Invalid --mode '$MODE'; expected demo, cloud, or local." ;;
     esac
     INTERACTIVE=0
   else
     if [ "$ASSUME_YES" -eq 1 ]; then
-      die "No --mode provided; pass --mode cloud or --mode local when using --yes."
+      die "No --mode provided; pass --mode demo, --mode cloud, or --mode local when using --yes."
     fi
     if [ ! -t 0 ]; then
-      die "No --mode provided and no interactive terminal; pass --mode cloud or --mode local."
+      die "No --mode provided and no interactive terminal; pass --mode demo, --mode cloud, or --mode local."
     fi
     INTERACTIVE=1
     interactive_choose_mode
@@ -700,9 +761,18 @@ main() {
       if [ "$GENERATION" = "cloud" ] && [ -z "$PROVIDER" ]; then
         interactive_choose_provider
       fi
-    elif [ -z "$PROVIDER" ]; then
+    elif [ "$MODE" = "cloud" ] && [ -z "$PROVIDER" ]; then
       interactive_choose_provider
     fi
+  fi
+
+  if [ "$MODE" = "demo" ]; then
+    if [ "$EMBEDDING_TIER_SET" -eq 1 ] || [ "$GENERATION_SET" -eq 1 ] || [ "$PROVIDER_SET" -eq 1 ] || [ "$ENV_FILE_SET" -eq 1 ]; then
+      die "Options --embedding-tier, --generation, --provider, and --env-file are not allowed with --mode demo."
+    fi
+    run_demo_setup
+    print_summary
+    return
   fi
 
   validate_choices
