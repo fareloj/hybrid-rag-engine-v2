@@ -23,7 +23,7 @@ RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/r
 
 FROM debian:bookworm-slim
 
-ARG RAGV2_VERSION=0.3.0
+ARG RAGV2_VERSION=0.3.1
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
 LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-engine-rust" \

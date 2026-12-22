@@ -11,7 +11,7 @@ x-logging: &default-logging
 
 services:
   ai-python:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-ai-python:${RAGV2_VERSION:-0.3.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-ai-python:${RAGV2_VERSION:-0.3.1}
     pull_policy: missing
     restart: unless-stopped
     security_opt:
@@ -57,7 +57,7 @@ services:
           memory: "${AI_PYTHON_MEMORY_LIMIT:-512m}"
 
   engine-rust:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-engine-rust:${RAGV2_VERSION:-0.3.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-engine-rust:${RAGV2_VERSION:-0.3.1}
     pull_policy: missing
     restart: unless-stopped
     security_opt:
@@ -88,7 +88,7 @@ services:
           memory: "${ENGINE_RUST_MEMORY_LIMIT:-512m}"
 
   gateway-java:
-    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-gateway-java:${RAGV2_VERSION:-0.3.0}
+    image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-gateway-java:${RAGV2_VERSION:-0.3.1}
     pull_policy: missing
     restart: unless-stopped
     security_opt:

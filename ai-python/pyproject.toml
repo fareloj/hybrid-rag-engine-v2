@@ -1,6 +1,6 @@
 [project]
 name = "ai-python"
-version = "0.3.0"
+version = "0.3.1"
 description = "Document parsing, embeddings, and grounded LLM generation service for Hybrid RAG Engine v2"
 license = "MIT"
 requires-python = ">=3.12"

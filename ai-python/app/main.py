@@ -69,7 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         await client.aclose()
 
-    app = FastAPI(title="Hybrid RAG Engine v2 — Python AI Service", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Hybrid RAG Engine v2 — Python AI Service", version="0.3.1", lifespan=lifespan)
     app.add_middleware(MetricsMiddleware)
     app.add_middleware(RequestContextMiddleware)
 
