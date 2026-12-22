@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM rust:1.85-slim AS builder
+FROM rust:1.99-slim AS builder
 
 ARG TARGETARCH
 
