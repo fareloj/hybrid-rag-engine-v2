@@ -348,8 +348,8 @@ else
   ok "2: created env file mode check skipped (filesystem does not report POSIX modes)"
 fi
 check_no_backups "2: no backup when env absent" "$ENV_FILE"
-check_contains "2: templates unrelated limits" "$ENV_FILE" "RAG_MAX_FILE_BYTES=20971520"
-check_contains "2: template comments preserved" "$ENV_FILE" "# --- Gateway bind/exposure & authentication ---"
+check_contains "2: template starter header preserved" "$ENV_FILE" "# Hybrid RAG Engine v2 - Minimal Environment Starter"
+check_contains "2: template provider comments preserved" "$ENV_FILE" "# --- Option 2: Generic OpenAI-compatible provider"
 check_env_value "2: AI_MODE=auto" "$ENV_FILE" AI_MODE auto
 check_eq "2: AI_MODE single active line" "$(env_active_count "$ENV_FILE" AI_MODE)" "1"
 check_env_value "2: EMBEDDING_PROVIDER=ollama" "$ENV_FILE" EMBEDDING_PROVIDER ollama

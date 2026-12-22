@@ -211,7 +211,7 @@ Other release options:
 
 ## 5. Demo mode vs real AI
 
-The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. Copying `.env.example` does not change the image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/fareloj`; define it in the shell or uncomment it in `.env` to use a fork/custom registry.
+The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. `.env.example` is the minimal provider starter; the complete annotated settings reference is in [ENV_REFERENCE.md](ENV_REFERENCE.md). Copying `.env.example` does not change the image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/fareloj`; define it in the shell or uncomment it in `.env` to use a fork/custom registry.
 
 ### AI mode selection
 
@@ -234,7 +234,7 @@ An invalid `AI_MODE` fails at startup.
 
 ### Real AI providers
 
-For guided configuration, including local Ollama embeddings, use the setup scripts in [Local embeddings with Ollama](#6-local-embeddings-with-ollama) instead of editing `.env` by hand. Otherwise copy `.env.example` to `.env`, uncomment **one** provider block, set your key, and restart with the same Compose command you used (include `-f compose.dev.yaml` if you use the local-build fallback). Never commit `.env`.
+For guided configuration, including local Ollama embeddings, use the setup scripts in [Local embeddings with Ollama](#6-local-embeddings-with-ollama) instead of editing `.env` by hand. Otherwise copy `.env.example` to `.env`, uncomment **one** provider block, set your key, and restart with the same Compose command you used (include `-f compose.dev.yaml` if you use the local-build fallback). Never commit `.env`. The full annotated reference for all optional settings is [ENV_REFERENCE.md](ENV_REFERENCE.md).
 
 1. **OpenCode Go Inference API:** `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`.
 2. **Generic OpenAI-compatible provider (OpenAI, Gemini, OpenRouter, Groq):** `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`. Generic variables take precedence over `OPENCODE_*`. Generic keys require their explicit URLs: `LLM_API_KEY` needs `LLM_CHAT_URL` (or `ENDPOINT_TEXT_OPENCODE`), `EMBEDDING_API_KEY` needs `EMBEDDING_URL` (or `ENDPOINT_OPENCODE`). `LLM_API_KEY` may be reused for cloud embeddings only when `EMBEDDING_URL` is explicit and shares the `LLM_CHAT_URL` origin (scheme/host/effective port); otherwise set `EMBEDDING_API_KEY`. `OPENCODE_GO_KEY` is used only with OpenCode endpoints (defaults/`ENDPOINT_*`) or generic URLs with the `opencode.ai` origin. Unsafe pairings for active cloud capabilities fail startup with a clear error naming the env vars; demo/Ollama modes ignore unused cloud keys. See [Credential and endpoint pairing](#credential-and-endpoint-pairing).
@@ -968,7 +968,7 @@ Default limits (configurable in `.env` / Compose):
 
 Rate limits use in-memory token buckets; they reset when the gateway restarts. Authenticated query/ingest requests are keyed by API key name (`key:<name>`), so different keys have independent buckets; unauthenticated requests and failed-auth attempts are keyed by client address. Exceeding a limit returns `429 rate_limited` with `Retry-After`. Categories include `POST /v1/ingest/jobs` (ingest; idempotent replays consume tokens too, since limiting runs before the controller) and `POST /v1/query`, `POST /v1/embeddings`, and `POST /v1/chat/completions` (query; streaming requests consume the same query bucket). Load, benchmark, and soak runs against a running gateway need raised limits for the test stack only (`RAG_RATE_LIMIT_QUERY_PER_MINUTE`, `RAG_RATE_LIMIT_INGEST_PER_MINUTE`, `RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE`). Ingest-enabled soak runs at concurrency N also need `RAG_MAX_CONCURRENT_INGESTS` >= N (default 1 returns `503 service_unavailable` when busy), or use `--no-ingest`; see [BENCHMARKS.md](BENCHMARKS.md) and [OPERATIONS.md §4](OPERATIONS.md#4-soak-tests).
 
-**Validation and upgrade note:** numeric limits no longer silently fall back to defaults when non-positive or out of range. Query and ingest rate limits accept `0` = unlimited/disabled; failed-auth rate limiting must be at least 1 (`0` or negative fails startup); `RAG_MAX_CONCURRENT_INGESTS` and the other positive limits reject non-positive values; job settings (`RAG_ASYNC_INGEST_WORKERS` 1-8, `RAG_ASYNC_INGEST_QUEUE_CAPACITY` 1-1000, `RAG_JOB_RETENTION_HOURS` >=1, `RAG_JOB_CLEANUP_INTERVAL_MS` >=1000) fail startup when out of range; `EMBED_BATCH_SIZE` must be an integer `1..256` (default 32). Existing configurations that used `0` expecting the old default must remove the variable or set an explicit positive value. `.env.example` includes a commented **backend tuning profile** starting point (for example query 600/min, ingest 120/min, concurrency 4, workers 2, queue 64); it is guidance, not a default, and rate-limit buckets are in-memory per key and reset on restart.
+**Validation and upgrade note:** numeric limits no longer silently fall back to defaults when non-positive or out of range. Query and ingest rate limits accept `0` = unlimited/disabled; failed-auth rate limiting must be at least 1 (`0` or negative fails startup); `RAG_MAX_CONCURRENT_INGESTS` and the other positive limits reject non-positive values; job settings (`RAG_ASYNC_INGEST_WORKERS` 1-8, `RAG_ASYNC_INGEST_QUEUE_CAPACITY` 1-1000, `RAG_JOB_RETENTION_HOURS` >=1, `RAG_JOB_CLEANUP_INTERVAL_MS` >=1000) fail startup when out of range; `EMBED_BATCH_SIZE` must be an integer `1..256` (default 32). Existing configurations that used `0` expecting the old default must remove the variable or set an explicit positive value. [ENV_REFERENCE.md](ENV_REFERENCE.md) includes a commented **backend tuning profile** starting point (for example query 600/min, ingest 120/min, concurrency 4, workers 2, queue 64); it is guidance, not a default, and rate-limit buckets are in-memory per key and reset on restart.
 
 Validation highlights:
 
@@ -988,7 +988,7 @@ Validation highlights:
 
 ## 11. Configuration reference
 
-All variables are optional unless noted. `.env` is read by Docker Compose at the repository root; never commit `.env`. `.env.example` contains the full template with commented provider blocks.
+All variables are optional unless noted. `.env` is read by Docker Compose at the repository root; never commit `.env`. [`.env.example`](../.env.example) is the minimal starter with commented provider blocks; [ENV_REFERENCE.md](ENV_REFERENCE.md) contains the complete annotated reference for every variable.
 
 ### AI mode and providers (`ai-python`)
 

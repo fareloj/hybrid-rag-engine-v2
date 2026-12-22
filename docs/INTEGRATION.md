@@ -2,6 +2,8 @@
 
 This guide shows how a backend can call the Hybrid RAG Engine v2 `/v1` API. It uses only `curl`, Python 3 standard-library modules, and Node 18+ built-in `fetch`; no extra client libraries are required.
 
+Windows PowerShell users: copy-pasteable `Invoke-RestMethod` ingest/query examples are in the [README Quick start](../README.md#4-ingest-and-query-via-the-api); the `curl` commands below target Bash/Git Bash, while the Python snippets run on any OS.
+
 For full endpoint/schema details see the static OpenAPI contract at `http://localhost:8080/v1/openapi.yaml` or `gateway-java/src/main/resources/static/v1/openapi.yaml`. For deployment, authentication, and limits reference see [USAGE.md](USAGE.md).
 
 ## 1. Start the gateway and configure authentication

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 README_MD = REPO_ROOT / "README.md"
 USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
 INTEGRATION_MD = REPO_ROOT / "docs" / "INTEGRATION.md"
+ENV_REFERENCE_MD = REPO_ROOT / "docs" / "ENV_REFERENCE.md"
 
 
 def read_required(path: Path) -> str:
@@ -52,12 +53,57 @@ class OnboardingDocsTests(unittest.TestCase):
     def test_pull_size_per_architecture(self) -> None:
         for path in (README_MD, USAGE_MD):
             text = read_required(path)
-            section = text[: text.index("docker compose up -d --wait")]
-            self.assertIn("linux/amd64", section, path)
-            self.assertIn("linux/arm64", section, path)
-            self.assertRegex(section, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
-            self.assertRegex(section.lower(), r"estimated|manifest|inspect", str(path))
-            self.assertIn("docker buildx imagetools inspect", section, path)
+            self.assertIn("linux/amd64", text, path)
+            self.assertIn("linux/arm64", text, path)
+            self.assertRegex(text, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
+            self.assertRegex(text.lower(), r"estimated|manifest|inspect", str(path))
+            self.assertIn("docker buildx imagetools inspect", text, path)
+
+    def test_readme_quickstart_prioritizes_guided_setup_and_windows_examples(self) -> None:
+        readme = read_required(README_MD)
+        quickstart = readme.split("## Quick start", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("setup.cmd", quickstart)
+        self.assertIn("scripts\\setup.ps1", quickstart)
+        self.assertIn("scripts/setup.sh", quickstart)
+        self.assertIn("Quick start demo (no keys, no .env changes)", quickstart)
+        self.assertLess(
+            quickstart.index("setup.cmd"),
+            quickstart.index("docker compose up -d --wait"),
+        )
+        self.assertIn("web ui", quickstart.lower())
+        self.assertIn("http://localhost:8080", quickstart)
+        self.assertIn("Invoke-RestMethod", quickstart)
+        self.assertIn("ConvertTo-Json", quickstart)
+        self.assertIn("http://localhost:8080/v1/ingest", quickstart)
+        self.assertIn("http://localhost:8080/v1/query", quickstart)
+        self.assertNotIn("## Architecture", readme)
+        self.assertIn("docs/USAGE.md#1-overview-and-architecture", readme)
+        self.assertLess(
+            readme.index("## Quick start"),
+            readme.index("## Release notes and image sizes"),
+        )
+        self.assertLess(
+            readme.index("## Quick start"),
+            readme.index("## Benchmarks"),
+        )
+
+    def test_env_example_is_minimal_starter(self) -> None:
+        env_example = read_required(REPO_ROOT / ".env.example")
+        env_reference = read_required(ENV_REFERENCE_MD)
+        self.assertIn("docs/ENV_REFERENCE.md", env_example)
+        for needle in ("AI_MODE=auto", "OPENCODE_GO_KEY", "LLM_API_KEY", "EMBEDDING_PROVIDER=ollama"):
+            self.assertIn(needle, env_example, needle)
+        self.assertLessEqual(len(env_example.splitlines()), 80)
+        for detailed in (
+            "RAG_API_KEYS",
+            "RAG_CORS_ALLOWED_ORIGINS",
+            "RAG_RATE_LIMIT_QUERY_PER_MINUTE=60",
+            "RAG_METRICS_TOKEN",
+            "RAG_MAX_FILE_BYTES",
+        ):
+            self.assertNotIn(detailed, env_example, detailed)
+            self.assertIn(detailed, env_reference, detailed)
+        self.assertIn("Full Environment Reference", env_reference)
 
     def test_stop_reset_commands_consistent(self) -> None:
         readme = read_required(README_MD)
@@ -102,6 +148,7 @@ class OnboardingDocsTests(unittest.TestCase):
         usage = read_required(USAGE_MD)
         integration = read_required(INTEGRATION_MD)
         env_example = read_required(REPO_ROOT / ".env.example")
+        env_reference = read_required(ENV_REFERENCE_MD)
         for needle in (
             "Credential and endpoint pairing",
             "OPENCODE_GO_KEY",
@@ -119,6 +166,7 @@ class OnboardingDocsTests(unittest.TestCase):
             "LLM_CHAT_URL",
         ):
             self.assertIn(needle, env_example, needle)
+            self.assertIn(needle, env_reference, needle)
         self.assertIn("OPENCODE_GO_KEY", integration)
         self.assertIn("same-origin", integration)
 
@@ -153,6 +201,7 @@ class OnboardingDocsTests(unittest.TestCase):
     def test_limits_config_docs(self) -> None:
         usage = read_required(USAGE_MD)
         env_example = read_required(REPO_ROOT / ".env.example")
+        env_reference = read_required(ENV_REFERENCE_MD)
         for needle in (
             "`0` = unlimited",
             "must be >= 1",
@@ -169,11 +218,13 @@ class OnboardingDocsTests(unittest.TestCase):
             "RAG_RATE_LIMIT_QUERY_PER_MINUTE=600",
             "EMBED_BATCH_SIZE=32",
         ):
-            self.assertIn(needle, env_example, needle)
+            self.assertIn(needle, env_reference, needle)
+        self.assertIn("docs/ENV_REFERENCE.md", env_example)
 
     def test_timeout_config_docs(self) -> None:
         usage = read_required(USAGE_MD)
         env_example = read_required(REPO_ROOT / ".env.example")
+        env_reference = read_required(ENV_REFERENCE_MD)
         for needle in (
             "AI_PYTHON_TIMEOUT_MS",
             "ENGINE_RUST_TIMEOUT_MS",
@@ -183,7 +234,8 @@ class OnboardingDocsTests(unittest.TestCase):
             "RAG_STREAM_TIMEOUT_MS",
         ):
             self.assertIn(needle, usage, needle)
-            self.assertIn(needle, env_example, needle)
+            self.assertIn(needle, env_reference, needle)
+        self.assertIn("docs/ENV_REFERENCE.md", env_example)
 
     def test_integration_guide(self) -> None:
         readme = read_required(README_MD)
@@ -229,6 +281,7 @@ class OnboardingDocsTests(unittest.TestCase):
             "curl",
             "python3",
             "fetch",
+            "Invoke-RestMethod",
         ):
             self.assertIn(needle, text, needle)
         for forbidden in ("import requests", "from requests", "npm install", "require("):

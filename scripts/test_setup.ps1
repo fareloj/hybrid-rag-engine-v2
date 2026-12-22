@@ -502,8 +502,8 @@ function Invoke-AllCases {
   Check-True '2: env file created' (Test-Path -LiteralPath $script:EnvFile -PathType Leaf)
   Check-True '2: env file is UTF-8 without BOM' (Test-NoUtf8Bom $script:EnvFile)
   Check-NoBackups '2: no backup when env absent' $script:EnvFile
-  Check-Contains '2: templates unrelated limits' $script:EnvFile 'RAG_MAX_FILE_BYTES=20971520'
-  Check-Contains '2: template comments preserved' $script:EnvFile '# --- Gateway bind/exposure & authentication ---'
+  Check-Contains '2: template starter header preserved' $script:EnvFile '# Hybrid RAG Engine v2 - Minimal Environment Starter'
+  Check-Contains '2: template provider comments preserved' $script:EnvFile '# --- Option 2: Generic OpenAI-compatible provider'
   Check-EnvValue '2: AI_MODE=auto' $script:EnvFile 'AI_MODE' 'auto'
   Check-Eq '2: AI_MODE single active line' ([string](Get-EnvActiveCount $script:EnvFile 'AI_MODE')) '1'
   Check-EnvValue '2: EMBEDDING_PROVIDER=ollama' $script:EnvFile 'EMBEDDING_PROVIDER' 'ollama'

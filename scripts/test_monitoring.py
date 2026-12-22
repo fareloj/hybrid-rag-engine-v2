@@ -25,6 +25,7 @@ OPERATIONS_MD = REPO_ROOT / "docs" / "OPERATIONS.md"
 README_MD = REPO_ROOT / "README.md"
 USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
 ENV_EXAMPLE = REPO_ROOT / ".env.example"
+ENV_REFERENCE_MD = REPO_ROOT / "docs" / "ENV_REFERENCE.md"
 NIGHTLY_YML = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
 GATEWAY_EXPOSURE_TEST = (
     REPO_ROOT
@@ -230,6 +231,7 @@ class MonitoringAssetsTest(unittest.TestCase):
         readme = read_required(README_MD)
         usage = read_required(USAGE_MD)
         env_example = read_required(ENV_EXAMPLE)
+        env_reference = read_required(ENV_REFERENCE_MD)
         for name, text in (("README.md", readme), ("docs/USAGE.md", usage)):
             self.assertIn("RAG_METRICS_TOKEN=$(openssl rand -hex 32)", text, name)
             self.assertIn("RAG_METRICS_ENABLED=false", text, name)
@@ -244,9 +246,10 @@ class MonitoringAssetsTest(unittest.TestCase):
         self.assertIn("RAG_METRICS_ENABLED=false", usage_expose)
         self.assertIn("PowerShell", usage_expose)
         self.assertIn("RAG_METRICS_TOKEN", usage_expose)
-        self.assertIn("RAG_METRICS_ENABLED", env_example)
-        self.assertIn("RAG_METRICS_TOKEN", env_example)
-        self.assertIn("fails at startup", env_example)
+        self.assertIn("docs/ENV_REFERENCE.md", env_example)
+        self.assertIn("RAG_METRICS_ENABLED", env_reference)
+        self.assertIn("RAG_METRICS_TOKEN", env_reference)
+        self.assertIn("fails at startup", env_reference)
         config_ref = usage.split("## 11. Configuration reference", 1)[1].split("\n## 12.", 1)[0]
         for needle in (
             "RAG_METRICS_ENABLED",
