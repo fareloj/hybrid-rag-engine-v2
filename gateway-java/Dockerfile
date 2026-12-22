@@ -11,7 +11,7 @@ RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q
 COPY src ./src
 RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q package -DskipTests
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 ARG RAGV2_VERSION=0.3.1
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
