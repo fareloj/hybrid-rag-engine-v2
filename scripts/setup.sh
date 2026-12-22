@@ -370,10 +370,51 @@ validate_choices() {
   fi
 }
 
+url_origin() {
+  local url="$1" scheme rest authority host port hostport
+  url="${url#"${url%%[![:space:]]*}"}"
+  url="${url%"${url##*[![:space:]]}"}"
+  case "$url" in
+    http://*) scheme="http"; rest="${url#http://}" ;;
+    https://*) scheme="https"; rest="${url#https://}" ;;
+    *) return 1 ;;
+  esac
+  authority="${rest%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%#*}"
+  authority="${authority##*@}"
+  hostport="$authority"
+  case "$hostport" in
+    \[*\]:*) host="${hostport%]:*}"; host="${host#\[}"; port="${hostport##*]:}" ;;
+    \[*\]) host="${hostport#\[}"; host="${host%\]}"; port="" ;;
+    *:*) host="${hostport%:*}"; port="${hostport##*:}" ;;
+    *) host="$hostport"; port="" ;;
+  esac
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  [ -n "$host" ] || return 1
+  if [ -z "$port" ]; then
+    case "$scheme" in
+      https) port=443 ;;
+      http) port=80 ;;
+    esac
+  fi
+  case "$port" in
+    *[!0-9]*) return 1 ;;
+  esac
+  printf '%s://%s:%s' "$scheme" "$host" "$port"
+}
+
+same_origin_url() {
+  local origin_a origin_b
+  origin_a="$(url_origin "$1")" || return 1
+  origin_b="$(url_origin "$2")" || return 1
+  [ "$origin_a" = "$origin_b" ]
+}
+
 configure_cloud() {
   local provider="$PROVIDER"
   local existing_opencode existing_llm existing_embed_key
-  local llm_key="" embed_key=""
+  local llm_key="" llm_key_source="" embed_key=""
   local default_llm_chat default_llm_model default_embed_url default_embed_model
   local llm_chat llm_model embed_url embed_model
   local entered shown existing_value env_value
@@ -384,12 +425,23 @@ configure_cloud() {
 
   if [ "$provider" = "opencode" ]; then
     llm_key="$(get_env_var OPENCODE_GO_KEY)"
-    [ -n "$llm_key" ] || llm_key="$(get_env_var LLM_API_KEY)"
-    [ -n "$llm_key" ] || llm_key="$existing_opencode"
-    [ -n "$llm_key" ] || llm_key="$existing_llm"
+    if [ -n "$llm_key" ]; then llm_key_source="OPENCODE_GO_KEY"; fi
+    if [ -z "$llm_key" ]; then
+      llm_key="$(get_env_var LLM_API_KEY)"
+      if [ -n "$llm_key" ]; then llm_key_source="LLM_API_KEY"; fi
+    fi
+    if [ -z "$llm_key" ]; then
+      llm_key="$existing_opencode"
+      if [ -n "$llm_key" ]; then llm_key_source="OPENCODE_GO_KEY"; fi
+    fi
+    if [ -z "$llm_key" ]; then
+      llm_key="$existing_llm"
+      if [ -n "$llm_key" ]; then llm_key_source="LLM_API_KEY"; fi
+    fi
   else
     llm_key="$(get_env_var LLM_API_KEY)"
-    [ -n "$llm_key" ] || llm_key="$existing_llm"
+    if [ -z "$llm_key" ]; then llm_key="$existing_llm"; fi
+    if [ -n "$llm_key" ]; then llm_key_source="LLM_API_KEY"; fi
   fi
 
   if [ "$INTERACTIVE" -eq 1 ]; then
@@ -401,6 +453,7 @@ configure_cloud() {
     entered="$SECRET_PROMPT_VALUE"
     if [ -n "$entered" ]; then
       llm_key="$entered"
+      llm_key_source="EXPLICIT"
     fi
   fi
 
@@ -463,19 +516,33 @@ configure_cloud() {
       [ -n "$embed_model" ] || embed_model="$default_embed_model"
     fi
 
-    if [ "$provider" = "generic" ]; then
-      embed_key="$(get_env_var EMBEDDING_API_KEY)"
-      [ -n "$embed_key" ] || embed_key="$existing_embed_key"
-      if [ "$INTERACTIVE" -eq 1 ]; then
-        prompt_secret "Embedding API key (leave blank to reuse existing or use LLM key): "
-        entered="$SECRET_PROMPT_VALUE"
-        if [ -n "$entered" ]; then
-          embed_key="$entered"
-        fi
+    if [ "$provider" = "opencode" ] && [ "$llm_key_source" = "OPENCODE_GO_KEY" ]; then
+      same_origin_url "$llm_chat" "https://opencode.ai/inference/go/openai/v1/chat/completions" || \
+        die "OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly."
+      same_origin_url "$embed_url" "https://opencode.ai/inference/go/openai/v1/embeddings" || \
+        die "OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly."
+    fi
+
+    embed_key="$(get_env_var EMBEDDING_API_KEY)"
+    [ -n "$embed_key" ] || embed_key="$existing_embed_key"
+    if [ "$INTERACTIVE" -eq 1 ]; then
+      prompt_secret "Embedding API key (leave blank to reuse existing or LLM key only when embedding URL shares LLM chat origin): "
+      entered="$SECRET_PROMPT_VALUE"
+      if [ -n "$entered" ]; then
+        embed_key="$entered"
       fi
-      [ -n "$embed_key" ] || embed_key="$llm_key"
-    else
-      embed_key="$llm_key"
+    fi
+    if [ -z "$embed_key" ]; then
+      same_origin_url "$llm_chat" "$embed_url" || die "Embedding URL origin must match LLM_CHAT_URL to reuse LLM_API_KEY; set EMBEDDING_API_KEY or align the URLs."
+    fi
+  fi
+
+  if [ "$provider" = "opencode" ] && [ "$llm_key_source" = "OPENCODE_GO_KEY" ]; then
+    same_origin_url "$llm_chat" "https://opencode.ai/inference/go/openai/v1/chat/completions" || \
+      die "OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly."
+    if [ "$MODE" = "cloud" ]; then
+      same_origin_url "$embed_url" "https://opencode.ai/inference/go/openai/v1/embeddings" || \
+        die "OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly."
     fi
   fi
 

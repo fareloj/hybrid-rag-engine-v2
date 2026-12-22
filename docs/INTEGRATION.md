@@ -307,5 +307,5 @@ Send your own `X-Request-Id` matching `[A-Za-z0-9._-]{1,64}` and log it with res
 - Add backend/proxy hostnames to `RAG_ALLOWED_HOSTS`; configure `RAG_CORS_ALLOWED_ORIGINS` only for browser clients.
 - Set a metrics token (or disable metrics) for non-loopback exposure; put public deployments behind TLS.
 - Deploy a single gateway instance with its paired metadata/index volumes; H2 metadata and the Rust index are not an HA cluster. Back up both volumes together and never use `down -v` casually.
-- Keep provider credentials paired with matching endpoints; do not reuse an LLM key for a different-origin embedding endpoint without configuring `EMBEDDING_API_KEY`/`EMBEDDING_URL` explicitly (see `.env.example` and `docs/USAGE.md`).
+- Keep provider credentials paired with matching endpoints; `OPENCODE_GO_KEY` is only for OpenCode-designated/same-origin endpoints, generic keys require explicit URLs, and `LLM_API_KEY` may be reused for embeddings only when `EMBEDDING_URL` is explicit and same-origin with `LLM_CHAT_URL`; otherwise configure `EMBEDDING_API_KEY` explicitly (see `.env.example` and `docs/USAGE.md`).
 - Call `/readyz` for backend readiness (bounded upstream/provider checks); `/healthz` is liveness and `/v1/health` reports upstream reachability.

@@ -447,7 +447,7 @@ check_env_value "5: OLLAMA_BASE_URL managed" "$ENV_FILE" OLLAMA_BASE_URL http://
 check_env_value "5: LLM_API_KEY written" "$ENV_FILE" LLM_API_KEY sk-opencode-secret-123
 check_env_value "5: LLM_CHAT_URL OpenCode default" "$ENV_FILE" LLM_CHAT_URL "https://opencode.ai/inference/go/openai/v1/chat/completions"
 check_env_value "5: LLM_MODEL OpenCode default" "$ENV_FILE" LLM_MODEL "deepseek-v4.1-flash"
-check_env_value "5: EMBEDDING_API_KEY reuses key" "$ENV_FILE" EMBEDDING_API_KEY sk-opencode-secret-123
+check_env_value "5: EMBEDDING_API_KEY left empty for same-origin reuse" "$ENV_FILE" EMBEDDING_API_KEY ""
 check_env_value "5: EMBEDDING_URL OpenCode default" "$ENV_FILE" EMBEDDING_URL "https://opencode.ai/inference/go/openai/v1/embeddings"
 check_env_value "5: EMBEDDING_MODEL OpenCode default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
 check_env_value "5: RAG_API_KEY preserved" "$ENV_FILE" RAG_API_KEY rag-keep-secret-cloud-opencode
@@ -475,7 +475,7 @@ run_clean_setup env LLM_API_KEY=sk-opencode-fallback-secret "$SETUP" \
   --env-file "$ENV_FILE" --mode cloud --provider opencode || rc=$?
 check_eq "5b: cloud opencode with LLM_API_KEY exits 0" "$rc" "0"
 check_env_value "5b: LLM_API_KEY written" "$ENV_FILE" LLM_API_KEY sk-opencode-fallback-secret
-check_env_value "5b: EMBEDDING_API_KEY reuses key" "$ENV_FILE" EMBEDDING_API_KEY sk-opencode-fallback-secret
+check_env_value "5b: EMBEDDING_API_KEY left empty for same-origin reuse" "$ENV_FILE" EMBEDDING_API_KEY ""
 check_env_value "5b: LLM_CHAT_URL OpenCode default" "$ENV_FILE" LLM_CHAT_URL "https://opencode.ai/inference/go/openai/v1/chat/completions"
 check_env_value "5b: LLM_MODEL OpenCode default" "$ENV_FILE" LLM_MODEL "deepseek-v4.1-flash"
 check_env_value "5b: EMBEDDING_MODEL OpenCode default" "$ENV_FILE" EMBEDDING_MODEL "gemini-embedding-2"
@@ -822,6 +822,56 @@ new_demo_repo_case
 rc=0
 run_clean_setup env DOCKER_STUB_FAIL_DAEMON=1 "$DEMO_SETUP" --mode demo --dry-run || rc=$?
 check_eq "14: dry-run skips daemon check" "$rc" "0"
+
+# ---------------------------------------------------------------------------
+# 15. Credential/endpoint pairing validation
+# ---------------------------------------------------------------------------
+new_case
+rc=0
+run_clean_setup env \
+  LLM_API_KEY=sk-generic-llm \
+  LLM_CHAT_URL=https://openrouter.ai/api/v1/chat/completions \
+  EMBEDDING_URL=https://generativelanguage.googleapis.com/v1beta/openai/embeddings \
+  "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider generic --yes || rc=$?
+if [ "$rc" -ne 0 ]; then ok "15: generic blank embed key different origins rejected"; else not_ok "15: generic blank embed key different origins rejected"; fi
+check_contains "15: generic different-origin message" "$OUT_FILE" "Embedding URL origin must match LLM_CHAT_URL"
+check_true "15: generic different-origin no env file" test ! -e "$ENV_FILE"
+check_no_backups "15: generic different-origin no backup" "$ENV_FILE"
+check_eq "15: generic different-origin no docker call" "$(docker_call_count)" "0"
+
+new_case
+rc=0
+run_clean_setup env \
+  LLM_API_KEY=sk-generic-llm \
+  LLM_CHAT_URL=https://openrouter.ai/api/v1/chat/completions \
+  EMBEDDING_URL=https://openrouter.ai/api/v1/embeddings \
+  "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider generic --yes || rc=$?
+check_eq "15: generic same-origin blank embed key exits 0" "$rc" "0"
+check_env_value "15: generic same-origin blank embed key" "$ENV_FILE" EMBEDDING_API_KEY ""
+check_env_value "15: generic same-origin LLM key written" "$ENV_FILE" LLM_API_KEY sk-generic-llm
+
+new_case
+rc=0
+run_clean_setup env \
+  OPENCODE_GO_KEY=sk-opencode-key \
+  LLM_CHAT_URL=https://openrouter.ai/api/v1/chat/completions \
+  "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider opencode --yes || rc=$?
+if [ "$rc" -ne 0 ]; then ok "15: opencode key custom origin rejected"; else not_ok "15: opencode key custom origin rejected"; fi
+check_contains "15: opencode custom origin message" "$OUT_FILE" "OPENCODE_GO_KEY cannot be used with a custom URL"
+check_true "15: opencode custom origin no env file" test ! -e "$ENV_FILE"
+check_no_backups "15: opencode custom origin no backup" "$ENV_FILE"
+check_eq "15: opencode custom origin no docker call" "$(docker_call_count)" "0"
+
+new_case
+rc=0
+run_clean_setup env \
+  LLM_API_KEY=sk-explicit-generic \
+  LLM_CHAT_URL=https://custom.example.test/v1/chat/completions \
+  EMBEDDING_URL=https://custom.example.test/v1/embeddings \
+  "$SETUP" --env-file "$ENV_FILE" --mode cloud --provider opencode --yes || rc=$?
+check_eq "15: explicit LLM key custom same-origin URLs exits 0" "$rc" "0"
+check_env_value "15: explicit key written" "$ENV_FILE" LLM_API_KEY sk-explicit-generic
+check_env_value "15: custom URLs embedding key blank" "$ENV_FILE" EMBEDDING_API_KEY ""
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

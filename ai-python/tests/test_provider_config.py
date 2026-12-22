@@ -119,6 +119,7 @@ def test_explicit_providers_override_legacy_ai_mode(monkeypatch):
     _clear_provider_env(monkeypatch)
     monkeypatch.setenv("AI_MODE", "auto")
     monkeypatch.setenv("EMBEDDING_API_KEY", "sk-embedding-only")
+    monkeypatch.setenv("EMBEDDING_URL", "https://embed.example.test/v1/embeddings")
     embedding_key_only = load_settings(load_dotenv_file=False)
 
     assert embedding_key_only.embedding_mode == "cloud"

@@ -142,7 +142,7 @@ class LlmClient:
             return await self._embed_ollama(texts)
         if not self._settings.embedding_api_key:
             raise MissingApiKeyError(
-                "Embedding API key is not configured. Set OPENCODE_GO_KEY or EMBEDDING_API_KEY in .env."
+                "Embedding API key is not configured. Set EMBEDDING_API_KEY (or OPENCODE_GO_KEY for OpenCode endpoints, or LLM_API_KEY with an explicit same-origin EMBEDDING_URL)."
             )
         if not texts:
             return EmbedResult(vectors=[], model=self._settings.embedding_model, dim=0, usage=None)
@@ -368,7 +368,7 @@ class LlmClient:
             )
         if not self._settings.llm_api_key:
             raise MissingApiKeyError(
-                "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
+                "LLM API key is not configured. Set LLM_API_KEY with LLM_CHAT_URL or OPENCODE_GO_KEY for OpenCode endpoints."
             )
 
         context_lines = [
@@ -433,7 +433,7 @@ class LlmClient:
             return
         if not self._settings.llm_api_key:
             raise MissingApiKeyError(
-                "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
+                "LLM API key is not configured. Set LLM_API_KEY with LLM_CHAT_URL or OPENCODE_GO_KEY for OpenCode endpoints."
             )
 
     async def generate_stream(
@@ -645,7 +645,7 @@ class LlmClient:
             )
         if not self._settings.llm_api_key:
             raise MissingApiKeyError(
-                "LLM API key is not configured. Set OPENCODE_GO_KEY or LLM_API_KEY in .env."
+                "LLM API key is not configured. Set LLM_API_KEY with LLM_CHAT_URL or OPENCODE_GO_KEY for OpenCode endpoints."
             )
 
         b64 = base64.b64encode(content).decode("ascii")

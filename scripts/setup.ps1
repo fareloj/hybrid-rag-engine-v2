@@ -407,21 +407,54 @@ function Get-EffectiveEmbeddingIdentity {
   return $provider
 }
 
+function Get-NormalizedOrigin {
+  param([string]$Url)
+  if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+  try {
+    $uri = [System.Uri]::new($Url.Trim())
+    $scheme = $uri.Scheme.ToLowerInvariant()
+    if (($scheme -ne 'http') -and ($scheme -ne 'https')) { return $null }
+    if ([string]::IsNullOrWhiteSpace($uri.Host)) { return $null }
+    return ("{0}://{1}:{2}" -f $scheme, $uri.Host.ToLowerInvariant(), $uri.Port)
+  } catch {
+    return $null
+  }
+}
+
+function Test-SameOriginUrl {
+  param([string]$A, [string]$B)
+  $originA = Get-NormalizedOrigin $A
+  $originB = Get-NormalizedOrigin $B
+  return (($null -ne $originA) -and ($null -ne $originB) -and ($originA -ceq $originB))
+}
+
 function Configure-Cloud {
   $cloudProvider = $script:Provider
   $existingOpencode = Get-EnvValue $script:EnvFile 'OPENCODE_GO_KEY'
   $existingLlm = Get-EnvValue $script:EnvFile 'LLM_API_KEY'
   $existingEmbedKey = Get-EnvValue $script:EnvFile 'EMBEDDING_API_KEY'
   $llmKey = ''
+  $llmKeySource = ''
 
   if ($cloudProvider -ceq 'opencode') {
     $llmKey = Get-ProcessEnv 'OPENCODE_GO_KEY'
-    if ($llmKey -eq '') { $llmKey = Get-ProcessEnv 'LLM_API_KEY' }
-    if ($llmKey -eq '') { $llmKey = $existingOpencode }
-    if ($llmKey -eq '') { $llmKey = $existingLlm }
+    if ($llmKey -ne '') { $llmKeySource = 'OPENCODE_GO_KEY' }
+    if ($llmKey -eq '') {
+      $llmKey = Get-ProcessEnv 'LLM_API_KEY'
+      if ($llmKey -ne '') { $llmKeySource = 'LLM_API_KEY' }
+    }
+    if ($llmKey -eq '') {
+      $llmKey = $existingOpencode
+      if ($llmKey -ne '') { $llmKeySource = 'OPENCODE_GO_KEY' }
+    }
+    if ($llmKey -eq '') {
+      $llmKey = $existingLlm
+      if ($llmKey -ne '') { $llmKeySource = 'LLM_API_KEY' }
+    }
   } else {
     $llmKey = Get-ProcessEnv 'LLM_API_KEY'
     if ($llmKey -eq '') { $llmKey = $existingLlm }
+    if ($llmKey -ne '') { $llmKeySource = 'LLM_API_KEY' }
   }
 
   if ($script:Interactive) {
@@ -430,7 +463,10 @@ function Configure-Cloud {
     } else {
       $entered = Read-SecretPrompt 'LLM API key (leave blank to reuse existing): '
     }
-    if ($entered -ne '') { $llmKey = $entered }
+    if ($entered -ne '') {
+      $llmKey = $entered
+      $llmKeySource = 'EXPLICIT'
+    }
   }
 
   if ($llmKey -eq '') {
@@ -504,16 +540,34 @@ function Configure-Cloud {
       if ($embedModel -eq '') { $embedModel = $defaultEmbedModel }
     }
 
-    if ($cloudProvider -ceq 'generic') {
-      $embedKey = Get-ProcessEnv 'EMBEDDING_API_KEY'
-      if ($embedKey -eq '') { $embedKey = $existingEmbedKey }
-      if ($script:Interactive) {
-        $entered = Read-SecretPrompt 'Embedding API key (leave blank to reuse existing or use LLM key): '
-        if ($entered -ne '') { $embedKey = $entered }
+    if (($cloudProvider -ceq 'opencode') -and ($llmKeySource -ceq 'OPENCODE_GO_KEY')) {
+      if (-not (Test-SameOriginUrl $llmChat 'https://opencode.ai/inference/go/openai/v1/chat/completions')) {
+        Die 'OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly.'
       }
-      if ($embedKey -eq '') { $embedKey = $llmKey }
-    } else {
-      $embedKey = $llmKey
+      if (-not (Test-SameOriginUrl $embedUrl 'https://opencode.ai/inference/go/openai/v1/embeddings')) {
+        Die 'OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly.'
+      }
+    }
+
+    $embedKey = Get-ProcessEnv 'EMBEDDING_API_KEY'
+    if ($embedKey -eq '') { $embedKey = $existingEmbedKey }
+    if ($script:Interactive) {
+      $entered = Read-SecretPrompt 'Embedding API key (leave blank to reuse existing or LLM key only when embedding URL shares LLM chat origin): '
+      if ($entered -ne '') { $embedKey = $entered }
+    }
+    if ($embedKey -eq '') {
+      if (-not (Test-SameOriginUrl $llmChat $embedUrl)) {
+        Die 'Embedding URL origin must match LLM_CHAT_URL to reuse LLM_API_KEY; set EMBEDDING_API_KEY or align the URLs.'
+      }
+    }
+  }
+
+  if (($cloudProvider -ceq 'opencode') -and ($llmKeySource -ceq 'OPENCODE_GO_KEY')) {
+    if (-not (Test-SameOriginUrl $llmChat 'https://opencode.ai/inference/go/openai/v1/chat/completions')) {
+      Die 'OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly.'
+    }
+    if (($script:Mode -ceq 'cloud') -and (-not (Test-SameOriginUrl $embedUrl 'https://opencode.ai/inference/go/openai/v1/embeddings'))) {
+      Die 'OPENCODE_GO_KEY cannot be used with a custom URL on another origin; use an OpenCode URL, choose the Generic provider with LLM_API_KEY, or set LLM_API_KEY explicitly.'
     }
   }
 

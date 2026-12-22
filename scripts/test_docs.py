@@ -97,6 +97,30 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
 
+    def test_credential_pairing_docs(self) -> None:
+        usage = read_required(USAGE_MD)
+        integration = read_required(INTEGRATION_MD)
+        env_example = read_required(REPO_ROOT / ".env.example")
+        for needle in (
+            "Credential and endpoint pairing",
+            "OPENCODE_GO_KEY",
+            "same-origin",
+            "different-origin",
+            "EMBEDDING_URL",
+            "LLM_CHAT_URL",
+            "fail startup",
+        ):
+            self.assertIn(needle, usage, needle)
+        for needle in (
+            "same-origin",
+            "OPENCODE_GO_KEY",
+            "EMBEDDING_URL",
+            "LLM_CHAT_URL",
+        ):
+            self.assertIn(needle, env_example, needle)
+        self.assertIn("OPENCODE_GO_KEY", integration)
+        self.assertIn("same-origin", integration)
+
     def test_openapi_docs_drift(self) -> None:
         usage = read_required(USAGE_MD)
         self.assertIn("`/v1` rejects path separators", usage)

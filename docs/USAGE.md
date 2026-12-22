@@ -237,7 +237,7 @@ An invalid `AI_MODE` fails at startup.
 For guided configuration, including local Ollama embeddings, use the setup scripts in [Local embeddings with Ollama](#6-local-embeddings-with-ollama) instead of editing `.env` by hand. Otherwise copy `.env.example` to `.env`, uncomment **one** provider block, set your key, and restart with the same Compose command you used (include `-f compose.dev.yaml` if you use the local-build fallback). Never commit `.env`.
 
 1. **OpenCode Go Inference API:** `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`.
-2. **Generic OpenAI-compatible provider (OpenAI, Gemini, OpenRouter, Groq):** `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`. Generic variables take precedence over `OPENCODE_*`.
+2. **Generic OpenAI-compatible provider (OpenAI, Gemini, OpenRouter, Groq):** `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`. Generic variables take precedence over `OPENCODE_*`. Generic keys require their explicit URLs: `LLM_API_KEY` needs `LLM_CHAT_URL` (or `ENDPOINT_TEXT_OPENCODE`), `EMBEDDING_API_KEY` needs `EMBEDDING_URL` (or `ENDPOINT_OPENCODE`). `LLM_API_KEY` may be reused for cloud embeddings only when `EMBEDDING_URL` is explicit and shares the `LLM_CHAT_URL` origin (scheme/host/effective port); otherwise set `EMBEDDING_API_KEY`. `OPENCODE_GO_KEY` is used only with OpenCode endpoints (defaults/`ENDPOINT_*`) or generic URLs with the `opencode.ai` origin. Unsafe pairings for active cloud capabilities fail startup with a clear error naming the env vars; demo/Ollama modes ignore unused cloud keys. See [Credential and endpoint pairing](#credential-and-endpoint-pairing).
 3. **Ollama (local embeddings):** bundled through the optional internal-only `compose.ollama.yaml` overlay (or a manual host Ollama reachable from the container). Embeddings call Ollama's native `/api/embed` and require no API key; demo or cloud answers are available. See [Local embeddings with Ollama](#6-local-embeddings-with-ollama).
 
 Optional tuning: `EMBED_BATCH_SIZE` (default `32`), `CHUNK_SIZE` (default `800` characters), `CHUNK_OVERLAP` (default `120` characters).
@@ -413,7 +413,17 @@ docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
 | `auto` | `auto` | `AI_MODE=auto` (default) and any cloud key | `cloud` / `cloud` |
 | `auto` | `auto` | `AI_MODE=auto` (default) and no cloud key | `demo` / `demo` |
 
-Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto` resolves both capabilities to `cloud` even if the other capability's key is missing; the missing capability returns `503` rather than silently falling back to demo. When embedding is `ollama` and generation is `demo`, no cloud keys are required. `embedding_api_key` falls back to `LLM_API_KEY` internally, but Ollama embedding calls never send an `Authorization` header.
+Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto` resolves both capabilities to `cloud` even if the other capability's key is missing; the missing capability returns `503` rather than silently falling back to demo. When embedding is `ollama` and generation is `demo`, no cloud keys are required. `LLM_API_KEY` may be reused for cloud embeddings only when `EMBEDDING_URL` (or `ENDPOINT_OPENCODE`) is explicitly configured with the same origin as `LLM_CHAT_URL`; otherwise embedding key configuration is required. `OPENCODE_GO_KEY` is never sent to a different-origin generic URL, and generic keys are never sent to default OpenCode endpoints without explicit URLs; unsafe cloud configurations fail startup instead of leaking credentials. Ollama embedding calls never send an `Authorization` header.
+
+### Credential and endpoint pairing
+
+Credential resolution is fail-closed and never pairs a key with an unrelated provider origin:
+
+- `LLM_API_KEY` requires an explicit chat endpoint (`LLM_CHAT_URL` or `ENDPOINT_TEXT_OPENCODE`); `EMBEDDING_API_KEY` requires an explicit embedding endpoint (`EMBEDDING_URL` or `ENDPOINT_OPENCODE`). Missing explicit URLs for a generic key in an active cloud capability fail startup.
+- `LLM_API_KEY` can be reused for embeddings only when the embedding endpoint is explicit and its normalized origin (scheme + lowercase host + effective port) matches the chat endpoint origin. Example: OpenRouter chat (`https://openrouter.ai/api/v1/chat/completions`) + OpenRouter embeddings (`https://openrouter.ai/api/v1/embeddings`) can share one key; OpenRouter chat + Gemini embeddings must use a separate `EMBEDDING_API_KEY`.
+- `OPENCODE_GO_KEY` is only used with OpenCode-designated endpoints (default OpenCode URLs or `ENDPOINT_TEXT_OPENCODE`/`ENDPOINT_OPENCODE`) or a generic override whose origin matches `https://opencode.ai`; pairing it with `LLM_CHAT_URL`/`EMBEDDING_URL` on another origin fails startup. When both generic and OpenCode keys are present, generic keys take precedence for their explicit endpoints and the OpenCode key is not used there.
+- Malformed/non-http(s) URLs with a configured key for an active cloud capability also fail startup. Error messages name the environment variables and never echo secret values or raw URLs.
+- Setup scripts enforce the same rules: generic-provider embedding keys may be left blank only when chat and embedding URLs share an origin (setup writes an empty `EMBEDDING_API_KEY` and runtime reuses `LLM_API_KEY`), existing explicit embedding keys are preserved, and `OPENCODE_GO_KEY` with custom URLs on another origin is rejected. Demo/Ollama modes ignore unused cloud keys.
 
 ### Health fields and UI labels
 
@@ -442,7 +452,7 @@ Invalid provider values fail at startup. A cloud key present with `AI_MODE=auto`
 ```
 
 - `mode` keeps the legacy `demo|external` value; use `embedding_mode` and `generation_mode` for the effective per-capability modes.
-- `llm_api_key_configured` and `embedding_api_key_configured` report each capability independently. `api_key_configured` stays additive legacy data: `true` only when **both** the LLM key and the embedding key are non-empty (the embedding key falls back to the LLM key). In local-embedding + demo generation all key flags are normally `false` and that is expected (no cloud key is needed).
+- `llm_api_key_configured` and `embedding_api_key_configured` report each capability independently. `api_key_configured` stays additive legacy data: `true` only when **both** the LLM key and the embedding key are non-empty (the embedding key may be reused from `LLM_API_KEY` only under the same-origin rules above). In local-embedding + demo generation all key flags are normally `false` and that is expected (no cloud key is needed).
 - The web UI labels each effective mode pair and uses only the relevant key booleans for health styling:
 
   | Embedding / generation | UI label | Pill |
@@ -987,8 +997,8 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 - `LLM_PROVIDER=auto|demo|cloud` (default `auto`) — answer-generation capability override.
 - `OLLAMA_BASE_URL=http://localhost:11434` (default in `ai-python`; Compose sets `http://ollama:11434`) — Ollama base URL used when `embedding_mode=ollama`.
 - `OLLAMA_EMBEDDING_MODEL=qwen3-embedding:0.6b` — Ollama embedding model (`qwen3-embedding:0.6b|4b|8b` tiers; see section 6).
-- OpenCode Go: `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL`.
-- Generic: `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL`.
+- OpenCode Go: `OPENCODE_GO_KEY`, `ENDPOINT_OPENCODE`, `ENDPOINT_TEXT_OPENCODE`, `EMBEDDING`, `TEXT_MODEL` (OpenCode key only with OpenCode-designated/same-origin endpoints).
+- Generic: `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL`, `EMBEDDING_API_KEY`, `EMBEDDING_URL`, `EMBEDDING_MODEL` (explicit URLs required; same-origin embedding reuse only with explicit `EMBEDDING_URL`; unsafe pairings fail startup).
 - Ollama: use with the `compose.ollama.yaml` overlay or a reachable host Ollama; see [Local embeddings with Ollama](#6-local-embeddings-with-ollama). No embedding API key is required for the native Ollama path.
 - Batching/chunking: `EMBED_BATCH_SIZE=32`, `CHUNK_SIZE=800`, `CHUNK_OVERLAP=120`.
 

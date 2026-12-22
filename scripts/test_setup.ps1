@@ -604,7 +604,7 @@ function Invoke-AllCases {
   Check-EnvValue '5: LLM_API_KEY written' $script:EnvFile 'LLM_API_KEY' 'sk-opencode-secret-123'
   Check-EnvValue '5: LLM_CHAT_URL OpenCode default' $script:EnvFile 'LLM_CHAT_URL' 'https://opencode.ai/inference/go/openai/v1/chat/completions'
   Check-EnvValue '5: LLM_MODEL OpenCode default' $script:EnvFile 'LLM_MODEL' 'deepseek-v4.1-flash'
-  Check-EnvValue '5: EMBEDDING_API_KEY reuses key' $script:EnvFile 'EMBEDDING_API_KEY' 'sk-opencode-secret-123'
+  Check-EnvValue '5: EMBEDDING_API_KEY left empty for same-origin reuse' $script:EnvFile 'EMBEDDING_API_KEY' ''
   Check-EnvValue '5: EMBEDDING_URL OpenCode default' $script:EnvFile 'EMBEDDING_URL' 'https://opencode.ai/inference/go/openai/v1/embeddings'
   Check-EnvValue '5: EMBEDDING_MODEL OpenCode default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
   Check-EnvValue '5: RAG_API_KEY preserved' $script:EnvFile 'RAG_API_KEY' 'rag-keep-secret-cloud-opencode'
@@ -630,7 +630,7 @@ function Invoke-AllCases {
   )
   Check-Eq '5b: cloud opencode with LLM_API_KEY exits 0' ([string]$rc) '0'
   Check-EnvValue '5b: LLM_API_KEY written' $script:EnvFile 'LLM_API_KEY' 'sk-opencode-fallback-secret'
-  Check-EnvValue '5b: EMBEDDING_API_KEY reuses key' $script:EnvFile 'EMBEDDING_API_KEY' 'sk-opencode-fallback-secret'
+  Check-EnvValue '5b: EMBEDDING_API_KEY left empty for same-origin reuse' $script:EnvFile 'EMBEDDING_API_KEY' ''
   Check-EnvValue '5b: LLM_CHAT_URL OpenCode default' $script:EnvFile 'LLM_CHAT_URL' 'https://opencode.ai/inference/go/openai/v1/chat/completions'
   Check-EnvValue '5b: LLM_MODEL OpenCode default' $script:EnvFile 'LLM_MODEL' 'deepseek-v4.1-flash'
   Check-EnvValue '5b: EMBEDDING_MODEL OpenCode default' $script:EnvFile 'EMBEDDING_MODEL' 'gemini-embedding-2'
@@ -1070,6 +1070,52 @@ function Invoke-AllCases {
   $demoSetup = New-DemoRepoCase
   $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo', '-DryRun') -ExtraEnv @{ DOCKER_STUB_FAIL_DAEMON = '1' }
   Check-Eq '19: dry-run skips daemon check' ([string]$rc) '0'
+
+  # -------------------------------------------------------------------------
+  # 20. Credential/endpoint pairing validation
+  # -------------------------------------------------------------------------
+  New-Case
+  $rc = Invoke-SetupClean -SetupArgs @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'generic', '-Yes') -ExtraEnv @{
+    LLM_API_KEY = 'sk-generic-llm'
+    LLM_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions'
+    EMBEDDING_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/embeddings'
+  }
+  Check-True '20: generic blank embed key different origins rejected' ($rc -ne 0)
+  Check-Contains '20: generic different-origin message' $script:OutFile 'Embedding URL origin must match LLM_CHAT_URL'
+  Check-True '20: generic different-origin no env file' (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
+  Check-NoBackups '20: generic different-origin no backup' $script:EnvFile
+  Check-Eq '20: generic different-origin no docker call' ([string](Get-DockerCallCount)) '0'
+
+  New-Case
+  $rc = Invoke-SetupClean -SetupArgs @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'generic', '-Yes') -ExtraEnv @{
+    LLM_API_KEY = 'sk-generic-llm'
+    LLM_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions'
+    EMBEDDING_URL = 'https://openrouter.ai/api/v1/embeddings'
+  }
+  Check-Eq '20: generic same-origin blank embed key exits 0' ([string]$rc) '0'
+  Check-EnvValue '20: generic same-origin blank embed key' $script:EnvFile 'EMBEDDING_API_KEY' ''
+  Check-EnvValue '20: generic same-origin LLM key written' $script:EnvFile 'LLM_API_KEY' 'sk-generic-llm'
+
+  New-Case
+  $rc = Invoke-SetupClean -SetupArgs @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'opencode', '-Yes') -ExtraEnv @{
+    OPENCODE_GO_KEY = 'sk-opencode-key'
+    LLM_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completions'
+  }
+  Check-True '20: opencode key custom origin rejected' ($rc -ne 0)
+  Check-Contains '20: opencode custom origin message' $script:OutFile 'OPENCODE_GO_KEY cannot be used with a custom URL'
+  Check-True '20: opencode custom origin no env file' (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
+  Check-NoBackups '20: opencode custom origin no backup' $script:EnvFile
+  Check-Eq '20: opencode custom origin no docker call' ([string](Get-DockerCallCount)) '0'
+
+  New-Case
+  $rc = Invoke-SetupClean -SetupArgs @('-EnvFile', $script:EnvFile, '-Mode', 'cloud', '-Provider', 'opencode', '-Yes') -ExtraEnv @{
+    LLM_API_KEY = 'sk-explicit-generic'
+    LLM_CHAT_URL = 'https://custom.example.test/v1/chat/completions'
+    EMBEDDING_URL = 'https://custom.example.test/v1/embeddings'
+  }
+  Check-Eq '20: explicit LLM key custom same-origin URLs exits 0' ([string]$rc) '0'
+  Check-EnvValue '20: explicit key written' $script:EnvFile 'LLM_API_KEY' 'sk-explicit-generic'
+  Check-EnvValue '20: custom URLs embedding key blank' $script:EnvFile 'EMBEDDING_API_KEY' ''
 }
 
 $exitCode = 0

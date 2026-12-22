@@ -4,6 +4,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -11,6 +12,8 @@ from dotenv import load_dotenv
 VALID_AI_MODES = ("auto", "demo", "external")
 VALID_EMBEDDING_PROVIDERS = ("auto", "demo", "cloud", "ollama")
 VALID_LLM_PROVIDERS = ("auto", "demo", "cloud")
+DEFAULT_OPENCODE_CHAT_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+DEFAULT_OPENCODE_EMBEDDING_URL = "https://opencode.ai/inference/go/openai/v1/embeddings"
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,34 @@ def _positive_float_env(name: str, default: float) -> float:
     return value
 
 
+def _origin(url: str | None) -> tuple[str, str, int] | None:
+    if not url:
+        return None
+    try:
+        parsed = urlsplit(url.strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https"):
+            return None
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, hostname.lower(), port)
+
+
+OPENCODE_ORIGIN = _origin(DEFAULT_OPENCODE_CHAT_URL)
+
+
+def _opencode_endpoint_allowed(generic_url: str, effective_origin: tuple[str, str, int] | None) -> bool:
+    if generic_url:
+        return _origin(generic_url) == OPENCODE_ORIGIN
+    return effective_origin is not None
+
+
 def load_settings(load_dotenv_file: bool = True) -> Settings:
     if load_dotenv_file:
         for candidate in (Path(".env"), Path("..") / ".env"):
@@ -127,19 +158,120 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
                 break
 
     opencode_key = _env("OPENCODE_GO_KEY")
-    llm_api_key = _env("LLM_API_KEY") or opencode_key
-    embedding_api_key = _env("EMBEDDING_API_KEY") or llm_api_key
+    generic_llm_key = _env("LLM_API_KEY")
+    generic_embedding_key = _env("EMBEDDING_API_KEY")
+    llm_chat_env = _env("LLM_CHAT_URL")
+    endpoint_text_opencode = _env("ENDPOINT_TEXT_OPENCODE")
+    embedding_url_env = _env("EMBEDDING_URL")
+    endpoint_opencode = _env("ENDPOINT_OPENCODE")
 
-    chat_url = (
-        _env("LLM_CHAT_URL")
-        or _env("ENDPOINT_TEXT_OPENCODE")
-        or "https://opencode.ai/inference/go/openai/v1/chat/completions"
-    )
-    embedding_url = (
-        _env("EMBEDDING_URL")
-        or _env("ENDPOINT_OPENCODE")
-        or "https://opencode.ai/inference/go/openai/v1/embeddings"
-    )
+    chat_url = llm_chat_env or endpoint_text_opencode or DEFAULT_OPENCODE_CHAT_URL
+    embedding_url = embedding_url_env or endpoint_opencode or DEFAULT_OPENCODE_EMBEDDING_URL
+    chat_origin = _origin(chat_url)
+    embedding_origin = _origin(embedding_url)
+    generic_chat_explicit = bool(llm_chat_env or endpoint_text_opencode)
+    generic_embedding_explicit = bool(embedding_url_env or endpoint_opencode)
+
+    ai_mode = _env("AI_MODE") or "auto"
+    if ai_mode not in VALID_AI_MODES:
+        raise ValueError(
+            f"Invalid AI_MODE {ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
+        )
+    embedding_provider = _env("EMBEDDING_PROVIDER") or "auto"
+    if embedding_provider not in VALID_EMBEDDING_PROVIDERS:
+        raise ValueError(
+            f"Invalid EMBEDDING_PROVIDER {embedding_provider!r}; expected one of: "
+            f"{', '.join(VALID_EMBEDDING_PROVIDERS)}."
+        )
+    llm_provider = _env("LLM_PROVIDER") or "auto"
+    if llm_provider not in VALID_LLM_PROVIDERS:
+        raise ValueError(
+            f"Invalid LLM_PROVIDER {llm_provider!r}; expected one of: "
+            f"{', '.join(VALID_LLM_PROVIDERS)}."
+        )
+
+    any_configured_key = bool(opencode_key or generic_llm_key or generic_embedding_key)
+    if ai_mode == "demo":
+        legacy_mode = "demo"
+    elif ai_mode == "external":
+        legacy_mode = "cloud"
+    else:
+        legacy_mode = "cloud" if any_configured_key else "demo"
+    embedding_mode_intended = embedding_provider if embedding_provider != "auto" else legacy_mode
+    generation_mode_intended = llm_provider if llm_provider != "auto" else legacy_mode
+
+    resolved_llm_key = ""
+    if generic_llm_key:
+        if generic_chat_explicit:
+            if chat_origin is None:
+                if generation_mode_intended == "cloud":
+                    raise ValueError(
+                        "Invalid LLM_CHAT_URL/ENDPOINT_TEXT_OPENCODE URL; expected an http/https URL."
+                    )
+            else:
+                resolved_llm_key = generic_llm_key
+        elif generation_mode_intended == "cloud":
+            raise ValueError(
+                "LLM_API_KEY requires LLM_CHAT_URL (or ENDPOINT_TEXT_OPENCODE) so the key is not "
+                "sent to the default OpenCode endpoint."
+            )
+    elif opencode_key:
+        if generation_mode_intended == "cloud" and chat_origin is None:
+            raise ValueError(
+                "Invalid LLM_CHAT_URL/ENDPOINT_TEXT_OPENCODE URL; expected an http/https URL."
+            )
+        if _opencode_endpoint_allowed(llm_chat_env, chat_origin):
+            resolved_llm_key = opencode_key
+        elif generation_mode_intended == "cloud":
+            raise ValueError(
+                "OPENCODE_GO_KEY cannot be used with LLM_CHAT_URL on a different origin; set "
+                "LLM_API_KEY for that endpoint or use an OpenCode endpoint."
+            )
+
+    resolved_embedding_key = ""
+    if generic_embedding_key:
+        if generic_embedding_explicit:
+            if embedding_origin is None:
+                if embedding_mode_intended == "cloud":
+                    raise ValueError(
+                        "Invalid EMBEDDING_URL/ENDPOINT_OPENCODE URL; expected an http/https URL."
+                    )
+            else:
+                resolved_embedding_key = generic_embedding_key
+        elif embedding_mode_intended == "cloud":
+            raise ValueError(
+                "EMBEDDING_API_KEY requires EMBEDDING_URL (or ENDPOINT_OPENCODE) so the key is not "
+                "sent to the default OpenCode endpoint."
+            )
+    elif generic_llm_key:
+        can_reuse = (
+            generic_chat_explicit
+            and generic_embedding_explicit
+            and chat_origin is not None
+            and embedding_origin is not None
+            and chat_origin == embedding_origin
+        )
+        if can_reuse:
+            resolved_embedding_key = generic_llm_key
+        elif embedding_mode_intended == "cloud":
+            raise ValueError(
+                "Embedding credentials cannot be inferred from LLM_API_KEY without an explicit "
+                "EMBEDDING_URL (or ENDPOINT_OPENCODE) matching LLM_CHAT_URL origin; set "
+                "EMBEDDING_API_KEY or configure same-origin URLs."
+            )
+    elif opencode_key:
+        if embedding_mode_intended == "cloud" and embedding_origin is None:
+            raise ValueError(
+                "Invalid EMBEDDING_URL/ENDPOINT_OPENCODE URL; expected an http/https URL."
+            )
+        if _opencode_endpoint_allowed(embedding_url_env, embedding_origin):
+            resolved_embedding_key = opencode_key
+        elif embedding_mode_intended == "cloud":
+            raise ValueError(
+                "OPENCODE_GO_KEY cannot be used with EMBEDDING_URL on a different origin; set "
+                "EMBEDDING_API_KEY or use an OpenCode endpoint."
+            )
+
     text_model = _env("LLM_MODEL") or _env("TEXT_MODEL") or "deepseek-v4.1-flash"
     embedding_model = _env("EMBEDDING_MODEL") or _env("EMBEDDING") or "gemini-embedding-2"
 
@@ -158,22 +290,14 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
                 f"Invalid EMBED_BATCH_SIZE {batch_size_raw!r}; expected an integer between 1 and 256."
             )
 
-    ai_mode = _env("AI_MODE") or "auto"
-    if ai_mode not in VALID_AI_MODES:
-        raise ValueError(
-            f"Invalid AI_MODE {ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
-        )
-
-    embedding_provider = _env("EMBEDDING_PROVIDER") or "auto"
-    llm_provider = _env("LLM_PROVIDER") or "auto"
     ollama_base_url = _env("OLLAMA_BASE_URL") or "http://localhost:11434"
     ollama_embedding_model = _env("OLLAMA_EMBEDDING_MODEL") or "qwen3-embedding:0.6b"
     llm_timeout_seconds = _positive_float_env("LLM_TIMEOUT_SECONDS", 60.0)
     embedding_timeout_seconds = _positive_float_env("EMBEDDING_TIMEOUT_SECONDS", 60.0)
 
     return Settings(
-        llm_api_key=llm_api_key,
-        embedding_api_key=embedding_api_key,
+        llm_api_key=resolved_llm_key,
+        embedding_api_key=resolved_embedding_key,
         chat_url=chat_url,
         embedding_url=embedding_url,
         text_model=text_model,
