@@ -1,7 +1,7 @@
 openapi: 3.1.1
 info:
   title: Hybrid RAG Engine v2 API
-  version: "0.2.0"
+  version: "0.3.0"
   description: |
     HTTP facade for Hybrid RAG Engine v2. Ingestion and queries run through the gateway
     pipeline (ai-python parse/embed/generate/stream + engine-rust chunk/index/search + H2),

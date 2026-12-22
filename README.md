@@ -6,6 +6,11 @@ Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), 
 
 [Quick start](#quick-start) · [Backend integration guide](docs/INTEGRATION.md) · [Detailed usage guide](docs/USAGE.md) · [MIT License](LICENSE)
 
+## Release highlights
+
+- **v0.3.0 (current):** isolated no-key demo setup with Docker daemon checks, runnable backend integration guide, scoped `/v1/ingest` parse-error mapping, configurable upstream/stream/health-probe timeouts, strict limits with `0`-unlimited query/ingest rate limits, bounded `/readyz` readiness, mode-aware `/v1/models` and demo streaming labels, validated OpenAPI contract, and fail-closed credential/endpoint pairing.
+- **v0.2.0:** provider-splitting configuration, local Ollama embeddings overlay, guided setup, and reproducible benchmark harness.
+
 ## Why Hybrid RAG Engine v2
 
 - **True hybrid retrieval:** exact dense cosine similarity + Okapi BM25 lexical search fused with Reciprocal Rank Fusion (RRF). The Unicode-aware chunker respects paragraph, sentence, and word boundaries.
@@ -49,7 +54,7 @@ Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extra
 
 Requirements: Docker Desktop (Windows/macOS) or Docker Engine with Docker Compose v2 (Linux), with the Docker daemon running. The release images support `linux/amd64` and `linux/arm64` and use `docker compose up --wait`.
 
-Approximate first-pull download sizes for the `0.2.0` images, estimated from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger; inspect current sizes with `docker buildx imagetools inspect <image>:0.2.0`):
+Approximate first-pull download sizes for the release images, estimated from GHCR OCI manifest layer metadata for `0.2.0` on 2026-12-22 (compressed layers; unpacked disk usage is larger; `0.3.0` image sizes may differ slightly—inspect current sizes with `docker buildx imagetools inspect <image>:0.3.0`):
 
 | Image | `linux/amd64` | `linux/arm64` |
 | --- | --- | --- |
@@ -117,7 +122,7 @@ Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed rep
 
 - **Demo:** `AI_MODE=auto` with no provider key, or `AI_MODE=demo`. Deterministic 384-d token-hash embeddings (`demo-embedding-384`) and extractive answers prefixed with `[DEMO extractive, no LLM]`, with inline `[n]` citations and model `demo-extractive`. No network calls and no keys. Images require an external provider (`ai-python` returns `501`; `/v1/ingest` maps it to `422 unprocessable_entity`, while legacy `/api` preserves `501`). Demo embeddings are not a production semantic model.
 - **Real AI:** copy [`.env.example`](.env.example) to `.env`, uncomment **one** provider block, set a key, and restart with the same compose command. Supported: OpenCode Go, any OpenAI-compatible provider, or local embeddings with Ollama (optional `compose.ollama.yaml` overlay; no embedding API key). `AI_MODE=external` without a key returns `503`; there is no silent fallback.
-- **Local embeddings with Ollama / guided setup:** run the guided setup ([`setup.cmd`](setup.cmd) double-click on Windows, `scripts/setup.ps1`, or `scripts/setup.sh`). The menu starts with **Quick start demo (no keys, no .env changes)** as the default; the other options configure Qwen3-Embedding `0.6b`/`4b`/`8b` (CPU by default) and demo or cloud answers. Release images `v0.2.0+` include this feature, and `--dev`/`-Dev` builds locally from source. See [Local embeddings with Ollama](docs/USAGE.md#6-local-embeddings-with-ollama) for tiers, GPU notes, and manual Compose commands.
+- **Local embeddings with Ollama / guided setup:** run the guided setup ([`setup.cmd`](setup.cmd) double-click on Windows, `scripts/setup.ps1`, or `scripts/setup.sh`). The menu starts with **Quick start demo (no keys, no .env changes)** as the default; the other options configure Qwen3-Embedding `0.6b`/`4b`/`8b` (CPU by default) and demo or cloud answers. Release images `v0.2.0+` (current `v0.3.0`) include this feature, and `--dev`/`-Dev` builds locally from source. See [Local embeddings with Ollama](docs/USAGE.md#6-local-embeddings-with-ollama) for tiers, GPU notes, and manual Compose commands.
 - **Changing modes:** the Rust index persists the embedding dimension. Switching demo ↔ external, changing providers with a different dimension, or changing Ollama embedding models returns `409 conflict`; equal-dimension model switches are not auto-detected, so reset or re-ingest when switching. Reset volumes with `docker compose down -v` (this also deletes the cached Ollama models) and start again.
 
 ## Expose and protect

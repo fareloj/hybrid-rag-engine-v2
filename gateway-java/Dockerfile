@@ -13,7 +13,7 @@ RUN --mount=type=cache,id=m2-${TARGETARCH},target=/root/.m2 sh ./mvn-retry.sh -q
 
 FROM eclipse-temurin:21-jre-alpine
 
-ARG RAGV2_VERSION=0.2.0
+ARG RAGV2_VERSION=0.3.0
 ARG RAGV2_SOURCE_URL=https://github.com/fareloj/hybrid-rag-engine-v2
 
 LABEL org.opencontainers.image.title="hybrid-rag-engine-v2-gateway-java" \
@@ -29,7 +29,7 @@ RUN apk add --no-cache curl \
     && chown -R 10001:10001 /app /data
 WORKDIR /app
 
-COPY --from=builder --chown=10001:10001 /app/target/gateway-java-0.2.0.jar /app/app.jar
+COPY --from=builder --chown=10001:10001 /app/target/gateway-java-0.3.0.jar /app/app.jar
 
 ENV PORT=8080
 ENV GATEWAY_DB_URL=jdbc:h2:file:/data/gateway;AUTO_SERVER=TRUE

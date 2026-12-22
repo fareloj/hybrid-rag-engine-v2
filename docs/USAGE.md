@@ -75,7 +75,7 @@ Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extra
 - Optional for local development: Java 21, Python 3.12 with `uv`, Rust 1.85 (`cargo`).
 - No API keys and no `.env` are required to run in demo mode.
 
-Approximate first-pull download sizes for the `0.2.0` images, estimated from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger; inspect current sizes with `docker buildx imagetools inspect <image>:0.2.0`):
+Approximate first-pull download sizes for the release images, estimated from GHCR OCI manifest layer metadata for `0.2.0` on 2026-12-22 (compressed layers; unpacked disk usage is larger; `0.3.0` image sizes may differ slightly—inspect current sizes with `docker buildx imagetools inspect <image>:0.3.0`):
 
 | Image | `linux/amd64` | `linux/arm64` |
 | --- | --- | --- |
@@ -160,21 +160,21 @@ ghcr.io/<owner>/hybrid-rag-engine-v2-ai-python
 ghcr.io/<owner>/hybrid-rag-engine-v2-engine-rust
 ```
 
-`<owner>` is the GitHub repository owner in lowercase. This repository publishes release tags such as `v0.2.0` (and earlier `v0.1.0`) as public packages; in a fork, publish a tag such as `v0.2.0` and make the packages public for anonymous pulls (if they stay private, run `docker login ghcr.io` before pulling).
+`<owner>` is the GitHub repository owner in lowercase. This repository publishes release tags such as `v0.3.0` (and earlier `v0.2.0`, `v0.1.0`) as public packages; in a fork, publish a tag such as `v0.3.0` and make the packages public for anonymous pulls (if they stay private, run `docker login ghcr.io` before pulling).
 
 The release [`compose.yaml`](../compose.yaml) uses:
 
 ```yaml
-image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-<service>:${RAGV2_VERSION:-0.2.0}
+image: ${RAGV2_IMAGE_PREFIX:-ghcr.io/fareloj}/hybrid-rag-engine-v2-<service>:${RAGV2_VERSION:-0.3.0}
 ```
 
-The default prefix is `ghcr.io/fareloj`, so `docker compose up -d --wait` works after the images are published and public. To use a fork or custom registry, override `RAGV2_IMAGE_PREFIX`; use `RAGV2_VERSION` if the tag is not `v0.2.0`:
+The default prefix is `ghcr.io/fareloj`, so `docker compose up -d --wait` works after the images are published and public. To use a fork or custom registry, override `RAGV2_IMAGE_PREFIX`; use `RAGV2_VERSION` if the tag is not `v0.3.0`:
 
 ```bash
 # Bash / Linux / macOS / Git Bash
 RAGV2_IMAGE_PREFIX=ghcr.io/<your-owner> docker compose up -d --wait
 # Example for a different version:
-RAGV2_IMAGE_PREFIX=ghcr.io/<your-owner> RAGV2_VERSION=0.3.0 docker compose up -d --wait
+RAGV2_IMAGE_PREFIX=ghcr.io/<your-owner> RAGV2_VERSION=0.2.0 docker compose up -d --wait
 ```
 
 ```powershell
@@ -396,7 +396,7 @@ docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
 - Only `gateway-java` publishes a host port (`127.0.0.1:8080` by default); `ollama` is reachable only as `http://ollama:11434` on the internal Compose network. There is no host port to conflict with a host Ollama.
 - For local embeddings + cloud answers, keep the Ollama settings and set `LLM_PROVIDER=cloud` plus a cloud chat provider (for example `LLM_API_KEY`, `LLM_CHAT_URL`, `LLM_MODEL` from `.env.example`, or the OpenCode variables). No embedding API key is needed.
 
-**Release images vs local-build overlay:** the default `compose.yaml` pulls GHCR images tagged `RAGV2_VERSION` (default `0.2.0`). The published `v0.2.0+` images include provider-splitting and local Ollama embeddings; older `v0.1.0` images predate this feature. Use `compose.dev.yaml` (`--dev`/`-Dev`) only for local source builds or unpublished changes.
+**Release images vs local-build overlay:** the default `compose.yaml` pulls GHCR images tagged `RAGV2_VERSION` (default `0.3.0`). The published `v0.2.0+` images include provider-splitting and local Ollama embeddings; older `v0.1.0` images predate this feature. Use `compose.dev.yaml` (`--dev`/`-Dev`) only for local source builds or unpublished changes.
 
 ### Provider resolution and `AI_MODE` compatibility
 
@@ -487,7 +487,7 @@ docker compose -f compose.yaml -f compose.ollama.yaml up -d --wait
 - **Memory/CPU:** `ollama` defaults to 2 CPUs / 2 GB. Larger tiers need higher `OLLAMA_CPUS` / `OLLAMA_MEMORY_LIMIT` and host RAM; watch for OOM kills in `docker compose ... logs ollama`. There is no host port conflict because Ollama publishes no ports.
 - **Logs:** `docker compose -f compose.yaml -f compose.dev.yaml -f compose.ollama.yaml logs ollama ai-python` (omit `compose.dev.yaml` if not used). `ollama` health is `ollama list` inside the container.
 - **`api_key_configured: false` with local embeddings:** expected for local embeddings + demo generation; see the health notes above.
-- **Release mode fails or lacks local modes:** `v0.2.0+` release images include this feature; only older tags such as `v0.1.0` predate it. Use the default `RAGV2_VERSION=0.2.0`, upgrade from `0.1.0`, or build with `--dev`/`-Dev` for source changes.
+- **Release mode fails or lacks local modes:** `v0.2.0+` release images include this feature; only older tags such as `v0.1.0` predate it. Use the default `RAGV2_VERSION=0.3.0`, upgrade from `0.1.0`/`0.2.0`, or build with `--dev`/`-Dev` for source changes.
 
 ## 7. `/v1` API reference
 
@@ -1017,7 +1017,7 @@ All variables are optional unless noted. `.env` is read by Docker Compose at the
 
 ### Images and resources
 
-- `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`; override for a fork/custom registry), `RAGV2_VERSION` (default `0.2.0`), `RAGV2_SOURCE_URL`.
+- `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`; override for a fork/custom registry), `RAGV2_VERSION` (default `0.3.0`), `RAGV2_SOURCE_URL`.
 - `AI_PYTHON_CPUS`, `AI_PYTHON_MEMORY_LIMIT`, `ENGINE_RUST_CPUS`, `ENGINE_RUST_MEMORY_LIMIT`, `GATEWAY_JAVA_CPUS`, `GATEWAY_JAVA_MEMORY_LIMIT`.
 - `OLLAMA_CPUS` (default `2.0`), `OLLAMA_MEMORY_LIMIT` (default `2g`) — resource limits for the optional `compose.ollama.yaml` Ollama service; raise for the 4b/8b tiers (section 6). The overlay sets `OLLAMA_HOST=0.0.0.0:11434` internally.
 
@@ -1225,7 +1225,7 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 - **GHCR pull fails:** make sure the `v*` tag was published, use the correct `RAGV2_IMAGE_PREFIX` (default `ghcr.io/fareloj`), and make packages public or run `docker login ghcr.io`. Otherwise use the local-build overlay.
 - **Port already in use:** set `GATEWAY_PORT` (for example `8081`) and restart.
 - **Local Ollama issues (model missing, pull failures, memory, GPU, logs, `api_key_configured`):** see [Local Ollama troubleshooting](#local-ollama-troubleshooting) in section 6. The container healthcheck is `ollama list`; Ollama has no host port by design, so only `gateway-java` can conflict on `GATEWAY_PORT`.
-- **Local embeddings fail in release mode:** `v0.2.0+` release images include this feature; if pinned to older `RAGV2_VERSION=0.1.0`, upgrade to `0.2.0` (default) or build with the dev overlay (`-f compose.dev.yaml` or setup `--dev`/`-Dev`).
+- **Local embeddings fail in release mode:** `v0.2.0+` release images include this feature; if pinned to older `RAGV2_VERSION=0.1.0`, upgrade to `0.3.0` (default) or build with the dev overlay (`-f compose.dev.yaml` or setup `--dev`/`-Dev`).
 
 ## 15. License
 
