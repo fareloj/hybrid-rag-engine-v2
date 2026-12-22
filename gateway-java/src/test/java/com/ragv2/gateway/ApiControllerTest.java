@@ -7,7 +7,9 @@ import com.ragv2.gateway.service.IngestJobService;
 import com.ragv2.gateway.security.ApiKeyIdentity;
 import com.ragv2.gateway.security.ApiKeyRegistry;
 import com.ragv2.gateway.service.GatewayMetrics;
+import com.ragv2.gateway.service.HealthProbeService;
 import com.ragv2.gateway.service.RagOrchestrator;
+import com.ragv2.gateway.service.ReadinessService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,6 +56,12 @@ class ApiControllerTest {
 
     @MockitoBean
     private com.ragv2.gateway.client.AiPythonClient aiPythonClient;
+
+    @MockitoBean
+    private ReadinessService readinessService;
+
+    @MockitoBean
+    private HealthProbeService healthProbeService;
 
     @BeforeEach
     void stubLocalAnonymous() {
