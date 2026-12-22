@@ -269,7 +269,7 @@ class UpsertIngestTest {
         AppProperties legacy = new AppProperties("http://ai", "http://rust", 800, 120, 1024L);
         assertThat(legacy.maxChunksPerDoc()).isEqualTo(1000);
         assertThat(new AppProperties("http://ai", "http://rust", 800, 120, 1024L, 7).maxChunksPerDoc()).isEqualTo(7);
-        assertThat(new AppProperties(null, null, 0, -1, 0, 0).maxChunksPerDoc()).isEqualTo(1000);
+        assertThat(new AppProperties(null, null, 800, 120, 20L * 1024 * 1024).maxChunksPerDoc()).isEqualTo(1000);
     }
 
     @Test

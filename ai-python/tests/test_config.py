@@ -91,6 +91,18 @@ def test_invalid_timeout_settings_raise(field, value):
         )
 
 
+def test_embed_batch_size_validation(monkeypatch):
+    monkeypatch.delenv("EMBED_BATCH_SIZE", raising=False)
+    assert load_settings(load_dotenv_file=False).embed_batch_size == 32
+    for value in ("1", "256"):
+        monkeypatch.setenv("EMBED_BATCH_SIZE", value)
+        assert load_settings(load_dotenv_file=False).embed_batch_size == int(value)
+    for value in ("0", "-1", "257", "abc"):
+        monkeypatch.setenv("EMBED_BATCH_SIZE", value)
+        with pytest.raises(ValueError):
+            load_settings(load_dotenv_file=False)
+
+
 def test_sanitize_redacts_secrets(monkeypatch):
     monkeypatch.setenv("OPENCODE_GO_KEY", "sk-super-secret-12345")
     settings = load_settings(load_dotenv_file=False)

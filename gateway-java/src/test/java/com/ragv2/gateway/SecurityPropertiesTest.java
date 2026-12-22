@@ -256,6 +256,7 @@ class SecurityPropertiesTest {
         assertThat(explicit.rateLimitIngestPerMinute()).isEqualTo(4);
         assertThat(explicit.rateLimitAuthFailuresPerMinute()).isEqualTo(5);
 
-        assertThat(new LimitsProperties(0, -1, 0, 0, 0, 0, 0, 0).maxJsonBytes()).isEqualTo(65536);
+        assertThatThrownBy(() -> new LimitsProperties(0, -1, 0, 0, 0, 0, 0, 0))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

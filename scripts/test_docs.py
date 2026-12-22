@@ -97,6 +97,27 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
 
+    def test_limits_config_docs(self) -> None:
+        usage = read_required(USAGE_MD)
+        env_example = read_required(REPO_ROOT / ".env.example")
+        for needle in (
+            "`0` = unlimited",
+            "must be >= 1",
+            "Validation and upgrade note",
+            "backend tuning profile",
+            "EMBED_BATCH_SIZE",
+            "1..256",
+        ):
+            self.assertIn(needle, usage, needle)
+        for needle in (
+            "0 = disabled/unlimited",
+            "must be >= 1",
+            "Backend tuning profile",
+            "RAG_RATE_LIMIT_QUERY_PER_MINUTE=600",
+            "EMBED_BATCH_SIZE=32",
+        ):
+            self.assertIn(needle, env_example, needle)
+
     def test_timeout_config_docs(self) -> None:
         usage = read_required(USAGE_MD)
         env_example = read_required(REPO_ROOT / ".env.example")

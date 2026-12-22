@@ -144,7 +144,19 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
     embedding_model = _env("EMBEDDING_MODEL") or _env("EMBEDDING") or "gemini-embedding-2"
 
     batch_size_raw = _env("EMBED_BATCH_SIZE")
-    batch_size = int(batch_size_raw) if batch_size_raw.isdigit() and int(batch_size_raw) > 0 else 32
+    if not batch_size_raw:
+        batch_size = 32
+    else:
+        try:
+            batch_size = int(batch_size_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid EMBED_BATCH_SIZE {batch_size_raw!r}; expected an integer between 1 and 256."
+            ) from exc
+        if batch_size < 1 or batch_size > 256:
+            raise ValueError(
+                f"Invalid EMBED_BATCH_SIZE {batch_size_raw!r}; expected an integer between 1 and 256."
+            )
 
     ai_mode = _env("AI_MODE") or "auto"
     if ai_mode not in VALID_AI_MODES:

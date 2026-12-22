@@ -17,32 +17,35 @@ public record LimitsProperties(
     @ConstructorBinding
     public LimitsProperties {
         if (maxQueryChars <= 0) {
-            maxQueryChars = 4000;
+            throw new IllegalArgumentException("rag.limits.max-query-chars must be positive.");
         }
         if (maxJsonBytes <= 0) {
-            maxJsonBytes = 65536;
+            throw new IllegalArgumentException("rag.limits.max-json-bytes must be positive.");
         }
         if (maxIngestJsonBytes <= 0) {
-            maxIngestJsonBytes = 21 * 1024 * 1024;
+            throw new IllegalArgumentException("rag.limits.max-ingest-json-bytes must be positive.");
         }
         if (maxDocIds <= 0) {
-            maxDocIds = 100;
+            throw new IllegalArgumentException("rag.limits.max-doc-ids must be positive.");
         }
         if (maxConcurrentIngests <= 0) {
-            maxConcurrentIngests = 1;
+            throw new IllegalArgumentException("rag.limits.max-concurrent-ingests must be positive.");
         }
-        if (rateLimitQueryPerMinute <= 0) {
-            rateLimitQueryPerMinute = 60;
+        if (rateLimitQueryPerMinute < 0) {
+            throw new IllegalArgumentException(
+                    "rag.limits.rate-limit-query-per-minute must be zero or positive (0 disables query rate limiting).");
         }
-        if (rateLimitIngestPerMinute <= 0) {
-            rateLimitIngestPerMinute = 10;
+        if (rateLimitIngestPerMinute < 0) {
+            throw new IllegalArgumentException(
+                    "rag.limits.rate-limit-ingest-per-minute must be zero or positive (0 disables ingest rate limiting).");
         }
-        if (rateLimitAuthFailuresPerMinute <= 0) {
-            rateLimitAuthFailuresPerMinute = 30;
+        if (rateLimitAuthFailuresPerMinute < 1) {
+            throw new IllegalArgumentException(
+                    "rag.limits.rate-limit-auth-failures-per-minute must be at least 1 (unlimited auth failures are not allowed).");
         }
     }
 
     public LimitsProperties() {
-        this(0, 0, 0, 0, 0, 0, 0, 0);
+        this(4000, 65536, 22020096, 100, 1, 60, 10, 30);
     }
 }

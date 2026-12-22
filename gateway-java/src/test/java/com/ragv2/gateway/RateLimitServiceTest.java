@@ -85,6 +85,18 @@ class RateLimitServiceTest {
     }
 
     @Test
+    void zeroQueryAndIngestLimitsDisableRateLimiting() throws Exception {
+        RateLimitService service = new RateLimitService(limits(0, 0, 30), MAPPER);
+        for (int i = 0; i < 100; i++) {
+            assertThat(runFilter(service, queryRequest("key-unlimited"))).isTrue();
+            MockHttpServletRequest ingest = new MockHttpServletRequest("POST", "/v1/ingest");
+            ingest.setAttribute(AuthFilter.IDENTITY_ATTRIBUTE,
+                    new ApiKeyIdentity("key-unlimited", "tenant-a", Set.of(ApiRole.INGEST), true));
+            assertThat(runFilter(service, ingest)).isTrue();
+        }
+    }
+
+    @Test
     void futureEndpointCategoriesAreMapped() throws Exception {
         RateLimitService service = new RateLimitService(limits(1, 1, 30), MAPPER);
 

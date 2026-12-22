@@ -71,6 +71,9 @@ public class RateLimitService extends OncePerRequestFilter {
 
     public Decision tryConsume(Category category, String clientId) {
         int capacity = capacityFor(category);
+        if (capacity == 0 && category != Category.AUTH_FAILURE) {
+            return new Decision(true, 0L);
+        }
         String normalizedClient = clientId == null || clientId.isBlank() ? "unknown" : clientId;
         String key = category.name() + "|" + normalizedClient;
         long now = nanoClock.getAsLong();
@@ -95,9 +98,9 @@ public class RateLimitService extends OncePerRequestFilter {
 
     private int capacityFor(Category category) {
         return switch (category) {
-            case QUERY -> Math.max(1, limits.rateLimitQueryPerMinute());
-            case INGEST -> Math.max(1, limits.rateLimitIngestPerMinute());
-            case AUTH_FAILURE -> Math.max(1, limits.rateLimitAuthFailuresPerMinute());
+            case QUERY -> limits.rateLimitQueryPerMinute();
+            case INGEST -> limits.rateLimitIngestPerMinute();
+            case AUTH_FAILURE -> limits.rateLimitAuthFailuresPerMinute();
         };
     }
 

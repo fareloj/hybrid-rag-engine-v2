@@ -21,16 +21,16 @@ public record AppProperties(
             engineRustUrl = "http://localhost:8002";
         }
         if (chunkSize <= 0) {
-            chunkSize = 800;
+            throw new IllegalArgumentException("rag.chunk-size must be positive.");
         }
         if (chunkOverlap < 0) {
-            chunkOverlap = 120;
+            throw new IllegalArgumentException("rag.chunk-overlap must be zero or positive.");
         }
         if (maxFileBytes <= 0) {
-            maxFileBytes = 20L * 1024 * 1024;
+            throw new IllegalArgumentException("rag.max-file-bytes must be positive.");
         }
         if (maxChunksPerDoc <= 0) {
-            maxChunksPerDoc = 1000;
+            throw new IllegalArgumentException("rag.max-chunks-per-doc must be positive.");
         }
     }
 

@@ -55,7 +55,7 @@ class IngestOutcomeCountingTest {
         LimitsProperties limits = new LimitsProperties();
         v1Controller = new V1Controller(
                 orchestrator,
-                new AppProperties(null, null, 0, -1, 0),
+                new AppProperties(null, null, 800, 120, 20L * 1024 * 1024),
                 limits,
                 new IngestConcurrencyGuard(limits),
                 mock(IngestJobService.class),

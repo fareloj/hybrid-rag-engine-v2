@@ -71,7 +71,7 @@ class MetricsWiringTest {
         metrics = new GatewayMetrics(registry, noJobsProvider());
         aiClient = mock(AiPythonClient.class);
         rustClient = mock(EngineRustClient.class);
-        AppProperties props = new AppProperties(null, null, 0, -1, 0);
+        AppProperties props = new AppProperties(null, null, 800, 120, 20L * 1024 * 1024);
         orchestrator = new RagOrchestrator(props, null, aiClient, rustClient, metrics);
         LimitsProperties limits = new LimitsProperties();
         v1Controller = new V1Controller(
