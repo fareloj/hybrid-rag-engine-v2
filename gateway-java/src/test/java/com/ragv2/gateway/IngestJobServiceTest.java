@@ -463,6 +463,15 @@ class IngestJobServiceTest {
                 new UpstreamServiceException(409, "engine-rust", "dimension conflict"), "conflict", "Embedding dimension mismatch.");
         assertFailure(service, "tenant-fm", "doc-404",
                 new UpstreamServiceException(404, "ai-python", "missing thing"), "upstream_unavailable", "Upstream service returned an error.");
+        assertFailure(service, "tenant-fm", "doc-415",
+                new UpstreamServiceException(415, "ai-python", "raw unsupported detail"), "unsupported_media_type", "Unsupported file type.");
+        assertFailure(service, "tenant-fm", "doc-422",
+                new UpstreamServiceException(422, "ai-python", "raw parse detail"), "unprocessable_entity", "The document could not be parsed.");
+        assertFailure(service, "tenant-fm", "doc-501",
+                new UpstreamServiceException(501, "ai-python", "raw image detail"), "unprocessable_entity",
+                "Image ingestion is not supported in demo mode; configure a vision-capable provider.");
+        assertFailure(service, "tenant-fm", "doc-400",
+                new UpstreamServiceException(400, "ai-python", "raw bad request"), "upstream_unavailable", "Upstream service returned an error.");
         assertFailure(service, "tenant-fm", "doc-toolarge",
                 new PayloadTooLargeException("too big"), "payload_too_large", "too big");
         assertFailure(service, "tenant-fm", "doc-invalid",

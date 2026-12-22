@@ -228,7 +228,7 @@ An invalid `AI_MODE` fails at startup.
 - Embeddings: deterministic, L2-normalized 384-dimensional token-hash vectors, model `demo-embedding-384`.
 - Answers: extractive snippets from the most relevant chunks, with inline `[n]` citations, model `demo-extractive`, and the prefix `[DEMO extractive, no LLM]`.
 - No network calls are made; no HTTP client is created.
-- Images are not supported in demo: `ai-python` (`POST /parse`) returns `501`; through `/v1/ingest` the gateway exposes this as `502 upstream_unavailable`, while the legacy `/api` preserves the `501`. The UI shows `Python AI: DEMO (extractive)`.
+- Images are not supported in demo: `ai-python` (`POST /parse`) returns `501`; through `/v1/ingest` the gateway exposes this as `422 unprocessable_entity` (detail: configure a vision-capable provider), while the legacy `/api` preserves the `501`. The UI shows `Python AI: DEMO (extractive)`.
 - Demo embeddings are a token hash, not a semantic production model; answers are extracts, not LLM-generated text.
 - If no documents exist or search returns zero hits, `/v1/query` returns `200` with a fallback answer, `model: null`, and `sources: []`.
 
@@ -821,8 +821,8 @@ curl -i "http://localhost:8080/v1/documents?limit=2&cursor=djF8MjAyNi0wNC0wMVQwM
 | `405` | `method_not_allowed` | Unsupported method for the route; includes `Allow`. |
 | `409` | `conflict` | Embedding dimension mismatch with the existing index. |
 | `413` | `payload_too_large` | Body/file over limit, chunk cap exceeded, or multipart request over 25 MiB. |
-| `415` | `unsupported_media_type` | Unsupported `Content-Type` or multipart file extension. |
-| `422` | `unprocessable_entity` | File magic bytes do not match its extension, NUL bytes, or invalid UTF-8. |
+| `415` | `unsupported_media_type` | Unsupported `Content-Type`, multipart file extension, or upstream unparseable file type on `/v1/ingest`. |
+| `422` | `unprocessable_entity` | File magic bytes do not match its extension, NUL bytes, invalid UTF-8, upstream parse failure, or images in demo mode. |
 | `429` | `rate_limited` | Rate limit exceeded; includes `Retry-After`. |
 | `500` | `internal_error` | Unexpected error (sanitized detail only). |
 | `502` | `upstream_unavailable` | An upstream service failed (sanitized). |
@@ -1201,7 +1201,7 @@ Local Docker usage without `.env`: always pass `-f compose.yaml -f compose.dev.y
 - **`403 forbidden_host` / `forbidden_origin`:** you are using a custom hostname or origin in local mode; add a hostname to `RAG_ALLOWED_HOSTS`, add an allowed cross-origin frontend to `RAG_CORS_ALLOWED_ORIGINS` (exact `scheme://host[:port]`; empty keeps CORS disabled), or use `GATEWAY_BIND=0.0.0.0` with a valid key and `RAG_METRICS_TOKEN` (or `RAG_METRICS_ENABLED=false`) for non-loopback access. Invalid `RAG_CORS_MAX_AGE_SECONDS`/origins fail startup with a configuration error.
 - **`RAG_METRICS_TOKEN is required when metrics are enabled and RAG_EXPOSURE is not local.`:** non-loopback exposure (`GATEWAY_BIND` not loopback) with metrics enabled (default) fails closed without `RAG_METRICS_TOKEN`; set both `RAG_API_KEY` and `RAG_METRICS_TOKEN` for public exposure, or explicitly set `RAG_METRICS_ENABLED=false`. Loopback exposure may omit the token.
 - **`409 conflict` / `Embedding dimension mismatch`:** you switched demo ↔ external, changed providers with a different embedding dimension, or changed Ollama embedding tier on existing volumes. Back up if needed, run `docker compose down -v` (with all overlays used, including `compose.ollama.yaml` and `compose.dev.yaml`), and start again. Remember `-v` also deletes the `ollama_data` model cache, so re-pull the model locally; see [Switching providers, reset, and dimension 409](#switching-providers-reset-and-dimension-409).
-- **Images fail in demo mode:** image parsing requires an external vision-capable provider; demo returns `501` from `ai-python` and `/v1/ingest` maps it to `502 upstream_unavailable`.
+- **Images fail in demo mode:** image parsing requires an external vision-capable provider; demo returns `501` from `ai-python` and `/v1/ingest` maps it to `422 unprocessable_entity` (legacy `/api` preserves `501`).
 - **`502 upstream_unavailable` / `503 service_unavailable`:** check service logs and provider credentials/URLs; `/v1` intentionally hides provider details. For `503` with `Retry-After: 1`, an ingest is already running (default concurrency is 1) or an upstream is rate limited/unavailable.
 - **`413 payload_too_large`:** check file/text size (20 MiB), ingest JSON size (21 MiB), multipart request (25 MiB), or chunk count (`RAG_MAX_CHUNKS_PER_DOC`, default 1000).
 - **`422 unprocessable_entity`:** file bytes do not match its extension/magic bytes, text contains NUL, or text is not valid UTF-8.

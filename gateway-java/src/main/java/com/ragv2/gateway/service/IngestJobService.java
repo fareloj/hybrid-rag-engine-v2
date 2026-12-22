@@ -424,6 +424,17 @@ public class IngestJobService {
             // Fixed safe messages only: upstream detail can contain provider
             // bodies, API keys, or internal URLs and must never be persisted
             // or returned (same policy as synchronous /v1 responses).
+            if (upstream.getStatusCode() == 415) {
+                return new MappedError("unsupported_media_type", "Unsupported file type.");
+            }
+            if (upstream.getStatusCode() == 422) {
+                return new MappedError("unprocessable_entity", "The document could not be parsed.");
+            }
+            if (upstream.getStatusCode() == 501) {
+                return new MappedError(
+                        "unprocessable_entity",
+                        "Image ingestion is not supported in demo mode; configure a vision-capable provider.");
+            }
             if (upstream.getStatusCode() == 429 || upstream.getStatusCode() == 503) {
                 return new MappedError("service_unavailable", "Upstream service is temporarily unavailable.");
             }

@@ -1049,7 +1049,7 @@ components:
       properties:
         code:
           type: string
-          enum: [validation_error, payload_too_large, service_unavailable, conflict, upstream_unavailable, interrupted, internal_error]
+          enum: [validation_error, payload_too_large, unsupported_media_type, unprocessable_entity, service_unavailable, conflict, upstream_unavailable, interrupted, internal_error]
         message:
           type: string
     QueryRequest:

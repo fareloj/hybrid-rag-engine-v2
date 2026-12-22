@@ -83,6 +83,16 @@ class ProblemDetailsHandlingTest {
             throw new UpstreamServiceException(503, "ai-python", "provider down raw details");
         }
 
+        @PostMapping("/v1/ingest")
+        Map<String, Object> ingestUpstream(@org.springframework.web.bind.annotation.RequestHeader(value = "X-Test-Status", defaultValue = "415") int status) {
+            throw new UpstreamServiceException(status, "ai-python", "raw upstream detail sk-secret");
+        }
+
+        @PostMapping("/v1/query")
+        Map<String, Object> queryUpstream(@org.springframework.web.bind.annotation.RequestHeader(value = "X-Test-Status", defaultValue = "422") int status) {
+            throw new UpstreamServiceException(status, "ai-python", "raw query upstream detail");
+        }
+
         @GetMapping("/v1/test/upstream409")
         Map<String, Object> upstream409() {
             throw new UpstreamServiceException(409, "engine-rust", "dimension mismatch 384 vs 768");
@@ -101,6 +111,11 @@ class ProblemDetailsHandlingTest {
         @GetMapping("/api/test/upstream402")
         Map<String, Object> legacyUpstream402() {
             throw new UpstreamServiceException(402, "ai-python", "Your balance is empty");
+        }
+
+        @GetMapping("/api/test/upstream422")
+        Map<String, Object> legacyUpstream422() {
+            throw new UpstreamServiceException(422, "ai-python", "legacy raw parse detail");
         }
 
         @GetMapping("/api/test/multipart")
@@ -241,6 +256,46 @@ class ProblemDetailsHandlingTest {
                 .andExpect(jsonPath("$.detail").value("Embedding dimension mismatch."))
                 .andExpect(jsonPath("$.request_id").value("req-upstream409"))
                 .andExpect(jsonPath("$.service").doesNotExist());
+    }
+
+    @Test
+    void v1IngestUpstreamParseFailuresMapToClientErrorsOnlyOnIngestPath() throws Exception {
+        mockMvc.perform(post("/v1/ingest").header("X-Test-Status", "415"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("unsupported_media_type"))
+                .andExpect(jsonPath("$.detail").value("Unsupported file type."))
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("sk-secret"))));
+
+        mockMvc.perform(post("/v1/ingest").header("X-Test-Status", "422"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("unprocessable_entity"))
+                .andExpect(jsonPath("$.detail").value("The document could not be parsed."));
+
+        mockMvc.perform(post("/v1/ingest").header("X-Test-Status", "501"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.code").value("unprocessable_entity"))
+                .andExpect(jsonPath("$.detail").value(
+                        "Image ingestion is not supported in demo mode; configure a vision-capable provider."));
+
+        mockMvc.perform(post("/v1/ingest").header("X-Test-Status", "400"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value("upstream_unavailable"))
+                .andExpect(jsonPath("$.detail").value("Upstream service returned an error."));
+
+        mockMvc.perform(post("/v1/query").header("X-Test-Status", "422"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value("upstream_unavailable"))
+                .andExpect(jsonPath("$.detail").value("Upstream service returned an error."));
+    }
+
+    @Test
+    void legacyApiPreservesRawUpstream422StatusAndDetail() throws Exception {
+        mockMvc.perform(get("/api/test/upstream422"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.service").value("ai-python"))
+                .andExpect(jsonPath("$.detail").value("legacy raw parse detail"));
     }
 
     @Test

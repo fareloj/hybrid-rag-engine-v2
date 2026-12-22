@@ -234,6 +234,38 @@ public class ApiExceptionHandler {
         }
 
         int upstreamStatus = ex.getStatusCode();
+        if (isV1IngestPath(request)) {
+            if (upstreamStatus == 415) {
+                return problem(
+                        request,
+                        HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                        "unsupported_media_type",
+                        "Unsupported file type.",
+                        null,
+                        null
+                );
+            }
+            if (upstreamStatus == 422) {
+                return problem(
+                        request,
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "unprocessable_entity",
+                        "The document could not be parsed.",
+                        null,
+                        null
+                );
+            }
+            if (upstreamStatus == 501) {
+                return problem(
+                        request,
+                        HttpStatus.UNPROCESSABLE_ENTITY,
+                        "unprocessable_entity",
+                        "Image ingestion is not supported in demo mode; configure a vision-capable provider.",
+                        null,
+                        null
+                );
+            }
+        }
         if (upstreamStatus == 409) {
             return problem(
                     request,
@@ -296,6 +328,10 @@ public class ApiExceptionHandler {
     private static boolean isLegacyApi(HttpServletRequest request) {
         String path = RequestPaths.path(request);
         return "/api".equals(path) || path.startsWith("/api/");
+    }
+
+    private static boolean isV1IngestPath(HttpServletRequest request) {
+        return "/v1/ingest".equals(RequestPaths.path(request));
     }
 
     private static ResponseEntity<Map<String, Object>> problem(
