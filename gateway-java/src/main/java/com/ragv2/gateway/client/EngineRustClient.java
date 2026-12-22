@@ -3,6 +3,7 @@ package com.ragv2.gateway.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
+import com.ragv2.gateway.config.TimeoutProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.model.UpstreamServiceException;
@@ -30,8 +31,12 @@ public class EngineRustClient {
     private final GatewayMetrics metrics;
 
     @Autowired
+    public EngineRustClient(AppProperties properties, TimeoutProperties timeoutProperties, GatewayMetrics metrics) {
+        this(buildHttp11RestClient(properties.engineRustUrl(), timeoutProperties.engineRustMs()), metrics);
+    }
+
     public EngineRustClient(AppProperties properties, GatewayMetrics metrics) {
-        this(buildHttp11RestClient(properties.engineRustUrl()), metrics);
+        this(properties, new TimeoutProperties(), metrics);
     }
 
     public EngineRustClient(RestClient restClient) {
@@ -49,13 +54,13 @@ public class EngineRustClient {
         }
     }
 
-    private static RestClient buildHttp11RestClient(String baseUrl) {
+    private static RestClient buildHttp11RestClient(String baseUrl, int readTimeoutMs) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofSeconds(60));
+        factory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
         return RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)

@@ -97,6 +97,20 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
 
+    def test_timeout_config_docs(self) -> None:
+        usage = read_required(USAGE_MD)
+        env_example = read_required(REPO_ROOT / ".env.example")
+        for needle in (
+            "AI_PYTHON_TIMEOUT_MS",
+            "ENGINE_RUST_TIMEOUT_MS",
+            "RAG_HEALTH_PROBE_TIMEOUT_MS",
+            "LLM_TIMEOUT_SECONDS",
+            "EMBEDDING_TIMEOUT_SECONDS",
+            "RAG_STREAM_TIMEOUT_MS",
+        ):
+            self.assertIn(needle, usage, needle)
+            self.assertIn(needle, env_example, needle)
+
     def test_integration_guide(self) -> None:
         readme = read_required(README_MD)
         usage = read_required(USAGE_MD)

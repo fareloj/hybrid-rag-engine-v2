@@ -1,3 +1,5 @@
+import pytest
+
 from app.config import Settings, load_settings
 
 
@@ -50,6 +52,43 @@ def test_generic_env_overrides_opencode(monkeypatch):
     assert settings.embedding_api_key == "sk-custom-emb"
     assert settings.embedding_url == "https://api.openai.com/v1/embeddings"
     assert settings.embedding_model == "text-embedding-3-small"
+
+
+def test_timeout_env_defaults_and_overrides(monkeypatch):
+    for var in ("LLM_TIMEOUT_SECONDS", "EMBEDDING_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(var, raising=False)
+    defaults = load_settings(load_dotenv_file=False)
+    assert defaults.llm_timeout_seconds == 60.0
+    assert defaults.embedding_timeout_seconds == 60.0
+
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "12.5")
+    monkeypatch.setenv("EMBEDDING_TIMEOUT_SECONDS", "7")
+    settings = load_settings(load_dotenv_file=False)
+    assert settings.llm_timeout_seconds == 12.5
+    assert settings.embedding_timeout_seconds == 7.0
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "abc"])
+@pytest.mark.parametrize("name", ["LLM_TIMEOUT_SECONDS", "EMBEDDING_TIMEOUT_SECONDS"])
+def test_invalid_timeout_env_raises(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError):
+        load_settings(load_dotenv_file=False)
+
+
+@pytest.mark.parametrize("field", ["llm_timeout_seconds", "embedding_timeout_seconds"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_invalid_timeout_settings_raise(field, value):
+    with pytest.raises(ValueError):
+        Settings(
+            llm_api_key="sk-test",
+            embedding_api_key="sk-test",
+            chat_url="https://api.example.test/v1/chat/completions",
+            embedding_url="https://api.example.test/v1/embeddings",
+            text_model="deepseek-v4.1-flash",
+            embedding_model="gemini-embedding-2",
+            **{field: value},
+        )
 
 
 def test_sanitize_redacts_secrets(monkeypatch):

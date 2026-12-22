@@ -169,6 +169,7 @@ class LlmClient:
                         self._settings.embedding_url,
                         self._settings.embedding_api_key,
                         payload,
+                        timeout=self._settings.embedding_timeout_seconds,
                     )
                     usage = data.get("usage")
                     if isinstance(usage, dict):
@@ -328,7 +329,12 @@ class LlmClient:
             "x-opencode-session": self._session_id,
         }
         try:
-            response = await client.post(url, headers=headers, json=payload)
+            response = await client.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=self._settings.embedding_timeout_seconds,
+            )
         except httpx.HTTPError as exc:
             raise UpstreamApiError(503, "Ollama embedding service is unavailable.") from exc
 
@@ -390,6 +396,7 @@ class LlmClient:
                     self._settings.chat_url,
                     self._settings.llm_api_key,
                     payload,
+                    timeout=self._settings.llm_timeout_seconds,
                 )
 
             choices = data.get("choices")
@@ -484,6 +491,7 @@ class LlmClient:
                         self._settings.chat_url,
                         headers=headers,
                         json=payload,
+                        timeout=self._settings.llm_timeout_seconds,
                     ) as response:
                         if response.status_code >= 400:
                             await response.aread()
@@ -672,6 +680,7 @@ class LlmClient:
                     self._settings.chat_url,
                     self._settings.llm_api_key,
                     payload,
+                    timeout=self._settings.llm_timeout_seconds,
                 )
 
             choices = data.get("choices")
@@ -699,6 +708,7 @@ class LlmClient:
         url: str,
         api_key: str,
         payload: dict[str, Any],
+        timeout: float,
     ) -> dict[str, Any]:
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -707,7 +717,7 @@ class LlmClient:
             "x-opencode-session": self._session_id,
         }
         try:
-            response = await client.post(url, headers=headers, json=payload)
+            response = await client.post(url, headers=headers, json=payload, timeout=timeout)
         except httpx.HTTPError as exc:
             raise UpstreamApiError(502, self._settings.sanitize(f"Upstream request failed: {exc}")) from exc
 

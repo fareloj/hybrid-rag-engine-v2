@@ -36,6 +36,11 @@ rag:
   chunk-overlap: ${CHUNK_OVERLAP:120}
   max-file-bytes: ${RAG_MAX_FILE_BYTES:20971520}
   max-chunks-per-doc: ${RAG_MAX_CHUNKS_PER_DOC:1000}
+  timeouts:
+    ai-python-ms: ${AI_PYTHON_TIMEOUT_MS:120000}
+    engine-rust-ms: ${ENGINE_RUST_TIMEOUT_MS:60000}
+    health-probe-ms: ${RAG_HEALTH_PROBE_TIMEOUT_MS:2000}
+    stream-timeout-ms: ${RAG_STREAM_TIMEOUT_MS:180000}
   security:
     auth-mode: ${RAG_AUTH_MODE:auto}
     api-key: ${RAG_API_KEY:}

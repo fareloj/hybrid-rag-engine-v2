@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 import respx
@@ -23,6 +25,93 @@ def _settings(api_key: str = "sk-test-secret-999", **overrides) -> Settings:
     )
     values.update(overrides)
     return Settings(**values)
+
+
+@respx.mock
+async def test_provider_calls_use_distinct_llm_and_embedding_timeouts():
+    timeouts = {}
+    embed_route = respx.post("https://api.example.test/v1/embeddings").mock(
+        side_effect=lambda request: (
+            timeouts.__setitem__("embed", request.extensions["timeout"]["read"])
+            or httpx.Response(
+                200,
+                json={"model": "gemini-embedding-2", "data": [{"index": 0, "embedding": [1.0, 0.0]}]},
+            )
+        )
+    )
+    ollama_route = respx.post("https://ollama.example.test/api/embed").mock(
+        side_effect=lambda request: (
+            timeouts.__setitem__("ollama", request.extensions["timeout"]["read"])
+            or httpx.Response(
+                200,
+                json={"model": "qwen3-embedding:0.6b", "embeddings": [[1.0, 0.0]]},
+            )
+        )
+    )
+    def chat_handler(request):
+        timeouts["chat"] = request.extensions["timeout"]["read"]
+        body = json.loads(request.content)
+        if body.get("stream"):
+            content = (
+                'data: {"model":"deepseek-v4.1-flash","choices":[{"delta":{"content":"Answer"}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(200, content=content.encode("utf-8"), headers={"content-type": "text/event-stream"})
+        return httpx.Response(
+            200,
+            json={"model": "deepseek-v4.1-flash", "choices": [{"message": {"content": "Answer [1]."}}]},
+        )
+
+    chat_route = respx.post("https://api.example.test/v1/chat/completions").mock(side_effect=chat_handler)
+
+    settings = _settings(
+        llm_timeout_seconds=11,
+        embedding_timeout_seconds=22,
+        timeout_seconds=60,
+    )
+    client = LlmClient(settings)
+    await client.embed(["hello"])
+    generated = await client.generate(
+        "Question?",
+        [ChunkInput(citation_id=1, filename="doc.md", text="Context.")],
+    )
+    assert generated.answer == "Answer [1]."
+    await client.describe_image("dog.jpg", b"\xff\xd8\xfffakejpeg", "image/jpeg")
+
+    ollama_client = LlmClient(
+        _settings(
+            llm_timeout_seconds=11,
+            embedding_timeout_seconds=22,
+            timeout_seconds=60,
+            embedding_provider="ollama",
+            llm_provider="cloud",
+            ollama_base_url="https://ollama.example.test",
+        )
+    )
+    await ollama_client.embed(["hello"])
+
+    stream_client = LlmClient(
+        _settings(
+            llm_timeout_seconds=11,
+            embedding_timeout_seconds=22,
+            timeout_seconds=60,
+        )
+    )
+    events = [
+        event
+        async for event in stream_client.generate_stream(
+            "Question?",
+            [ChunkInput(citation_id=1, filename="doc.md", text="Context.")],
+        )
+    ]
+
+    assert embed_route.call_count == 1
+    assert ollama_route.call_count == 1
+    assert chat_route.call_count == 3  # generate + describe_image + stream
+    assert timeouts["embed"] == 22.0
+    assert timeouts["ollama"] == 22.0
+    assert timeouts["chat"] == 11.0
+    assert events[-1].kind == "done"
 
 
 @respx.mock

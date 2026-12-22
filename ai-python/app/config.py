@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,8 @@ class Settings:
     embedding_model: str
     embed_batch_size: int = 32
     timeout_seconds: float = 60.0
+    llm_timeout_seconds: float = 60.0
+    embedding_timeout_seconds: float = 60.0
     ai_mode: str = "external"
     embedding_provider: str = "auto"
     llm_provider: str = "auto"
@@ -29,6 +32,10 @@ class Settings:
     ollama_embedding_model: str = "qwen3-embedding:0.6b"
 
     def __post_init__(self) -> None:
+        for field_name in ("timeout_seconds", "llm_timeout_seconds", "embedding_timeout_seconds"):
+            value = getattr(self, field_name)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{field_name} must be a positive finite number.")
         if self.ai_mode not in VALID_AI_MODES:
             raise ValueError(
                 f"Invalid AI_MODE {self.ai_mode!r}; expected one of: {', '.join(VALID_AI_MODES)}."
@@ -99,6 +106,19 @@ def _env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
+def _positive_float_env(name: str, default: float) -> float:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid {name} {raw!r}; expected a positive finite number.") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"Invalid {name} {raw!r}; expected a positive finite number.")
+    return value
+
+
 def load_settings(load_dotenv_file: bool = True) -> Settings:
     if load_dotenv_file:
         for candidate in (Path(".env"), Path("..") / ".env"):
@@ -136,6 +156,8 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
     llm_provider = _env("LLM_PROVIDER") or "auto"
     ollama_base_url = _env("OLLAMA_BASE_URL") or "http://localhost:11434"
     ollama_embedding_model = _env("OLLAMA_EMBEDDING_MODEL") or "qwen3-embedding:0.6b"
+    llm_timeout_seconds = _positive_float_env("LLM_TIMEOUT_SECONDS", 60.0)
+    embedding_timeout_seconds = _positive_float_env("EMBEDDING_TIMEOUT_SECONDS", 60.0)
 
     return Settings(
         llm_api_key=llm_api_key,
@@ -145,6 +167,8 @@ def load_settings(load_dotenv_file: bool = True) -> Settings:
         text_model=text_model,
         embedding_model=embedding_model,
         embed_batch_size=batch_size,
+        llm_timeout_seconds=llm_timeout_seconds,
+        embedding_timeout_seconds=embedding_timeout_seconds,
         ai_mode=ai_mode,
         embedding_provider=embedding_provider,
         llm_provider=llm_provider,

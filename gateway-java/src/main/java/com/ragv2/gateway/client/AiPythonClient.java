@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragv2.gateway.config.AppProperties;
+import com.ragv2.gateway.config.TimeoutProperties;
 import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.service.GatewayMetrics;
 import com.ragv2.gateway.model.UpstreamServiceException;
@@ -49,8 +50,12 @@ public class AiPythonClient {
     }
 
     @Autowired
+    public AiPythonClient(AppProperties properties, TimeoutProperties timeoutProperties, GatewayMetrics metrics) {
+        this(buildHttp11RestClient(properties.aiPythonUrl(), timeoutProperties.aiPythonMs()), metrics);
+    }
+
     public AiPythonClient(AppProperties properties, GatewayMetrics metrics) {
-        this(buildHttp11RestClient(properties.aiPythonUrl()), metrics);
+        this(properties, new TimeoutProperties(), metrics);
     }
 
     public AiPythonClient(RestClient restClient) {
@@ -68,13 +73,13 @@ public class AiPythonClient {
         }
     }
 
-    private static RestClient buildHttp11RestClient(String baseUrl) {
+    private static RestClient buildHttp11RestClient(String baseUrl, int readTimeoutMs) {
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofSeconds(120));
+        factory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
         return RestClient.builder()
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
