@@ -382,7 +382,8 @@ class HealthSanitizationTest {
 
     @Test
     void healthzReturnsMinimalOkBody() throws Exception {
-        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new HealthController()).build();
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(
+                new HealthController(org.mockito.Mockito.mock(com.ragv2.gateway.service.ReadinessService.class))).build();
 
         MvcResult result = mockMvc.perform(get("/healthz"))
                 .andExpect(status().isOk())

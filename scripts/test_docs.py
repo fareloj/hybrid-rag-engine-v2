@@ -97,6 +97,22 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
 
+    def test_readiness_docs(self) -> None:
+        usage = read_required(USAGE_MD)
+        integration = read_required(INTEGRATION_MD)
+        for needle in (
+            "/readyz",
+            "ai_python_unreachable",
+            "engine_rust_unreachable",
+            "embedding_provider_config_missing",
+            "generation_provider_config_missing",
+            "provider_config_unknown",
+            "RAG_HEALTH_PROBE_TIMEOUT_MS",
+            "Compose healthchecks continue to use `/api/health`",
+        ):
+            self.assertIn(needle, usage, needle)
+        self.assertIn("/readyz", integration)
+
     def test_limits_config_docs(self) -> None:
         usage = read_required(USAGE_MD)
         env_example = read_required(REPO_ROOT / ".env.example")

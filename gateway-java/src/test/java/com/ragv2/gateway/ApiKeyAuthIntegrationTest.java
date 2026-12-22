@@ -45,7 +45,14 @@ class ApiKeyAuthIntegrationTest {
     private EngineRustClient engineRustClient;
 
     private void stubHealthyUpstreams() {
-        when(aiPythonClient.health()).thenReturn(Map.of("status", "ok", "api_key_configured", true, "mode", "external"));
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "api_key_configured", false,
+                "llm_api_key_configured", false,
+                "embedding_api_key_configured", false,
+                "mode", "demo",
+                "embedding_mode", "demo",
+                "generation_mode", "demo"));
         when(engineRustClient.health()).thenReturn(Map.of("status", "ok", "document_count", 0, "chunk_count", 0));
     }
 
@@ -55,6 +62,9 @@ class ApiKeyAuthIntegrationTest {
         mockMvc.perform(get("/healthz"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ok"));
+        mockMvc.perform(get("/readyz"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ready"));
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ok"));
