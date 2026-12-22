@@ -1048,6 +1048,28 @@ function Invoke-AllCases {
     Check-True "18.${idx}: no env file created" (-not (Test-Path -LiteralPath $script:EnvFile -PathType Leaf))
     Check-NoBackups "18.${idx}: no backup created" $script:EnvFile
   }
+
+  # -------------------------------------------------------------------------
+  # 19. Docker daemon preflight is actionable and leaves env untouched
+  # -------------------------------------------------------------------------
+  New-Case
+  $content = @(
+    'AI_MODE=external',
+    'EMBEDDING_PROVIDER=cloud',
+    'LLM_PROVIDER=cloud'
+  ) -join "`n"
+  Write-TextFile $script:EnvFile ($content + "`n")
+  Save-OriginalEnv
+  $rc = Invoke-SetupClean -SetupArgs @('-EnvFile', $script:EnvFile, '-Mode', 'local', '-EmbeddingTier', '0.6b', '-Generation', 'demo', '-Yes') -ExtraEnv @{ DOCKER_STUB_FAIL_DAEMON = '1' }
+  Check-True '19: daemon failure exits nonzero' ($rc -ne 0)
+  Check-Contains '19: daemon failure message' $script:OutFile 'Docker daemon is not reachable'
+  Check-True '19: daemon failure env unchanged' (Files-Equal $script:OriginalEnv $script:EnvFile)
+  Check-NoBackups '19: daemon failure no backup' $script:EnvFile
+  Check-Eq '19: daemon failure no compose call' ([string](Get-DockerCallCount)) '0'
+
+  $demoSetup = New-DemoRepoCase
+  $rc = Invoke-SetupClean -SetupScript $demoSetup -SetupArgs @('-Mode', 'demo', '-DryRun') -ExtraEnv @{ DOCKER_STUB_FAIL_DAEMON = '1' }
+  Check-Eq '19: dry-run skips daemon check' ([string]$rc) '0'
 }
 
 $exitCode = 0
@@ -1100,38 +1122,34 @@ exit 0
       $stub = @'
 @echo off
 setlocal EnableDelayedExpansion
-if "%1"=="info" (
-  if "%DOCKER_STUB_FAIL_DAEMON%"=="1" exit /b 1
-  exit /b 0
-)
+if "%1"=="info" goto info
 if not "%1"=="compose" goto log
 if not "%2"=="version" goto log
 if "%DOCKER_STUB_FAIL_COMPOSE_VERSION%"=="1" exit /b 1
 exit /b 0
+:info
+if "%DOCKER_STUB_FAIL_DAEMON%"=="1" exit /b 1
+exit /b 0
 :log
 if defined DOCKER_STUB_LOG echo(%*>>"%DOCKER_STUB_LOG%"
-if defined DOCKER_STUB_ENV_LOG (
-  >>"%DOCKER_STUB_ENV_LOG%" echo AI_MODE=%AI_MODE%
-  >>"%DOCKER_STUB_ENV_LOG%" echo EMBEDDING_PROVIDER=%EMBEDDING_PROVIDER%
-  >>"%DOCKER_STUB_ENV_LOG%" echo LLM_PROVIDER=%LLM_PROVIDER%
-)
+if not defined DOCKER_STUB_ENV_LOG goto envfile
+>>"%DOCKER_STUB_ENV_LOG%" echo AI_MODE=%AI_MODE%
+>>"%DOCKER_STUB_ENV_LOG%" echo EMBEDDING_PROVIDER=%EMBEDDING_PROVIDER%
+>>"%DOCKER_STUB_ENV_LOG%" echo LLM_PROVIDER=%LLM_PROVIDER%
+:envfile
+if not defined DOCKER_STUB_ENVFILE_LOG exit /b 0
 set "ENVFILE="
 set "PREV="
 for %%A in (%*) do (
   if "!PREV!"=="--env-file" set "ENVFILE=%%~A"
   set "PREV=%%~A"
 )
-if defined DOCKER_STUB_ENVFILE_LOG (
-  if defined ENVFILE (
-    if exist "!ENVFILE!" (
-      for %%F in ("!ENVFILE!") do >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=1 SIZE=%%~zF PATH=!ENVFILE!
-    ) else (
-      >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=0
-    )
-  ) else (
-    >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=0
-  )
-)
+if not defined ENVFILE goto noenvfile
+if not exist "!ENVFILE!" goto noenvfile
+for %%F in ("!ENVFILE!") do >>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=1 SIZE=%%~zF PATH=!ENVFILE!
+exit /b 0
+:noenvfile
+>>"%DOCKER_STUB_ENVFILE_LOG%" echo ENVFILE_EXISTS=0
 exit /b 0
 '@
       $stub = $stub -replace "`r?`n", "`r`n"

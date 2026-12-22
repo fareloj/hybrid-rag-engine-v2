@@ -79,6 +79,23 @@ class OnboardingDocsTests(unittest.TestCase):
             self.assertIn(needle, usage, needle)
         self.assertIn("Quick start demo (no keys, no .env changes)", readme)
 
+    def test_setup_happy_path_examples(self) -> None:
+        usage = read_required(USAGE_MD)
+        examples = usage.split("**Non-interactive examples**", 1)[1].split(
+            "**Optional local build", 1
+        )[0]
+        self.assertNotIn("--dev", examples)
+        self.assertNotIn("-Dev", examples)
+        self.assertIn("-Mode demo", examples)
+        self.assertIn("--mode demo", examples)
+        local_build = usage.split("**Optional local build", 1)[1].split(
+            "PowerShell parameters:", 1
+        )[0]
+        self.assertIn("build local images", local_build.lower())
+        self.assertIn("-Dev", local_build)
+        self.assertIn("--dev", local_build)
+        self.assertIn("Dry run: update the env file (cloud/local)", usage)
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(OnboardingDocsTests)

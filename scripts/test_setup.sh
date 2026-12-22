@@ -799,5 +799,29 @@ reject_demo_case "embedding-tier" --mode demo --embedding-tier 0.6b
 reject_demo_case "generation" --mode demo --generation cloud
 reject_demo_case "env-file" --mode demo --env-file ignored.env
 
+# ---------------------------------------------------------------------------
+# 14. Docker daemon preflight is actionable and leaves env untouched
+# ---------------------------------------------------------------------------
+new_case
+cat > "$ENV_FILE" <<'EOF'
+AI_MODE=external
+EMBEDDING_PROVIDER=cloud
+LLM_PROVIDER=cloud
+EOF
+cp "$ENV_FILE" "$CASE_DIR/original.env"
+rc=0
+run_clean_setup env DOCKER_STUB_FAIL_DAEMON=1 "$SETUP" \
+  --env-file "$ENV_FILE" --mode local --embedding-tier 0.6b --generation demo --yes || rc=$?
+if [ "$rc" -ne 0 ]; then ok "14: daemon failure exits nonzero"; else not_ok "14: daemon failure exits nonzero"; fi
+check_contains "14: daemon failure message" "$OUT_FILE" "Docker daemon is not reachable"
+check_true "14: daemon failure env unchanged" cmp -s "$CASE_DIR/original.env" "$ENV_FILE"
+check_no_backups "14: daemon failure no backup" "$ENV_FILE"
+check_eq "14: daemon failure no compose call" "$(docker_call_count)" "0"
+
+new_demo_repo_case
+rc=0
+run_clean_setup env DOCKER_STUB_FAIL_DAEMON=1 "$DEMO_SETUP" --mode demo --dry-run || rc=$?
+check_eq "14: dry-run skips daemon check" "$rc" "0"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

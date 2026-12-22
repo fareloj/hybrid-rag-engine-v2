@@ -627,6 +627,7 @@ check_prerequisites() {
   if [ "$DRY_RUN" -eq 0 ]; then
     command -v docker >/dev/null 2>&1 || die "Docker CLI not found in PATH; install Docker or use --dry-run."
     docker compose version >/dev/null 2>&1 || die "Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run."
+    docker info >/dev/null 2>&1 || die "Docker daemon is not reachable. Start Docker Desktop/Engine and try again (Linux: verify your user can access the Docker socket)."
   fi
   [ -f "$REPO_ROOT/compose.yaml" ] || die "Missing Compose file: $REPO_ROOT/compose.yaml"
   if [ "$DEV" -eq 1 ]; then

@@ -317,16 +317,16 @@ The setup scripts configure `.env`, preserve existing settings, pull the model e
 # Quick start demo (no keys, no .env changes)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode demo
 
-# Windows PowerShell: local embeddings (0.6b) + demo answers, local build
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation demo -Dev
+# Local embeddings (0.6b) + demo answers using published release images
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation demo
 
 # Local embeddings + cloud answers (OpenCode preset; key from env)
 $env:OPENCODE_GO_KEY = "your-key-here"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation cloud -Provider opencode -Dev
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation cloud -Provider opencode
 
 # Cloud embeddings + cloud generation
 $env:OPENCODE_GO_KEY = "your-key-here"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode cloud -Provider opencode -Dev
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode cloud -Provider opencode
 
 # Dry run: update the env file (cloud/local) and print Compose commands without running Docker
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 4b -Generation demo -DryRun -EnvFile .env.test
@@ -336,18 +336,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode loca
 # Quick start demo (no keys, no .env changes)
 bash scripts/setup.sh --mode demo
 
-# Bash: local embeddings (0.6b) + demo answers, local build
-bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dev
+# Bash: local embeddings (0.6b) + demo answers using published release images
+bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo
 
 # Local embeddings + cloud answers (generic OpenAI-compatible provider)
 LLM_API_KEY="your-key-here" bash scripts/setup.sh --mode local --embedding-tier 0.6b \
-  --generation cloud --provider generic --dev
+  --generation cloud --provider generic
 
 # Cloud embeddings + cloud generation (OpenCode preset)
-OPENCODE_GO_KEY="your-key-here" bash scripts/setup.sh --mode cloud --provider opencode --dev
+OPENCODE_GO_KEY="your-key-here" bash scripts/setup.sh --mode cloud --provider opencode
 
 # Dry run: update a custom env file (cloud/local) and print commands only
 bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dry-run --env-file .env.test
+```
+
+**Optional local build (slower, builds from source):** add `-Dev`/`--dev` to build local images from the current checkout (Maven/Cargo/uv builds; no registry pull). For example:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1 -Mode local -EmbeddingTier 0.6b -Generation demo -Dev
+```
+
+```bash
+bash scripts/setup.sh --mode local --embedding-tier 0.6b --generation demo --dev
 ```
 
 PowerShell parameters: `-Mode demo|cloud|local`, `-EmbeddingTier 0.6b|4b|8b`, `-Generation demo|cloud`, `-Provider opencode|generic`, `-Dev`, `-DryRun`, `-Yes`, `-EnvFile PATH`. Bash options: `--mode demo|cloud|local`, `--embedding-tier`, `--generation`, `--provider`, `--dev`, `--dry-run`, `--yes`, `--env-file`. `--dev`/`-Dev` adds `compose.dev.yaml` to build local images; omit it to use published release images. `-Mode demo`/`--mode demo` rejects provider/tier/generation/env-file options and does not touch `.env`; in cloud/local modes, dry-run updates the env file and prints commands without running Docker. Demo mode reuses existing data volumes and prints a note that a mode-change `409` requires the documented reset or re-ingest.

@@ -538,6 +538,10 @@ function Test-Prerequisites {
     if ($LASTEXITCODE -ne 0) {
       Die 'Docker Compose plugin is not available. Install Docker Compose v2 or use --dry-run.'
     }
+    & docker info *> $null
+    if ($LASTEXITCODE -ne 0) {
+      Die 'Docker daemon is not reachable. Start Docker Desktop/Engine and try again (Linux: verify your user can access the Docker socket).'
+    }
   }
   $composeBase = Join-Path $script:RepoRoot 'compose.yaml'
   if (-not (Test-Path -LiteralPath $composeBase -PathType Leaf)) {
