@@ -1,5 +1,12 @@
 # Hybrid RAG Engine v2
 
+[![Release](https://img.shields.io/github/v/release/fareloj/hybrid-rag-engine-v2)](https://github.com/fareloj/hybrid-rag-engine-v2/releases/latest)
+[![CI](https://github.com/fareloj/hybrid-rag-engine-v2/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fareloj/hybrid-rag-engine-v2/actions/workflows/ci.yml)
+[![Security](https://github.com/fareloj/hybrid-rag-engine-v2/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/fareloj/hybrid-rag-engine-v2/actions/workflows/security.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Stack](https://img.shields.io/badge/stack-Java%2021%20%C2%B7%20Python%203.12%20%C2%B7%20Rust%201.85-blue)](docs/USAGE.md#1-overview-and-architecture)
+[![Docker multi-arch](https://img.shields.io/badge/GHCR-linux%2Famd64%20%2B%20linux%2Farm64-blue)](https://github.com/fareloj/hybrid-rag-engine-v2/releases/latest)
+
 A **plug-and-play, polyglot Retrieval-Augmented Generation (RAG) engine** built from scratch with **Java**, **Python**, and **Rust**.
 
 Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), and get grounded answers with citations - no API keys required to start. Docker Compose boots the full stack in demo mode, a single `.env` enables cloud AI providers, and an optional Ollama overlay adds local embeddings (guided setup scripts for Windows, macOS, and Linux).
