@@ -6,7 +6,7 @@ license = "MIT"
 description = "High-speed Unicode chunker and hybrid Cosine + BM25 + RRF search engine for Hybrid RAG Engine v2"
 
 [dependencies]
-axum = "0.7"
+axum = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.40", features = ["full"] }
