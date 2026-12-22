@@ -13,6 +13,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README_MD = REPO_ROOT / "README.md"
 USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
+INTEGRATION_MD = REPO_ROOT / "docs" / "INTEGRATION.md"
 
 
 def read_required(path: Path) -> str:
@@ -95,6 +96,49 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("-Dev", local_build)
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
+
+    def test_integration_guide(self) -> None:
+        readme = read_required(README_MD)
+        usage = read_required(USAGE_MD)
+        self.assertIn("INTEGRATION.md", readme)
+        self.assertIn("INTEGRATION.md", usage)
+        text = read_required(INTEGRATION_MD)
+        for needle in (
+            "Authorization: Bearer",
+            "X-API-Key",
+            "/v1/ingest",
+            "/v1/ingest/jobs",
+            "Idempotency-Key",
+            "409 idempotency_conflict",
+            "Retry-After",
+            "/v1/query",
+            "event: sources",
+            "event: delta",
+            "event: done",
+            "event: error",
+            "/v1/embeddings",
+            "/v1/chat/completions",
+            "/v1/models",
+            "429",
+            "503",
+            "409",
+            "502",
+            "X-Request-Id",
+            "RAG_API_KEY",
+            "RAG_API_KEYS_FILE",
+            "RAG_ALLOWED_HOSTS",
+            "metrics token",
+            "single gateway",
+            "20 MiB",
+            "1000",
+            "RAG_MAX_CHUNKS_PER_DOC",
+            "curl",
+            "python3",
+            "fetch",
+        ):
+            self.assertIn(needle, text, needle)
+        for forbidden in ("import requests", "from requests", "npm install", "require("):
+            self.assertNotIn(forbidden, text, forbidden)
 
 
 if __name__ == "__main__":

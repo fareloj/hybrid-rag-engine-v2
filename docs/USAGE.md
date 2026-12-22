@@ -2,7 +2,7 @@
 
 This guide covers everything needed to run, configure, secure, integrate with, back up, and develop **Hybrid RAG Engine v2**.
 
-For Prometheus scraping/alerts, structured logs and `X-Request-Id` correlation, the validated backup/restore scripts, soak tests, and the CI matrix, see the [Operations guide](OPERATIONS.md).
+For Prometheus scraping/alerts, structured logs and `X-Request-Id` correlation, the validated backup/restore scripts, soak tests, and the CI matrix, see the [Operations guide](OPERATIONS.md). For runnable backend integration examples (auth, sync/async ingest, polling, query/SSE, OpenAI subset, retries, limits, deployment checklist), see the [Backend integration guide](INTEGRATION.md).
 
 - [1. Overview and architecture](#1-overview-and-architecture)
 - [2. Requirements](#2-requirements)
