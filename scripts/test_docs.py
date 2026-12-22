@@ -97,6 +97,18 @@ class OnboardingDocsTests(unittest.TestCase):
         self.assertIn("--dev", local_build)
         self.assertIn("Dry run: update the env file (cloud/local)", usage)
 
+    def test_openapi_docs_drift(self) -> None:
+        usage = read_required(USAGE_MD)
+        self.assertIn("`/v1` rejects path separators", usage)
+        self.assertIn("legacy `/api` sanitizes", usage)
+        self.assertIn("403", usage)
+        self.assertIn("`forbidden`", usage)
+        self.assertIn("406", usage)
+        self.assertIn("`not_acceptable`", usage)
+        self.assertIn("sources expose only `score`", usage)
+        self.assertIn("vector_score", usage)
+        self.assertIn("legacy `/api`", usage)
+
     def test_readiness_docs(self) -> None:
         usage = read_required(USAGE_MD)
         integration = read_required(INTEGRATION_MD)

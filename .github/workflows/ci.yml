@@ -51,6 +51,9 @@ jobs:
       - name: Run monitoring tests
         run: python scripts/test_monitoring.py
 
+      - name: Validate OpenAPI contract
+        run: uv run --no-project --with openapi-spec-validator==0.9.0 --with PyYAML==6.0.4 python scripts/validate_openapi.py
+
   java:
     name: Java (gateway-java, ${{ matrix.os }})
     strategy:

@@ -383,7 +383,10 @@ class V1OpenApiTest {
                     boolean healthDegraded = "/v1/health".equals(pathEntry.getKey())
                             && "get".equals(method)
                             && "503".equals(responseEntry.getKey());
-                    if (!healthDegraded && (responseEntry.getKey().startsWith("4")
+                    boolean readinessNotReady = "/readyz".equals(pathEntry.getKey())
+                            && "get".equals(method)
+                            && "503".equals(responseEntry.getKey());
+                    if (!healthDegraded && !readinessNotReady && (responseEntry.getKey().startsWith("4")
                             || responseEntry.getKey().startsWith("5"))) {
                         if (responseValue instanceof Map<?, ?> map && map.containsKey("$ref")) {
                             String ref = String.valueOf(map.get("$ref"));
@@ -438,6 +441,66 @@ class V1OpenApiTest {
         assertThat(String.valueOf(forbidden.get("description")))
                 .contains("forbidden")
                 .contains("permission");
+    }
+
+    @Test
+    void specCoversReadinessNotAcceptableModelsAndDeleteDriftFixes() throws Exception {
+        String raw = fetchSpec();
+        Map<String, Object> root = asMap(new Yaml().load(raw));
+        assertRefsResolve(root, root);
+        Map<String, Object> paths = asMap(root.get("paths"));
+
+        Map<String, Object> readyPath = mapAt(root, "paths", "/readyz");
+        Map<String, Object> readyOp = asMap(readyPath.get("get"));
+        assertThat(asList(readyOp.get("security"))).isEmpty();
+        assertThat(asMap(readyOp.get("responses"))).containsKeys("200", "503");
+        assertJsonRefSchema(readyPath, "get", "200", "ReadinessResponse");
+        assertJsonRefSchema(readyPath, "get", "503", "ReadinessResponse");
+        Map<String, Object> readiness = mapAt(root, "components", "schemas", "ReadinessResponse");
+        assertThat(asMap(readiness.get("properties"))).containsKeys("status", "reasons");
+        assertThat(asList(asMap(asMap(readiness.get("properties")).get("status")).get("enum")))
+                .containsExactly("ready", "not_ready");
+
+        Map<String, Object> sharedResponses = mapAt(root, "components", "responses");
+        assertThat(sharedResponses).containsKeys("NotAcceptable", "OpenAiNotAcceptable");
+        assertThat(asMap(asMap(sharedResponses.get("NotAcceptable")).get("content")))
+                .containsKey("application/problem+json");
+        assertThat(asMap(asMap(sharedResponses.get("OpenAiNotAcceptable")).get("content")))
+                .containsKey("application/json");
+
+        for (String path : List.of("/v1/ingest", "/v1/ingest/jobs", "/v1/query", "/v1/documents")) {
+            Map<String, Object> op = asMap(asMap(paths.get(path)).get(path.equals("/v1/documents") ? "get" : "post"));
+            Map<String, Object> responses = asMap(op.get("responses"));
+            assertThat(responses).as(path).containsKey("406");
+            assertThat(asMap(responses.get("406")).get("$ref"))
+                    .as(path).isEqualTo("#/components/responses/NotAcceptable");
+        }
+        for (String path : List.of("/v1/embeddings", "/v1/chat/completions")) {
+            Map<String, Object> responses = asMap(asMap(asMap(paths.get(path)).get("post")).get("responses"));
+            assertThat(responses).as(path).containsKey("406");
+            assertThat(asMap(responses.get("406")).get("$ref"))
+                    .as(path).isEqualTo("#/components/responses/OpenAiNotAcceptable");
+        }
+        Map<String, Object> modelsResponses = asMap(asMap(mapAt(root, "paths", "/v1/models").get("get")).get("responses"));
+        assertThat(modelsResponses).doesNotContainKeys("429", "503");
+        assertThat(modelsResponses).containsKey("406");
+        assertThat(asMap(modelsResponses.get("406")).get("$ref"))
+                .isEqualTo("#/components/responses/OpenAiNotAcceptable");
+
+        Map<String, Object> deleteOp = asMap(mapAt(root, "paths", "/v1/documents/{doc_id}").get("delete"));
+        assertThat(asMap(deleteOp.get("responses"))).containsKey("500");
+        assertThat(asMap(deleteOp.get("responses"))).doesNotContainKey("409");
+
+        Map<String, Object> jobError = mapAt(root, "components", "schemas", "IngestJobError");
+        assertThat(asList(asMap(asMap(jobError.get("properties")).get("code")).get("enum")))
+                .contains("unsupported_media_type", "unprocessable_entity");
+
+        String queryDescription = String.valueOf(
+                asMap(asMap(mapAt(root, "paths", "/v1/query").get("post")).get("responses")).get("200")).toLowerCase();
+        assertThat(queryDescription).contains("sources", "delta", "done", "error");
+        String chatDescription = String.valueOf(
+                asMap(mapAt(root, "paths", "/v1/chat/completions").get("post")).get("description")).toLowerCase();
+        assertThat(chatDescription).contains("delta", "done", "error");
     }
 
     @Test
@@ -626,7 +689,7 @@ class V1OpenApiTest {
                 .contains("Permission: read")
                 .contains("ragv2")
                 .contains("unreachable");
-        assertThat(asMap(modelsOp.get("responses"))).containsKeys("200", "401", "403", "405", "429", "500", "503");
+        assertThat(asMap(modelsOp.get("responses"))).containsKeys("200", "401", "403", "405", "406", "500");
         assertJsonRefSchema(modelsPath, "get", "200", "ModelList");
         Map<String, Object> modelList = mapAt(root, "components", "schemas", "ModelList");
         assertThat(asList(modelList.get("required"))).containsExactly("object", "data");

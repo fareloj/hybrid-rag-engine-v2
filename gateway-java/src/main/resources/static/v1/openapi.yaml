@@ -100,6 +100,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+  /readyz:
+    get:
+      tags: [Public]
+      operationId: getReadiness
+      summary: Backend readiness check
+      description: |
+        Public readiness endpoint for backend/orchestrator use. Performs bounded parallel
+        upstream health probes (RAG_HEALTH_PROBE_TIMEOUT_MS, default 2000 ms) and evaluates
+        effective provider modes from ai-python health. Returns 200 {"status":"ready"} or
+        503 {"status":"not_ready","reasons":[...]} with deterministic sanitized reasons:
+        ai_python_unreachable, engine_rust_unreachable, embedding_provider_config_missing,
+        generation_provider_config_missing, provider_config_unknown. Demo/Ollama modes are
+        ready when reachable; cloud/external modes require per-capability key booleans;
+        Ollama model availability is not probed. /healthz remains liveness and /v1/health
+        keeps its existing reachability contract; Compose healthchecks use /api/health.
+      security: []
+      responses:
+        "200":
+          description: Gateway is ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: Gateway is not ready; see sanitized reasons.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
   /v1/ingest:
     post:
       tags: [Documents]
@@ -152,6 +181,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "409":
           $ref: "#/components/responses/Conflict"
         "413":
@@ -250,6 +281,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "409":
           $ref: "#/components/responses/Conflict"
         "413":
@@ -305,6 +338,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "500":
           $ref: "#/components/responses/InternalServerError"
   /v1/query:
@@ -366,6 +401,15 @@ paths:
               schema:
                 type: string
                 description: "SSE stream: event: sources, event: delta (per chunk), event: done, or event: error on mid-stream upstream failure; no done after error and silent client disconnect. Events use compact JSON data lines."
+                example: |
+                  event: sources
+                  data: {"mode":"hybrid","sources":[]}
+
+                  event: delta
+                  data: {"text":"Answer"}
+
+                  event: done
+                  data: {"model":"demo-extractive","mode":"hybrid","usage":null}
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -374,6 +418,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "415":
@@ -435,6 +481,8 @@ paths:
           $ref: "#/components/responses/OpenAiForbidden"
         "405":
           $ref: "#/components/responses/OpenAiMethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/OpenAiNotAcceptable"
         "413":
           $ref: "#/components/responses/OpenAiPayloadTooLarge"
         "415":
@@ -528,6 +576,12 @@ paths:
               schema:
                 type: string
                 description: "SSE data: lines containing chat.completion.chunk JSON objects (role chunk, content chunks, final finish chunk with optional usage) and final data: [DONE]; mid-stream errors emit data: error JSON then data: [DONE]."
+                example: |
+                  data: {"id":"chatcmpl-example","object":"chat.completion.chunk","created":0,"model":"ragv2","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+                  data: {"id":"chatcmpl-example","object":"chat.completion.chunk","created":0,"model":"ragv2","choices":[{"index":0,"delta":{"content":"Answer"},"finish_reason":null}]}
+
+                  data: [DONE]
         "400":
           $ref: "#/components/responses/OpenAiBadRequest"
         "401":
@@ -536,6 +590,8 @@ paths:
           $ref: "#/components/responses/OpenAiForbidden"
         "405":
           $ref: "#/components/responses/OpenAiMethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/OpenAiNotAcceptable"
         "413":
           $ref: "#/components/responses/OpenAiPayloadTooLarge"
         "415":
@@ -582,12 +638,10 @@ paths:
           $ref: "#/components/responses/OpenAiForbidden"
         "405":
           $ref: "#/components/responses/OpenAiMethodNotAllowed"
-        "429":
-          $ref: "#/components/responses/OpenAiRateLimited"
+        "406":
+          $ref: "#/components/responses/OpenAiNotAcceptable"
         "500":
           $ref: "#/components/responses/OpenAiInternalServerError"
-        "503":
-          $ref: "#/components/responses/OpenAiServiceUnavailable"
   /v1/documents:
     get:
       tags: [Documents]
@@ -654,6 +708,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "500":
           $ref: "#/components/responses/InternalServerError"
   /v1/documents/{doc_id}:
@@ -691,6 +747,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
         "500":
           $ref: "#/components/responses/InternalServerError"
     delete:
@@ -715,6 +773,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "406":
+          $ref: "#/components/responses/NotAcceptable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
         "502":
           $ref: "#/components/responses/BadGateway"
         "503":
@@ -781,6 +843,12 @@ components:
           description: Supported methods.
           schema:
             type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotAcceptable:
+      description: "406 not_acceptable - requested response content type is not supported for this route."
       content:
         application/problem+json:
           schema:
@@ -875,6 +943,12 @@ components:
           description: Supported methods.
           schema:
             type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/OpenAiError"
+    OpenAiNotAcceptable:
+      description: "406 not_acceptable (OpenAI envelope) - requested response content type is not supported for this route."
       content:
         application/json:
           schema:
@@ -1216,6 +1290,26 @@ components:
           type: integer
         chunks:
           type: integer
+    ReadinessResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        reasons:
+          type: array
+          description: Sanitized deterministic reasons present only when not ready.
+          items:
+            type: string
+            enum:
+              - ai_python_unreachable
+              - engine_rust_unreachable
+              - embedding_provider_config_missing
+              - generation_provider_config_missing
+              - provider_config_unknown
     Problem:
       type: object
       description: RFC 9457 Problem Details envelope returned as application/problem+json.
