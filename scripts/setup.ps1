@@ -156,7 +156,11 @@ function Set-RestrictedPermissions {
     return
   }
   $fileInfo = New-Object System.IO.FileInfo($Path)
-  $acl = $fileInfo.GetAccessControl()
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl($fileInfo)
+  } else {
+    $acl = $fileInfo.GetAccessControl()
+  }
   $acl.SetAccessRuleProtection($true, $false)
   foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
     [void]$acl.RemoveAccessRule($rule)
@@ -168,7 +172,11 @@ function Set-RestrictedPermissions {
     [System.Security.AccessControl.AccessControlType]::Allow
   )
   $acl.AddAccessRule($newRule)
-  $fileInfo.SetAccessControl($acl)
+  if ($PSVersionTable.PSEdition -eq 'Core') {
+    [System.IO.FileSystemAclExtensions]::SetAccessControl($fileInfo, $acl)
+  } else {
+    $fileInfo.SetAccessControl($acl)
+  }
 }
 
 function New-RestrictedEmptyFile {
