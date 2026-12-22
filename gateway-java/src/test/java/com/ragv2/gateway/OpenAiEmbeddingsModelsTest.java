@@ -188,8 +188,10 @@ class OpenAiEmbeddingsModelsTest {
     void modelsListsRagv2FirstThenDeduplicatedHealthModels() throws Exception {
         when(aiPythonClient.health()).thenReturn(Map.of(
                 "status", "ok",
-                "embedding_model", "embed-model",
-                "text_model", "text-model",
+                "embedding_mode", "cloud",
+                "generation_mode", "cloud",
+                "effective_embedding_model", "embed-model",
+                "effective_text_model", "text-model",
                 "secret_key", "must-not-leak"));
         mockMvc.perform(get("/v1/models")
                         .header("Authorization", "Bearer " + READ)
@@ -212,8 +214,10 @@ class OpenAiEmbeddingsModelsTest {
     void modelsDeduplicatesAndSkipsRagv2BlankAndNonStringEntries() throws Exception {
         when(aiPythonClient.health()).thenReturn(Map.of(
                 "status", "ok",
-                "embedding_model", "ragv2",
-                "text_model", "shared-model"));
+                "embedding_mode", "cloud",
+                "generation_mode", "cloud",
+                "effective_embedding_model", "ragv2",
+                "effective_text_model", "shared-model"));
         mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(2))
@@ -222,8 +226,10 @@ class OpenAiEmbeddingsModelsTest {
 
         when(aiPythonClient.health()).thenReturn(Map.of(
                 "status", "ok",
-                "embedding_model", "shared-model",
-                "text_model", "shared-model"));
+                "embedding_mode", "cloud",
+                "generation_mode", "cloud",
+                "effective_embedding_model", "shared-model",
+                "effective_text_model", "shared-model"));
         mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(2))
@@ -232,8 +238,50 @@ class OpenAiEmbeddingsModelsTest {
 
         when(aiPythonClient.health()).thenReturn(Map.of(
                 "status", "ok",
-                "embedding_model", " ",
-                "text_model", 42));
+                "embedding_mode", "cloud",
+                "generation_mode", "cloud",
+                "effective_embedding_model", " ",
+                "effective_text_model", 42));
+        mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value("ragv2"));
+    }
+
+    @Test
+    void modelsAdvertiseOnlyEffectiveModelsPerMode() throws Exception {
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "embedding_mode", "demo",
+                "generation_mode", "demo",
+                "embedding_model", "cloud-embed-should-not-appear",
+                "text_model", "cloud-text-should-not-appear",
+                "effective_embedding_model", "demo-embedding-384",
+                "effective_text_model", "demo-extractive"));
+        mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value("ragv2"));
+
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "embedding_mode", "ollama",
+                "generation_mode", "demo",
+                "embedding_model", "cloud-embed-should-not-appear",
+                "effective_embedding_model", "qwen3-embedding:4b",
+                "effective_text_model", "demo-extractive"));
+        mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].id").value("ragv2"))
+                .andExpect(jsonPath("$.data[1].id").value("qwen3-embedding:4b"));
+
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "embedding_mode", "unknown",
+                "generation_mode", "unknown",
+                "effective_embedding_model", "should-not-appear",
+                "effective_text_model", "should-not-appear-either"));
         mockMvc.perform(get("/v1/models").header("Authorization", "Bearer " + READ))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))

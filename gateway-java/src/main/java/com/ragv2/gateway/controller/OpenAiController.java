@@ -9,6 +9,7 @@ import com.ragv2.gateway.model.Dtos;
 import com.ragv2.gateway.model.OpenAiDtos;
 import com.ragv2.gateway.model.UpstreamServiceException;
 import com.ragv2.gateway.security.RequestIdentity;
+import com.ragv2.gateway.service.HealthProbeService;
 import com.ragv2.gateway.service.RagOrchestrator;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -47,17 +48,20 @@ public class OpenAiController {
     private final RagOrchestrator orchestrator;
     private final LimitsProperties limits;
     private final ObjectMapper objectMapper;
+    private final HealthProbeService healthProbeService;
 
     public OpenAiController(
             AiPythonClient aiPythonClient,
             RagOrchestrator orchestrator,
             LimitsProperties limits,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            HealthProbeService healthProbeService
     ) {
         this.aiPythonClient = aiPythonClient;
         this.orchestrator = orchestrator;
         this.limits = limits;
         this.objectMapper = objectMapper;
+        this.healthProbeService = healthProbeService;
     }
 
     @PostMapping("/v1/embeddings")
@@ -92,13 +96,17 @@ public class OpenAiController {
 
         Map<String, Object> health = null;
         try {
-            health = aiPythonClient.health();
+            health = healthProbeService.aiPythonHealth();
         } catch (Exception ignored) {
             // Best-effort discovery: models still lists ragv2 when ai-python is down.
         }
-        if (health != null && !"unreachable".equals(health.get("status"))) {
-            addDiscoveredModel(data, seen, health.get("embedding_model"));
-            addDiscoveredModel(data, seen, health.get("text_model"));
+        if (health != null && "ok".equals(health.get("status"))) {
+            if (advertisesEmbedding(health.get("embedding_mode"))) {
+                addDiscoveredModel(data, seen, health.get("effective_embedding_model"));
+            }
+            if (advertisesGeneration(health.get("generation_mode"))) {
+                addDiscoveredModel(data, seen, health.get("effective_text_model"));
+            }
         }
         return new OpenAiDtos.ModelList("list", data);
     }
@@ -118,6 +126,9 @@ public class OpenAiController {
             RagOrchestrator.QueryOutcome outcome = orchestrator.queryWithUsage(tenantId, queryRequest);
             Map<String, Object> usage = normalizeUsage(outcome.usage());
             String model = resolveModel(outcome.response().model(), chat.model());
+            if (outcome.response().model() == null || outcome.response().model().isBlank()) {
+                model = effectiveStreamingModel(chat.model(), healthProbeService.aiPythonHealth());
+            }
             OpenAiDtos.ChatCompletionResponse response = new OpenAiDtos.ChatCompletionResponse(
                     id,
                     "chat.completion",
@@ -161,13 +172,14 @@ public class OpenAiController {
     ) {
         try {
             MDC.put("request_id", requestId);
-            writeChatData(output, chunk(id, created, model,
+            final String resolvedModel = effectiveStreamingModel(model, healthProbeService.aiPythonHealth());
+            writeChatData(output, chunk(id, created, resolvedModel,
                     new OpenAiDtos.ChatDelta("assistant", null), null, null));
 
             if (retrieval.hits() == null || retrieval.hits().isEmpty()) {
-                writeChatData(output, chunk(id, created, model,
+                writeChatData(output, chunk(id, created, resolvedModel,
                         new OpenAiDtos.ChatDelta(null, NO_HITS_ANSWER), null, null));
-                writeChatData(output, chunk(id, created, model,
+                writeChatData(output, chunk(id, created, resolvedModel,
                         new OpenAiDtos.ChatDelta(null, null), "stop", null));
                 writeChatDone(output);
                 return;
@@ -181,7 +193,7 @@ public class OpenAiController {
                         if (text == null || text.isEmpty()) {
                             return;
                         }
-                        writeChatData(output, chunk(id, created, model,
+                        writeChatData(output, chunk(id, created, resolvedModel,
                                 new OpenAiDtos.ChatDelta(null, text), null, null));
                     }
 
@@ -216,7 +228,7 @@ public class OpenAiController {
                 return;
             }
 
-            writeChatData(output, chunk(id, created, model,
+            writeChatData(output, chunk(id, created, resolvedModel,
                     new OpenAiDtos.ChatDelta(null, null), "stop", capturedUsage.get()));
             writeChatDone(output);
         } catch (StreamClientDisconnectedException ex) {
@@ -285,6 +297,28 @@ public class OpenAiController {
     static String resolveModel(String actual, String requested) {
         if (actual != null && !actual.isBlank()) {
             return actual;
+        }
+        if (requested != null && !requested.isBlank()) {
+            return requested;
+        }
+        return DEFAULT_MODEL;
+    }
+
+    private static boolean advertisesEmbedding(Object mode) {
+        return "cloud".equals(mode) || "external".equals(mode) || "ollama".equals(mode);
+    }
+
+    private static boolean advertisesGeneration(Object mode) {
+        return "cloud".equals(mode) || "external".equals(mode);
+    }
+
+    private static String effectiveStreamingModel(String requested, Map<String, Object> health) {
+        if (health != null && "ok".equals(health.get("status"))
+                && "demo".equals(health.get("generation_mode"))) {
+            Object effective = health.get("effective_text_model");
+            if (effective instanceof String value && !value.isBlank()) {
+                return value;
+            }
         }
         if (requested != null && !requested.isBlank()) {
             return requested;

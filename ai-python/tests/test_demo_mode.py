@@ -431,6 +431,33 @@ def test_health_reports_demo_mode_for_auto_without_keys():
         assert field in body
 
 
+def test_health_reports_effective_models_per_mode():
+    demo = TestClient(create_app(_settings(ai_mode="auto")))
+    demo_body = demo.get("/health").json()
+    assert demo_body["effective_embedding_model"] == "demo-embedding-384"
+    assert demo_body["effective_text_model"] == "demo-extractive"
+
+    cloud = TestClient(create_app(_settings(
+        ai_mode="auto",
+        llm_api_key="sk-cloud",
+        embedding_api_key="sk-cloud",
+        embedding_model="embed-model-x",
+        text_model="text-model-y",
+    )))
+    cloud_body = cloud.get("/health").json()
+    assert cloud_body["effective_embedding_model"] == "embed-model-x"
+    assert cloud_body["effective_text_model"] == "text-model-y"
+
+    ollama = TestClient(create_app(_settings(
+        embedding_provider="ollama",
+        llm_provider="demo",
+        ollama_embedding_model="qwen3-embedding:4b",
+    )))
+    ollama_body = ollama.get("/health").json()
+    assert ollama_body["effective_embedding_model"] == "qwen3-embedding:4b"
+    assert ollama_body["effective_text_model"] == "demo-extractive"
+
+
 def test_health_reports_external_mode_and_never_leaks_keys():
     client = TestClient(
         create_app(

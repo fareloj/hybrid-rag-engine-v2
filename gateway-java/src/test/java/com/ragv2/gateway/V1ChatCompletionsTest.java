@@ -591,4 +591,106 @@ class V1ChatCompletionsTest {
                 "Upstream service is temporarily unavailable.");
         assertThat(result.getRequest().isAsyncStarted()).isFalse();
     }
+
+    @Test
+    void streamingChatDemoModeUsesEffectiveModelForHitsAndZeroHits() throws Exception {
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "generation_mode", "demo",
+                "effective_text_model", "demo-extractive"));
+        RagOrchestrator.RetrievalResult retrieval = retrievalWithHit();
+        when(orchestrator.retrieve(eq("tenant-a"), any())).thenReturn(retrieval);
+        doAnswer(invocation -> {
+            AiPythonClient.StreamHandler handler = invocation.getArgument(1);
+            handler.onDelta("Answer");
+            handler.onDone("upstream-ignored", null);
+            return null;
+        }).when(orchestrator).streamAnswer(eq(retrieval), any());
+
+        MvcResult asyncResult = mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\",\"stream\":true")))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        String body = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .asyncDispatch(asyncResult))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(parseChatSse(body)).isNotEmpty().allSatisfy(chunk ->
+                assertThat(chunk.path("model").asText()).isEqualTo("demo-extractive"));
+
+        when(orchestrator.retrieve(eq("tenant-a"), any())).thenReturn(retrievalWithoutHits());
+        MvcResult zeroHitAsync = mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\",\"stream\":true")))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        String zeroHitBody = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .asyncDispatch(zeroHitAsync))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(parseChatSse(zeroHitBody)).isNotEmpty().allSatisfy(chunk ->
+                assertThat(chunk.path("model").asText()).isEqualTo("demo-extractive"));
+    }
+
+    @Test
+    void nonStreamDemoZeroHitUsesDemoExtractiveModel() throws Exception {
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "generation_mode", "demo",
+                "effective_text_model", "demo-extractive"));
+        Dtos.QueryResponse zeroHit = new Dtos.QueryResponse(
+                RagOrchestrator.NO_HITS_ANSWER, null, "hybrid", List.of(), new Dtos.QueryTimings(1, 1, 1, 3));
+        when(orchestrator.queryWithUsage(eq("tenant-a"), any()))
+                .thenReturn(new RagOrchestrator.QueryOutcome(zeroHit, null));
+
+        mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\"")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.model").value("demo-extractive"));
+    }
+
+    @Test
+    void cloudZeroHitPreservesRequestedModelAndProbeFailureFallsBack() throws Exception {
+        when(aiPythonClient.health()).thenReturn(Map.of(
+                "status", "ok",
+                "generation_mode", "cloud",
+                "effective_text_model", "cloud-effective-model"));
+        Dtos.QueryResponse zeroHit = new Dtos.QueryResponse(
+                RagOrchestrator.NO_HITS_ANSWER, null, "hybrid", List.of(), new Dtos.QueryTimings(1, 1, 1, 3));
+        when(orchestrator.queryWithUsage(eq("tenant-a"), any()))
+                .thenReturn(new RagOrchestrator.QueryOutcome(zeroHit, null));
+        mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\"")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.model").value("requested-model"));
+
+        when(orchestrator.retrieve(eq("tenant-a"), any())).thenReturn(retrievalWithoutHits());
+        MvcResult asyncResult = mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\",\"stream\":true")))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        String body = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .asyncDispatch(asyncResult))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(parseChatSse(body)).isNotEmpty().allSatisfy(chunk ->
+                assertThat(chunk.path("model").asText()).isEqualTo("requested-model"));
+
+        when(aiPythonClient.health()).thenThrow(new RuntimeException("probe failed"));
+        mockMvc.perform(post("/v1/chat/completions")
+                        .header("Authorization", "Bearer " + QUERY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatBody(",\"model\":\"requested-model\"")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.model").value("requested-model"));
+    }
 }

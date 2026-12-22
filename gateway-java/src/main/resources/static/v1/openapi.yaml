@@ -494,7 +494,11 @@ paths:
         data: {"error":{"message":"Upstream generation failed.","type":"server_error","code":
         "upstream_unavailable"}} followed by data: [DONE] (no finish chunk; details are logged
         without secrets) and a client disconnect stops silently without error data, finish
-        chunk or [DONE]. Retrieval/validation errors before streaming return normal HTTP error
+        chunk or [DONE]. Before the first chunk the gateway performs a bounded best-effort
+        ai-python health probe (RAG_HEALTH_PROBE_TIMEOUT_MS): in demo mode all chunks and
+        zero-hit responses use effective_text_model (demo-extractive); cloud/external keeps
+        the requested model or ragv2 (probe failure/timeout falls back to requested/ragv2).
+        Retrieval/validation errors before streaming return normal HTTP error
         status with an application/json OpenAI error envelope. Streaming MDC request_id is
         restored and cleaned up; async timeout is RAG_STREAM_TIMEOUT_MS (default 180000 ms).
         All errors on this path (including filters/CORS) use the OpenAI error envelope.
@@ -552,13 +556,15 @@ paths:
       description: |
         Permission: read (query/ingest/admin roles also include read). Returns OpenAI list
         object {"object":"list","data":[...]} with entries {"id","object":"model",
-        "created":0,"owned_by":"hybrid-rag-engine-v2"}. Deterministic ordering: "ragv2" first,
-        then ai-python health embedding_model, then text_model when non-blank, distinct, not
-        "ragv2" and health is not unreachable. Best-effort discovery: when ai-python is
-        unreachable or health fails, still returns 200 with at least ragv2. Unknown subpaths
-        under /v1/models/... return 404 (OpenAI error envelope) after permission checks.
-        Errors on this path always use the OpenAI error envelope with Content-Type
-        application/json.
+        "created":0,"owned_by":"hybrid-rag-engine-v2"}. Deterministic ordering: "ragv2" first;
+        when health is ok, cloud/external embedding mode adds effective_embedding_model,
+        ollama embedding mode adds the Ollama effective_embedding_model, and cloud/external
+        generation mode adds effective_text_model (distinct, non-blank, not "ragv2"); demo
+        mode, missing/unknown modes, or blank/non-string effective fields add nothing beyond
+        "ragv2". Best-effort discovery: when ai-python is unreachable or health fails, still
+        returns 200 with at least ragv2. Unknown subpaths under /v1/models/... return 404
+        (OpenAI error envelope) after permission checks. Errors on this path always use the
+        OpenAI error envelope with Content-Type application/json.
       security:
         - bearerAuth: []
         - apiKeyAuth: []

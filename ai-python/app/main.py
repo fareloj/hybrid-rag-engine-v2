@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.config import Settings, load_settings
+from app.demo_mode import DEMO_EMBEDDING_MODEL, DEMO_TEXT_MODEL
 from app.logging_config import RequestContextMiddleware, configure_logging
 from app.metrics import MetricsMiddleware, observe_stream_request, render_metrics
 from app.llm_client import (
@@ -79,6 +80,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        embedding_mode = cfg.embedding_mode
+        generation_mode = cfg.generation_mode
+        effective_embedding_model = (
+            DEMO_EMBEDDING_MODEL
+            if embedding_mode == "demo"
+            else cfg.ollama_embedding_model
+            if embedding_mode == "ollama"
+            else cfg.embedding_model
+        )
+        effective_text_model = DEMO_TEXT_MODEL if generation_mode == "demo" else cfg.text_model
         return {
             "status": "ok",
             "api_key_configured": cfg.api_key_configured,
@@ -87,10 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mode": cfg.effective_mode,
             "embedding_model": cfg.embedding_model,
             "text_model": cfg.text_model,
+            "effective_embedding_model": effective_embedding_model,
+            "effective_text_model": effective_text_model,
             "embedding_url": cfg.embedding_url,
             "chat_url": cfg.chat_url,
-            "embedding_mode": cfg.embedding_mode,
-            "generation_mode": cfg.generation_mode,
+            "embedding_mode": embedding_mode,
+            "generation_mode": generation_mode,
         }
 
     @app.post("/parse")
