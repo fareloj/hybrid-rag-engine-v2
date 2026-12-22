@@ -38,7 +38,27 @@ Browser / REST client
 
 ## Quick start
 
-Requirements: Docker Desktop/Engine with Docker Compose v2.
+### 0. Download the repository
+
+```bash
+git clone https://github.com/fareloj/hybrid-rag-engine-v2.git
+cd hybrid-rag-engine-v2
+```
+
+Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extract the archive, and open a terminal in the extracted `hybrid-rag-engine-v2` directory.
+
+Requirements: Docker Desktop (Windows/macOS) or Docker Engine with Docker Compose v2 (Linux), with the Docker daemon running. The release images support `linux/amd64` and `linux/arm64` and use `docker compose up --wait`.
+
+Approximate first-pull download sizes for the `0.2.0` images, measured from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger):
+
+| Image | `linux/amd64` | `linux/arm64` |
+| --- | --- | --- |
+| `gateway-java` | ~95.3 MiB | ~95.0 MiB |
+| `ai-python` | ~69.9 MiB | ~69.2 MiB |
+| `engine-rust` | ~33.6 MiB | ~33.3 MiB |
+| **Total** | **~198.8 MiB** | **~197.5 MiB** |
+
+Allow additional disk space for unpacked images and data volumes, and several minutes on slow links. Run `docker compose pull` first if you want visible pull progress.
 
 ### 1. Start the stack (no `.env`, no keys)
 
@@ -68,7 +88,9 @@ curl http://localhost:8080/v1/health
 
 - Web UI: **http://localhost:8080**
 - OpenAPI 3.1.1 contract: **http://localhost:8080/v1/openapi.yaml**
-- End-to-end smoke test: `bash scripts/smoke.sh` or `pwsh scripts/smoke.ps1`
+- End-to-end smoke test: `bash scripts/smoke.sh` or `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1` (`pwsh -NoProfile -File scripts\smoke.ps1` also works if PowerShell 7 is installed)
+
+On Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`; use `curl.exe` or `Invoke-RestMethod` for the examples above.
 
 ### 3. Ingest and query
 
@@ -84,6 +106,12 @@ curl -X POST http://localhost:8080/v1/query \
 ```
 
 Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed replacement preserves the previous READY document. Multipart upload also works (`-F "file=@README.md" -F "doc_id=readme"`), supporting `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, and `.webp`.
+
+### 4. Stop or reset
+
+- Release-only start: `docker compose down`
+- Dev-overlay start: `docker compose -f compose.yaml -f compose.dev.yaml down`
+- Add `-v` only when you intentionally want to delete the data volumes (destructive: permanently deletes metadata, the index, and cached Ollama models).
 
 ## Demo mode vs real AI
 
@@ -103,7 +131,20 @@ GATEWAY_BIND=0.0.0.0 RAG_API_KEY="$RAG_API_KEY" RAG_METRICS_TOKEN="$RAG_METRICS_
 curl -H "Authorization: Bearer $RAG_API_KEY" http://localhost:8080/v1/documents
 ```
 
-In PowerShell, set `$env:RAG_API_KEY`, `$env:RAG_METRICS_TOKEN` (or `$env:RAG_METRICS_ENABLED="false"`), and `$env:GATEWAY_BIND="0.0.0.0"` before starting (or put them in `.env`; never commit `.env`). Loopback exposure may omit `RAG_METRICS_TOKEN` while metrics are enabled; non-loopback exposure with metrics enabled requires it at startup (see [docs/USAGE.md](docs/USAGE.md#9-authentication-and-exposure)). Send API keys as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement and `RAG_API_KEY_PREVIOUS` supports rotation. Local exposure enforces a `Host`/`Origin` allowlist; cross-origin browser clients can opt in to a configurable CORS origin allowlist (`RAG_CORS_ALLOWED_ORIGINS`, disabled by default with no CORS headers). OpenAI-compatible `/v1/embeddings`, `/v1/chat/completions` (sync and SSE), and `/v1/models` endpoints plus `/v1/query` SSE streaming are available. Put public deployments behind a TLS reverse proxy.
+In PowerShell, set `$env:RAG_API_KEY`, `$env:RAG_METRICS_TOKEN` (or `$env:RAG_METRICS_ENABLED="false"`), and `$env:GATEWAY_BIND="0.0.0.0"` before starting (or put them in `.env`; never commit `.env`). To generate random values in Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+$keyBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
+$env:RAG_API_KEY = -join ($keyBytes | ForEach-Object { $_.ToString("x2") })
+$tokenBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokenBytes)
+$env:RAG_METRICS_TOKEN = -join ($tokenBytes | ForEach-Object { $_.ToString("x2") })
+$env:GATEWAY_BIND = "0.0.0.0"
+docker compose up -d --wait
+```
+
+Loopback exposure may omit `RAG_METRICS_TOKEN` while metrics are enabled; non-loopback exposure with metrics enabled requires it at startup (see [docs/USAGE.md](docs/USAGE.md#9-authentication-and-exposure)). Send API keys as `Authorization: Bearer <key>` (primary) or `X-API-Key: <key>`. Keys are never accepted in query strings. `RAG_AUTH_MODE=auto|api_key|off` controls enforcement and `RAG_API_KEY_PREVIOUS` supports rotation. Local exposure enforces a `Host`/`Origin` allowlist; cross-origin browser clients can opt in to a configurable CORS origin allowlist (`RAG_CORS_ALLOWED_ORIGINS`, disabled by default with no CORS headers). OpenAI-compatible `/v1/embeddings`, `/v1/chat/completions` (sync and SSE), and `/v1/models` endpoints plus `/v1/query` SSE streaming are available. Put public deployments behind a TLS reverse proxy.
 
 ## Benchmarks
 

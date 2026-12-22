@@ -57,10 +57,34 @@ Data flow:
 
 ## 2. Requirements
 
-- Docker Desktop or Docker Engine with Docker Compose v2 for the full stack.
+### Download the repository
+
+```bash
+git clone https://github.com/fareloj/hybrid-rag-engine-v2.git
+cd hybrid-rag-engine-v2
+```
+
+Alternatively, use **Code -> Download ZIP** on the GitHub repository page, extract the archive, and open a terminal in the extracted `hybrid-rag-engine-v2` directory.
+
+### Prerequisites
+
+- Docker Desktop (Windows/macOS) or Docker Engine with Docker Compose v2 (Linux), with the Docker daemon running.
+- `docker compose up --wait` support (Docker Compose v2).
+- Release images support `linux/amd64` and `linux/arm64`.
 - Optional local embeddings: the `compose.ollama.yaml` overlay downloads the pinned Ollama image and a Qwen3-Embedding model (disk space and RAM depend on the tier; see section 6).
 - Optional for local development: Java 21, Python 3.12 with `uv`, Rust 1.85 (`cargo`).
 - No API keys and no `.env` are required to run in demo mode.
+
+Approximate first-pull download sizes for the `0.2.0` images, measured from GHCR OCI manifest layer metadata on 2026-12-22 (compressed layers; unpacked disk usage is larger):
+
+| Image | `linux/amd64` | `linux/arm64` |
+| --- | --- | --- |
+| `gateway-java` | ~95.3 MiB | ~95.0 MiB |
+| `ai-python` | ~69.9 MiB | ~69.2 MiB |
+| `engine-rust` | ~33.6 MiB | ~33.3 MiB |
+| **Total** | **~198.8 MiB** | **~197.5 MiB** |
+
+Allow additional disk space for unpacked images and data volumes, and several minutes on slow links. Run `docker compose pull` first if you want visible pull progress.
 
 ## 3. Quick start without `.env`
 
@@ -101,8 +125,8 @@ bash scripts/smoke.sh
 ```
 
 ```powershell
-# Windows PowerShell
-.\scripts\smoke.ps1
+# Windows PowerShell 5.1 or PowerShell 7
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1
 ```
 
 Both scripts accept `RAG_BASE_URL` (default `http://localhost:8080`) and optional `RAG_API_KEY` (sent as `Authorization: Bearer`, never printed). On Windows PowerShell 5.1, `curl` is an alias for `Invoke-WebRequest`; use `curl.exe` or `Invoke-RestMethod`.
@@ -120,7 +144,11 @@ curl -X POST http://localhost:8080/v1/query \
   -d '{"question":"What is the warranty period?","top_k":5,"mode":"hybrid"}'
 ```
 
-Stop the stack with `docker compose -f compose.yaml -f compose.dev.yaml down` or add `-v` to delete the data volumes as well (this permanently deletes metadata and the index).
+### Stop or reset
+
+- Release-only start: `docker compose down`
+- Dev-overlay start: `docker compose -f compose.yaml -f compose.dev.yaml down`
+- Add `-v` only when you intentionally want to delete the data volumes (destructive: this permanently deletes metadata, the index, and cached Ollama models).
 
 ## 4. Using published GHCR images
 
@@ -829,7 +857,18 @@ GATEWAY_BIND=0.0.0.0 RAG_API_KEY="$RAG_API_KEY" RAG_METRICS_TOKEN="$RAG_METRICS_
 
 If metrics are unwanted on the public deployment, replace `RAG_METRICS_TOKEN=...` with `RAG_METRICS_ENABLED=false` (gateway `/metrics` then returns `404`). With metrics enabled and non-loopback exposure, startup **fails closed** when `RAG_METRICS_TOKEN` is missing. Loopback exposure may omit the token while metrics remain enabled.
 
-In PowerShell, set `$env:GATEWAY_BIND="0.0.0.0"`, `$env:RAG_API_KEY="..."`, and `$env:RAG_METRICS_TOKEN="..."` (or `$env:RAG_METRICS_ENABLED="false"`) before starting, or put them in `.env` (never commit `.env`).
+In PowerShell, set `$env:GATEWAY_BIND="0.0.0.0"`, `$env:RAG_API_KEY="..."`, and `$env:RAG_METRICS_TOKEN="..."` (or `$env:RAG_METRICS_ENABLED="false"`) before starting, or put them in `.env` (never commit `.env`). To generate random values in Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+$keyBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
+$env:RAG_API_KEY = -join ($keyBytes | ForEach-Object { $_.ToString("x2") })
+$tokenBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokenBytes)
+$env:RAG_METRICS_TOKEN = -join ($tokenBytes | ForEach-Object { $_.ToString("x2") })
+$env:GATEWAY_BIND = "0.0.0.0"
+docker compose up -d --wait
+```
 
 | `RAG_AUTH_MODE` | Behavior |
 | --- | --- |

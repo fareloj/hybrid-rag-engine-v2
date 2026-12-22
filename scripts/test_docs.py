@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Text-based checks for onboarding and integration documentation.
+
+Run: python scripts/test_docs.py
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+README_MD = REPO_ROOT / "README.md"
+USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
+
+
+def read_required(path: Path) -> str:
+    if not path.is_file():
+        raise AssertionError(f"required file missing: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+class OnboardingDocsTests(unittest.TestCase):
+    def test_download_step_before_quick_start(self) -> None:
+        for path in (README_MD, USAGE_MD):
+            text = read_required(path)
+            clone = "git clone https://github.com/fareloj/hybrid-rag-engine-v2.git"
+            self.assertIn(clone, text, path)
+            self.assertIn("cd hybrid-rag-engine-v2", text, path)
+            self.assertIn("Download ZIP", text, path)
+            self.assertLess(text.index(clone), text.index("docker compose up -d --wait"), path)
+
+    def test_prerequisites_and_platform_commands(self) -> None:
+        for path in (README_MD, USAGE_MD):
+            text = read_required(path)
+            for needle in (
+                "Docker Desktop",
+                "Docker Engine",
+                "Docker Compose v2",
+                "daemon",
+                "linux/amd64",
+                "linux/arm64",
+                "curl.exe",
+                "Invoke-RestMethod",
+                "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\smoke.ps1",
+                "System.Security.Cryptography.RandomNumberGenerator",
+            ):
+                self.assertIn(needle, text, f"{needle!r} missing from {path}")
+
+    def test_pull_size_per_architecture(self) -> None:
+        for path in (README_MD, USAGE_MD):
+            text = read_required(path)
+            section = text[: text.index("docker compose up -d --wait")]
+            self.assertIn("linux/amd64", section, path)
+            self.assertIn("linux/arm64", section, path)
+            self.assertRegex(section, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
+            self.assertRegex(section.lower(), r"measured|source", str(path))
+
+    def test_stop_reset_commands_consistent(self) -> None:
+        readme = read_required(README_MD)
+        usage = read_required(USAGE_MD)
+        for text, path in ((readme, README_MD), (usage, USAGE_MD)):
+            self.assertIn("docker compose down", text, path)
+            self.assertIn("docker compose -f compose.yaml -f compose.dev.yaml down", text, path)
+            self.assertIn("-v", text, path)
+            self.assertRegex(text.lower(), r"deletes? (?:the )?(?:data )?volumes|destructive", str(path))
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(OnboardingDocsTests)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    raise SystemExit(0 if result.wasSuccessful() else 1)
