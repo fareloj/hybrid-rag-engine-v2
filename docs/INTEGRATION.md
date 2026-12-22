@@ -306,7 +306,7 @@ Send your own `X-Request-Id` matching `[A-Za-z0-9._-]{1,64}` and log it with res
 - Request/file caps: 20 MiB file/text, 25 MiB multipart request, 21 MiB ingest JSON body.
 - Default chunk cap: `1000` chunks per document (`RAG_MAX_CHUNKS_PER_DOC`) with `CHUNK_SIZE=800` and `CHUNK_OVERLAP=120`. That caps effective text around 0.6-0.8 MB regardless of the 20 MiB file limit; split large documents or raise `RAG_MAX_CHUNKS_PER_DOC`/`CHUNK_SIZE` deliberately.
 - Supported formats: `.pdf`, `.md`, `.txt` plus images (`.png`, `.jpg`, `.jpeg`, `.webp`) when a vision-capable provider is configured. There is no OCR, `.docx`, HTML, CSV, or URL ingestion.
-- Default rate limits: query 60/min, ingest 10/min, auth failures 30/min; ingest concurrency 1; async workers 1; queue capacity 16. See `.env.example` for a documented backend tuning profile starting point (not defaults).
+- Default rate limits: query 60/min, ingest 10/min, auth failures 30/min; ingest concurrency 1; async workers 1; queue capacity 16. See [ENV_REFERENCE.md](ENV_REFERENCE.md) for a documented backend tuning profile starting point (not defaults).
 
 ## 8. Deployment and security checklist
 
@@ -315,5 +315,5 @@ Send your own `X-Request-Id` matching `[A-Za-z0-9._-]{1,64}` and log it with res
 - Add backend/proxy hostnames to `RAG_ALLOWED_HOSTS`; configure `RAG_CORS_ALLOWED_ORIGINS` only for browser clients.
 - Set a metrics token (or disable metrics) for non-loopback exposure; put public deployments behind TLS.
 - Deploy a single gateway instance with its paired metadata/index volumes; H2 metadata and the Rust index are not an HA cluster. Back up both volumes together and never use `down -v` casually.
-- Keep provider credentials paired with matching endpoints; `OPENCODE_GO_KEY` is only for OpenCode-designated/same-origin endpoints, generic keys require explicit URLs, and `LLM_API_KEY` may be reused for embeddings only when `EMBEDDING_URL` is explicit and same-origin with `LLM_CHAT_URL`; otherwise configure `EMBEDDING_API_KEY` explicitly (see `.env.example` and `docs/USAGE.md`).
+- Keep provider credentials paired with matching endpoints; `OPENCODE_GO_KEY` is only for OpenCode-designated/same-origin endpoints, generic keys require explicit URLs, and `LLM_API_KEY` may be reused for embeddings only when `EMBEDDING_URL` is explicit and same-origin with `LLM_CHAT_URL`; otherwise configure `EMBEDDING_API_KEY` explicitly (see [`.env.example`](../.env.example), [ENV_REFERENCE.md](ENV_REFERENCE.md), and [USAGE.md](USAGE.md)).
 - Call `/readyz` for backend readiness (bounded upstream/provider checks); `/healthz` is liveness and `/v1/health` reports upstream reachability.

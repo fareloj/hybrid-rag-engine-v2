@@ -4,7 +4,7 @@ A **plug-and-play, polyglot Retrieval-Augmented Generation (RAG) engine** built 
 
 Ingest documents, search a hybrid index (exact cosine similarity + BM25 + RRF), and get grounded answers with citations - no API keys required to start. Docker Compose boots the full stack in demo mode, a single `.env` enables cloud AI providers, and an optional Ollama overlay adds local embeddings (guided setup scripts for Windows, macOS, and Linux).
 
-[Quick start](#quick-start) | [Backend integration guide](docs/INTEGRATION.md) | [Detailed usage guide](docs/USAGE.md) | [Environment reference](docs/ENV_REFERENCE.md) | [MIT License](LICENSE)
+[Quick start](#quick-start) · [Backend integration guide](docs/INTEGRATION.md) · [Detailed usage guide](docs/USAGE.md) · [Environment reference](docs/ENV_REFERENCE.md) · [MIT License](LICENSE)
 
 ## Quick start
 
@@ -60,7 +60,7 @@ Invoke-RestMethod http://localhost:8080/v1/health
 
 ### 4. Ingest and query via the API
 
-Try the web UI first; use these examples when you are ready to call the API. On Windows PowerShell 5.1, use the PowerShell block below (`curl` is an alias for `Invoke-WebRequest`; `curl.exe` works for Bash-style commands).
+Try the web UI first; use these examples when you are ready to call the API. On Windows PowerShell 5.1, use the PowerShell block below (`curl` is an alias for `Invoke-WebRequest`; `curl.exe` is available, but join multi-line Bash commands onto one line and keep JSON quoting in mind).
 
 ```bash
 curl -X POST http://localhost:8080/v1/ingest \
@@ -93,7 +93,7 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8080/v1/query" `
   -ContentType "application/json" -Body $query
 ```
 
-Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed replacement preserves the previous READY document. Multipart upload also works (`-F "file=@README.md" -F "doc_id=readme"`), supporting `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, and `.webp`.
+Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed replacement preserves the previous READY document. Multipart upload also works with Bash/curl (`-F "file=@README.md" -F "doc_id=readme"`) or via the web UI, supporting `.pdf`, `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, and `.webp`.
 
 ### 5. Stop or reset
 
@@ -106,7 +106,7 @@ Repeating `doc_id` performs a safe upsert (`200`, `created:false`); a failed rep
 - **Demo:** `AI_MODE=auto` with no provider key, or `AI_MODE=demo`. Deterministic 384-d token-hash embeddings (`demo-embedding-384`) and extractive answers prefixed with `[DEMO extractive, no LLM]`, with inline `[n]` citations and model `demo-extractive`. No network calls and no keys. Images require an external provider (`ai-python` returns `501`; `/v1/ingest` maps it to `422 unprocessable_entity`, while legacy `/api` preserves `501`). Demo embeddings are not a production semantic model.
 - **Real AI:** copy the minimal [`.env.example`](.env.example) to `.env`, uncomment **one** provider block, set a key, and restart with the same compose command. Supported: OpenCode Go, any OpenAI-compatible provider, or local embeddings with Ollama (optional `compose.ollama.yaml` overlay; no embedding API key). `AI_MODE=external` without a key returns `503`; there is no silent fallback. The complete annotated settings reference (auth, CORS, metrics, limits, timeouts, jobs, image pinning, resources) is in [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md).
 - **Local embeddings with Ollama / guided setup:** the guided setup at the top of Quick start configures Qwen3-Embedding `0.6b`/`4b`/`8b` (CPU by default) and demo or cloud answers. Release images `v0.2.0+` (current `v0.3.0`) include this feature, and `--dev`/`-Dev` builds locally from source. See [Local embeddings with Ollama](docs/USAGE.md#6-local-embeddings-with-ollama) for tiers, GPU notes, and manual Compose commands.
-- **Changing modes:** the Rust index persists the embedding dimension. Switching demo <-> external, changing providers with a different dimension, or changing Ollama embedding models returns `409 conflict`; equal-dimension model switches are not auto-detected, so reset or re-ingest when switching. Reset volumes with `docker compose down -v` (this also deletes the cached Ollama models) and start again.
+- **Changing modes:** the Rust index persists the embedding dimension. Switching demo ↔ external, changing providers with a different dimension, or changing Ollama embedding models returns `409 conflict`; equal-dimension model switches are not auto-detected, so reset or re-ingest when switching. Reset volumes with `docker compose down -v` (this also deletes the cached Ollama models) and start again.
 
 ## Expose and protect
 
@@ -148,16 +148,16 @@ Loopback exposure may omit `RAG_METRICS_TOKEN` while metrics are enabled; non-lo
 
 Demo mode on the released `0.1.0` images, measured on one local Windows 11 + Docker Desktop host ([methodology, raw JSON, and scaling](docs/BENCHMARKS.md)); best observed results, not portable guarantees:
 
-- **297 RPS** - peak hybrid query throughput at concurrency 32 (gateway 4 CPUs; 3.86x the 1-CPU default baseline)
+- **297 RPS** - peak hybrid query throughput at concurrency 32 (gateway 4 CPUs; 3.86× the 1-CPU default baseline)
 - **5.7 ms p50** - best query latency (BM25, concurrency 1, warm cache; p95 37.1 ms)
-- **50.7 docs/s** - best sequential ingest throughput (24 docs -> 72 chunks; 152 chunks/s, warm repeat)
+- **50.7 docs/s** - best sequential ingest throughput (24 docs → 72 chunks; 152 chunks/s, warm repeat)
 
 ## Release notes and image sizes
 
 - **v0.3.0 (current):** isolated no-key demo setup with Docker daemon checks, runnable backend integration guide, scoped `/v1/ingest` parse-error mapping, configurable upstream/stream/health-probe timeouts, strict limits with `0`-unlimited query/ingest rate limits, bounded `/readyz` readiness, mode-aware `/v1/models` and demo streaming labels, validated OpenAPI contract, and fail-closed credential/endpoint pairing.
 - **v0.2.0:** provider-splitting configuration, local Ollama embeddings overlay, guided setup, and reproducible benchmark harness.
 
-Approximate first-pull download sizes for the release images, estimated from GHCR OCI manifest layer metadata for `0.2.0` on 2026-12-22 (compressed layers; unpacked disk usage is larger; `0.3.0` image sizes may differ slightly - inspect current sizes with `docker buildx imagetools inspect <image>:0.3.0`):
+Approximate first-pull download sizes for the release images, estimated from GHCR OCI manifest layer metadata for `0.2.0` on 2026-12-22 (compressed layers; unpacked disk usage is larger; `0.3.0` image sizes may differ slightly — inspect current sizes with `docker buildx imagetools inspect <image>:0.3.0`):
 
 | Image | `linux/amd64` | `linux/arm64` |
 | --- | --- | --- |

@@ -16,6 +16,88 @@ USAGE_MD = REPO_ROOT / "docs" / "USAGE.md"
 INTEGRATION_MD = REPO_ROOT / "docs" / "INTEGRATION.md"
 ENV_REFERENCE_MD = REPO_ROOT / "docs" / "ENV_REFERENCE.md"
 
+EXPECTED_ENV_REFERENCE_VARS = (
+    "AI_MODE",
+    "RAG_METRICS_ENABLED",
+    "GATEWAY_BIND",
+    "GATEWAY_PORT",
+    "RAG_AUTH_MODE",
+    "RAG_API_KEY",
+    "RAG_API_KEY_PREVIOUS",
+    "RAG_API_KEYS",
+    "RAG_ALLOWED_HOSTS",
+    "RAG_CORS_ALLOWED_ORIGINS",
+    "RAG_CORS_MAX_AGE_SECONDS",
+    "RAG_STREAM_TIMEOUT_MS",
+    "AI_PYTHON_TIMEOUT_MS",
+    "ENGINE_RUST_TIMEOUT_MS",
+    "RAG_HEALTH_PROBE_TIMEOUT_MS",
+    "LLM_TIMEOUT_SECONDS",
+    "EMBEDDING_TIMEOUT_SECONDS",
+    "RAG_METRICS_TOKEN",
+    "RAG_MAX_FILE_BYTES",
+    "RAG_MAX_CHUNKS_PER_DOC",
+    "RAG_MAX_QUERY_CHARS",
+    "RAG_MAX_JSON_BYTES",
+    "RAG_MAX_INGEST_JSON_BYTES",
+    "RAG_MAX_DOC_IDS",
+    "RAG_MAX_CONCURRENT_INGESTS",
+    "RAG_RATE_LIMIT_QUERY_PER_MINUTE",
+    "RAG_RATE_LIMIT_INGEST_PER_MINUTE",
+    "RAG_RATE_LIMIT_AUTH_FAILURES_PER_MINUTE",
+    "RAG_ASYNC_INGEST_WORKERS",
+    "RAG_ASYNC_INGEST_QUEUE_CAPACITY",
+    "RAG_JOB_RETENTION_HOURS",
+    "RAG_JOB_CLEANUP_INTERVAL_MS",
+    "CHUNK_SIZE",
+    "CHUNK_OVERLAP",
+    "EMBED_BATCH_SIZE",
+    "LLM_PROVIDER",
+    "EMBEDDING_PROVIDER",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_EMBEDDING_MODEL",
+    "RAGV2_IMAGE_PREFIX",
+    "RAGV2_VERSION",
+    "RAGV2_SOURCE_URL",
+    "AI_PYTHON_CPUS",
+    "AI_PYTHON_MEMORY_LIMIT",
+    "ENGINE_RUST_CPUS",
+    "ENGINE_RUST_MEMORY_LIMIT",
+    "GATEWAY_JAVA_CPUS",
+    "GATEWAY_JAVA_MEMORY_LIMIT",
+    "OLLAMA_CPUS",
+    "OLLAMA_MEMORY_LIMIT",
+    "OPENCODE_GO_KEY",
+    "ENDPOINT_OPENCODE",
+    "ENDPOINT_TEXT_OPENCODE",
+    "EMBEDDING",
+    "TEXT_MODEL",
+    "LLM_API_KEY",
+    "LLM_CHAT_URL",
+    "LLM_MODEL",
+    "EMBEDDING_API_KEY",
+    "EMBEDDING_URL",
+    "EMBEDDING_MODEL",
+)
+MINIMAL_STARTER_VARS = {
+    "AI_MODE",
+    "OPENCODE_GO_KEY",
+    "ENDPOINT_OPENCODE",
+    "ENDPOINT_TEXT_OPENCODE",
+    "EMBEDDING",
+    "TEXT_MODEL",
+    "LLM_API_KEY",
+    "LLM_CHAT_URL",
+    "LLM_MODEL",
+    "EMBEDDING_API_KEY",
+    "EMBEDDING_URL",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_PROVIDER",
+    "LLM_PROVIDER",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_EMBEDDING_MODEL",
+}
+
 
 def read_required(path: Path) -> str:
     if not path.is_file():
@@ -51,13 +133,16 @@ class OnboardingDocsTests(unittest.TestCase):
                 self.assertIn(needle, text, f"{needle!r} missing from {path}")
 
     def test_pull_size_per_architecture(self) -> None:
-        for path in (README_MD, USAGE_MD):
-            text = read_required(path)
-            self.assertIn("linux/amd64", text, path)
-            self.assertIn("linux/arm64", text, path)
-            self.assertRegex(text, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
-            self.assertRegex(text.lower(), r"estimated|manifest|inspect", str(path))
-            self.assertIn("docker buildx imagetools inspect", text, path)
+        readme = read_required(README_MD)
+        usage = read_required(USAGE_MD)
+        readme_section = readme.split("## Release notes and image sizes", 1)[1].split("\n## ", 1)[0]
+        usage_section = usage.split("## 2. Requirements", 1)[1].split("\n## ", 1)[0]
+        for path, section in ((README_MD, readme_section), (USAGE_MD, usage_section)):
+            self.assertIn("linux/amd64", section, path)
+            self.assertIn("linux/arm64", section, path)
+            self.assertRegex(section, r"\b\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b", str(path))
+            self.assertRegex(section.lower(), r"estimated|manifest|inspect", str(path))
+            self.assertIn("docker buildx imagetools inspect", section, path)
 
     def test_readme_quickstart_prioritizes_guided_setup_and_windows_examples(self) -> None:
         readme = read_required(README_MD)
@@ -71,11 +156,25 @@ class OnboardingDocsTests(unittest.TestCase):
             quickstart.index("docker compose up -d --wait"),
         )
         self.assertIn("web ui", quickstart.lower())
+        self.assertLess(
+            quickstart.lower().index("web ui"),
+            quickstart.lower().index("ingest and query via the api"),
+        )
         self.assertIn("http://localhost:8080", quickstart)
-        self.assertIn("Invoke-RestMethod", quickstart)
-        self.assertIn("ConvertTo-Json", quickstart)
-        self.assertIn("http://localhost:8080/v1/ingest", quickstart)
-        self.assertIn("http://localhost:8080/v1/query", quickstart)
+        powershell_blocks = re.findall(r"```powershell\n(.*?)```", quickstart, flags=re.S)
+        ingest_query_block = next(
+            (
+                block
+                for block in powershell_blocks
+                if "http://localhost:8080/v1/ingest" in block
+                and "http://localhost:8080/v1/query" in block
+            ),
+            None,
+        )
+        self.assertIsNotNone(ingest_query_block, "PowerShell ingest/query block missing")
+        self.assertIn("Invoke-RestMethod", ingest_query_block)
+        self.assertIn("ConvertTo-Json", ingest_query_block)
+        self.assertIn("curl.exe", quickstart)
         self.assertNotIn("## Architecture", readme)
         self.assertIn("docs/USAGE.md#1-overview-and-architecture", readme)
         self.assertLess(
@@ -91,19 +190,17 @@ class OnboardingDocsTests(unittest.TestCase):
         env_example = read_required(REPO_ROOT / ".env.example")
         env_reference = read_required(ENV_REFERENCE_MD)
         self.assertIn("docs/ENV_REFERENCE.md", env_example)
-        for needle in ("AI_MODE=auto", "OPENCODE_GO_KEY", "LLM_API_KEY", "EMBEDDING_PROVIDER=ollama"):
-            self.assertIn(needle, env_example, needle)
         self.assertLessEqual(len(env_example.splitlines()), 80)
-        for detailed in (
-            "RAG_API_KEYS",
-            "RAG_CORS_ALLOWED_ORIGINS",
-            "RAG_RATE_LIMIT_QUERY_PER_MINUTE=60",
-            "RAG_METRICS_TOKEN",
-            "RAG_MAX_FILE_BYTES",
-        ):
-            self.assertNotIn(detailed, env_example, detailed)
-            self.assertIn(detailed, env_reference, detailed)
+        for variable in EXPECTED_ENV_REFERENCE_VARS:
+            self.assertIn(variable, env_reference, variable)
+            if variable in MINIMAL_STARTER_VARS:
+                self.assertIn(variable, env_example, variable)
+            else:
+                self.assertNotIn(variable, env_example, variable)
         self.assertIn("Full Environment Reference", env_reference)
+        self.assertTrue(env_reference.startswith("# Environment Reference\n"))
+        self.assertIn("```text\n", env_reference)
+        self.assertTrue(env_reference.rstrip().endswith("```"))
 
     def test_stop_reset_commands_consistent(self) -> None:
         readme = read_required(README_MD)

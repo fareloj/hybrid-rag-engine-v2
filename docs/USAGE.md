@@ -211,7 +211,7 @@ Other release options:
 
 ## 5. Demo mode vs real AI
 
-The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. `.env.example` is the minimal provider starter; the complete annotated settings reference is in [ENV_REFERENCE.md](ENV_REFERENCE.md). Copying `.env.example` does not change the image prefix: `RAGV2_IMAGE_PREFIX` stays commented and the Compose default remains `ghcr.io/fareloj`; define it in the shell or uncomment it in `.env` to use a fork/custom registry.
+The `.env` file is **optional**. `compose.yaml` explicitly interpolates the provider variables, so copying [`.env.example`](../.env.example) to `.env` without editing anything keeps the demo-ready configuration. `.env.example` is the minimal provider starter; the complete annotated settings reference is in [ENV_REFERENCE.md](ENV_REFERENCE.md). Copying `.env.example` does not change the image prefix: the minimal starter does not set `RAGV2_IMAGE_PREFIX`, so the Compose default remains `ghcr.io/fareloj`; set `RAGV2_IMAGE_PREFIX` in the shell or copy the commented line from [ENV_REFERENCE.md](ENV_REFERENCE.md) into `.env` to use a fork/custom registry.
 
 ### AI mode selection
 

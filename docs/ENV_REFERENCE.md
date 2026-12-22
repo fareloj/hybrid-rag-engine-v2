@@ -1,3 +1,8 @@
+# Environment Reference
+
+Complete annotated reference for every optional Hybrid RAG Engine v2 setting. The minimal provider starter is [.env.example](../.env.example); copy any needed lines into .env and never commit .env.
+
+```text
 # =============================================================================
 # Hybrid RAG Engine v2 - Full Environment Reference
 # =============================================================================
@@ -215,3 +220,4 @@ EMBED_BATCH_SIZE=32
 # Compatibility subset: no tools/functions, multimodal/content arrays, tool roles or n>1;
 # accepted sampling parameters are validated but generation uses fixed RAG settings;
 # signed webhooks/callbacks are not supported.
+```
